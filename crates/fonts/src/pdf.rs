@@ -96,6 +96,7 @@ pub fn embedded_sfnt(doc: &Document, font: &Dict) -> Option<Vec<u8>> {
 }
 
 /// The largest embedded sfnt program read for the editor.
+// AGREED LIMIT (owner, 2026-11-28): embedded sfnt 16 MiB; CMap entries 1 << 20, ranges 1 << 16, bytes 16 MiB; ToUnicode destination 256 units; program decodes 16; CJK faces 4 MiB / 16 MiB ("left out"); signature 256 chars — fonts past these are not used (text dra… — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D46]
 const MAX_SFNT: usize = 16 << 20;
 
 /// [`embedded_sfnt`], decoding against `budget`, which an enumeration of a page's fonts shares:

@@ -7,6 +7,7 @@ use serde::Serialize;
 use crate::PdfCraftApp;
 
 /// More files than anyone keeps open. Settings are untrusted, so a longer list is cut here.
+// AGREED LIMIT (owner, 2026-11-28): MAX_FILES = 64; MAX_REMEMBERED = 100 — count — why: item 26 rule 8, "the clone's desktop - agreed" (the desktop app) — arbitrary by agreement. [G2]
 pub const MAX_FILES: usize = 64;
 
 /// The files open when PdfCraft last closed.

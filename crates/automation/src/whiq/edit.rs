@@ -221,6 +221,8 @@ fn run_op(e: &mut Engine, id: u64, op: &Map<String, Value>, ctx: &Ctx) -> Res<Va
     match name.as_str() {
         "set_metadata" => return set_metadata(e, id, &args),
         "redact" => {
+            // AGREED LIMIT (owner, 2026-11-28): a redact op applies (removes the content) unless apply: false, said in the description — why: item 26 rule 4,
+            // "Defaults - agreed" — the reference program's own default.
             let apply = args.remove("apply").and_then(|v| v.as_bool()).unwrap_or(true);
             let mut marked = run_tool(e, id, "redact_mark", args, count, ctx)?;
             if apply {
@@ -238,6 +240,8 @@ fn run_op(e: &mut Engine, id: u64, op: &Map<String, Value>, ctx: &Ctx) -> Res<Va
     let markup = matches!(name.as_str(), "highlight" | "annotate" | "comment_add");
     if markup && !args.contains_key("page") && args.get("find").and_then(Value::as_str).is_some() {
         let find = args.get("find").cloned().unwrap_or(Value::Null);
+        // AGREED LIMIT (owner, 2026-11-28): a markup by text marks the first 100,000 matches; the op's result says when there were more — why: item 26 rule 5 —
+        // arbitrary by agreement.
         let found = e.tool("text_find", json!({"doc": id, "query": find, "limit": 100_000}))?;
         let mut pages: Vec<u64> = found
             .get("matches")
@@ -258,7 +262,12 @@ fn run_op(e: &mut Engine, id: u64, op: &Map<String, Value>, ctx: &Ctx) -> Res<Va
             a.insert("page".into(), json!(p));
             done.push(run_tool(e, id, "comment_add", a, count, ctx)?);
         }
-        return Ok(json!({"pages_marked": done.len(), "results": done}));
+        // (the 100,000 said: text_find's `complete` is false when it stopped there)
+        let mut out = json!({"pages_marked": done.len(), "results": done});
+        if found.get("complete").and_then(Value::as_bool) == Some(false) {
+            out["note"] = json!("the text is found more than 100,000 times: the pages of the first 100,000 were marked; mark the rest by page");
+        }
+        return Ok(out);
     }
     match name.as_str() {
         "rotate" => {

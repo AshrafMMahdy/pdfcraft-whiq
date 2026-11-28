@@ -447,6 +447,7 @@ pub(super) struct Carry {
 /// The most glyph text one page's extraction produces, in bytes. A ToUnicode destination is
 /// copied for every glyph showing its code, so a small page can otherwise expand into gigabytes;
 /// real pages hold far less (a whole novel is about 1 MB).
+// AGREED LIMIT (owner, 2026-11-28): MAX_PAGE_TEXT: usize = 16 << 20 — text extraction of one page stops at 16 MiB of glyph text — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D4]
 const MAX_PAGE_TEXT: usize = 16 << 20;
 
 impl Carry {

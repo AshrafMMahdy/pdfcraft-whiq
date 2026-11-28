@@ -34,6 +34,7 @@ pub struct OcrSettings {
 
 /// A recognised word whose box is at least this much covered by the page's own text is that
 /// text read again, not a word in a picture.
+// AGREED LIMIT (owner, 2026-11-28): ALREADY_ON_PAGE: f32 = 0.5 — a recognised word half covered by the page's own text is dropped as a duplicate — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D22]
 const ALREADY_ON_PAGE: f32 = 0.5;
 
 /// The long side of an A4 sheet in points (a letter page's, 792, is shorter): "Downsample to"

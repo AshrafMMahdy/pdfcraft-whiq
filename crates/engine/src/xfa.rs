@@ -17,6 +17,7 @@ use crate::js::JsOutput;
 use crate::js::Request;
 
 /// Most scripts run for one event (calculates of a whole form, say).
+// AGREED LIMIT (owner, 2026-11-28): XFA form scripts on open: OPEN_BUDGET_MS = 3_000; per event EVENT_BUDGET_MS = 5_000; scripts per event 2_000, relayouts 50, alerts 100, console 1_000; engine start ENGINE_START_LIMIT = 10 s; FormCalc steps 5_000_000; JS script … — why: item 26 rule 6, "Necessary limits - agreed" — necessary because runaway scripts); values ARBITRARY; XFA layout of more than 500 pages is a hard stop |. [D48]
 const MAX_SCRIPTS_PER_EVENT: usize = 2_000;
 /// Most times the form is laid out again for one event (a script adding rows in a loop).
 const MAX_RELAYOUTS_PER_EVENT: usize = 50;

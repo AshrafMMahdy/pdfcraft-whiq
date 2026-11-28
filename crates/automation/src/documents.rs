@@ -4,9 +4,11 @@ use super::paths::{child, read_input, write_atomic};
 use super::{Arc, Automation, BlockKey, DocId, Document, Edit, Path, PathBuf, TextBlock, Value, comments, file_access, json};
 
 /// How far a watermark may be moved from the page centre, in points (a page is at most 14,400).
+// AGREED LIMIT (owner, 2026-11-28): WATERMARK_MAX_OFFSET = 20_000.0 (clamp); scale … unwrap_or(1.0).clamp(0.01, 1.0); opacity … unwrap_or(1.0); font_size … unwrap_or(0.0) — watermark scale over 1 or offsets past 20,000 pt silently clamped — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D31]
 const WATERMARK_MAX_OFFSET: f64 = 20_000.0;
 
 /// Bookmarks in one page of the bookmark list, by default and at most.
+// AGREED LIMIT (owner, 2026-11-28): BOOKMARK_PAGE = 100; MAX_BOOKMARK_PAGE = 1000 — — — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D30]
 const BOOKMARK_PAGE: usize = 100;
 
 const MAX_BOOKMARK_PAGE: usize = 1000;
@@ -219,6 +221,7 @@ impl Automation {
         }
         match a.get("magnification") {
             None => {}
+            // AGREED LIMIT (owner, 2026-11-28): magnification clamp(1.0, 6400.0); optimise target_ppi/above_ppi clamp(9.0, 2400.0); JPEG quality … unwrap_or(60).clamp(1, 100); image extraction dpi … unwrap_or(150.0), quality … unwrap_or(85).clamp(1, 100); min_size … max(0) — — — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D32]
             Some(Value::Number(p)) => v.magnification = M::Percent(p.as_f64().unwrap_or(100.0).clamp(1.0, 6400.0)),
             Some(Value::String(m)) => {
                 v.magnification = match m.as_str() {

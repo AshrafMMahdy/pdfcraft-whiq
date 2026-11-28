@@ -900,6 +900,7 @@ impl Typeset {
                 self.y += s * 0.6;
             }
             Block::Item(marker, depth, runs) => {
+                // AGREED LIMIT (owner, 2026-11-28): lists nested deeper than 8 are indented as 8 — why: item 26 rule 6 — necessary because the page has a width.
                 let indent = 16.0 + 16.0 * (*depth as f64).min(8.0);
                 let lh = s * LINE;
                 self.need(lh);
@@ -970,6 +971,7 @@ impl Typeset {
             Block::PageBreak => self.pending_break = true,
             Block::Image { src, alt } => match base(src) {
                 Some((path, bytes)) => {
+                    // AGREED LIMIT (owner, 2026-11-28): an image whose size cannot be read is laid out as a 5:3 box — why: item 26 rule 5 — arbitrary by agreement.
                     let (iw, ih) = image_size(&bytes).unwrap_or((w, w * 0.6));
                     let scale = (w / iw).min((self.content_h() * 0.9) / ih).min(1.0);
                     let (dw, dh) = (iw * scale, ih * scale);

@@ -211,6 +211,7 @@ pub struct Stream {
 }
 
 /// Upper bound for a single decoded stream (decompression-bomb defence).
+// AGREED LIMIT (owner, 2026-11-28): MAX_DECODED = 1 << 30 — one stream decodes to at most 1 GiB — why: item 26 rule 6, "Necessary limits - agreed" — necessary because decompression bombs) |. [D7]
 pub const MAX_DECODED: usize = 1 << 30;
 
 impl Stream {

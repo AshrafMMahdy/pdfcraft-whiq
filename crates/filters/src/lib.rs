@@ -172,6 +172,7 @@ pub fn decode_tolerant_counted(chain: &[(Filter, Params)], data: &[u8], max_outp
 
 /// Longest filter chain decoded. Real streams use one to three filters; every stage may produce
 /// up to the output limit, so the chain length multiplies the work.
+// AGREED LIMIT (owner, 2026-11-28): MAX_CHAIN = 8 — streams with more than 8 filters not decoded — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D12]
 pub const MAX_CHAIN: usize = 8;
 
 /// The decoded data, whether it is partial and the bytes all stages decoded, or the error and

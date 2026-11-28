@@ -205,9 +205,6 @@ fn whiq_settings(args: &[String]) -> Result<pdfcraft_automation::whiq::Settings,
             }
             "--idle-evict-secs" | "--evict-idle-secs" => s.idle_evict_secs = Some(num(value()?)?).filter(|n| *n > 0),
             "--max-memory-mb" => s.max_memory_mb = Some(num(value()?)?).filter(|n| *n > 0),
-            "--max-result-bytes" => s.max_result_bytes = usize::try_from(num(value()?)?.max(1024)).unwrap_or(usize::MAX),
-            "--max-result-kb" => s.max_result_bytes = usize::try_from(num(value()?)?.saturating_mul(1024).max(1024)).unwrap_or(usize::MAX),
-            "--preview-max-bytes" => s.preview_max_bytes = usize::try_from(num(value()?)?.max(4096)).unwrap_or(usize::MAX),
             "--checkpoint-edits" => s.checkpoint_edits = u32::try_from(num(value()?)?).unwrap_or(u32::MAX),
             "--checkpoint-secs" => s.checkpoint_secs = num(value()?)?,
             _ => {

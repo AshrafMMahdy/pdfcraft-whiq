@@ -8,6 +8,7 @@ use crate::{CosError, Document, ObjRef, Object, Stream};
 
 /// Decoded bytes one page's content walk may produce in all: its `/Contents` streams and every
 /// form XObject it enters, each occurrence counted again.
+// AGREED LIMIT (owner, 2026-11-28): MAX_PAGE_DECODED = 256 << 20; MAX_PAGE_FORMS = 50_000 — a page's content decoding stops at 256 MiB / 50,000 forms — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D6]
 pub const MAX_PAGE_DECODED: usize = 256 << 20;
 /// Form XObjects one page's content walk may enter, each entry counted again.
 pub const MAX_PAGE_FORMS: usize = 50_000;

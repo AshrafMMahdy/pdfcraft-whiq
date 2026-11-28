@@ -59,6 +59,7 @@ pub(super) fn expire_input(shared: &mut Shared, now: web_time::Instant) {
 
 /// Synthetic input is bounded like screenshots: a local authenticated client must not be able to
 /// queue unbounded batches (one frame each) and hold the control channel's memory for ever.
+// AGREED LIMIT (owner, 2026-11-28): queued batches 512; screenshots 4, 128 MiB, 256 MiB — caps — why: item 26 rule 8, "the clone's desktop - agreed" (the desktop app) — arbitrary by agreement. [G7]
 const MAX_QUEUED_BATCHES: usize = 512;
 
 /// The egui plugin half of the control channel.

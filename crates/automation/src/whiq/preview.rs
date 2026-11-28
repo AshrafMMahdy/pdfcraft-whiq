@@ -37,7 +37,8 @@ pub fn render_preview(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<
     let png = matches!(a.get("format").and_then(Value::as_str), Some("png"));
     let text_layer = a.get("text_layer").and_then(Value::as_bool).unwrap_or(true);
     let dpi = a.get("dpi").and_then(Value::as_f64).unwrap_or(DEFAULT_DPI).clamp(9.0, 1200.0);
-    let budget = a.get("max_bytes").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(e.settings.preview_max_bytes).max(4096);
+    // (item 26, rule 2: pages while they fit the answer rule — a PNG counted as sent, in base64 — 4,096 characters left for the rest)
+    let budget = super::answer_cap::MAX_ANSWER_CHARS - 4096;
     let out_dir = match a.get("out_dir").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
         Some(d) => {
             let (dir, _) = e.resolve_output(d, true)?;
@@ -51,6 +52,8 @@ pub fn render_preview(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<
     ctx.stage("rendering pages", rest.len() as u64);
     let mut pages: Vec<Value> = Vec::new();
     let mut images: Vec<Vec<u8>> = Vec::new();
+    let overwrite = a.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
+    let mut renamed: Vec<Value> = Vec::new();
     let mut used = 400usize;
     let mut done = 0usize;
     for &p in &rest {
@@ -68,7 +71,17 @@ pub fn render_preview(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<
             }
             let data = crate::encode_png(shot.width, shot.height, &shot.rgba).map_err(|err| classify(&err.to_string(), "render_preview"))?;
             entry["pixels"] = json!([shot.width, shot.height]);
-            entry["dpi"] = json!(dpi);
+            // (item 26, fault I2: the dpi drawn is said — the renderer holds a page to 8,192 px a side and 64 MP, so a large page is drawn
+            // at less than asked; the asked dpi was reported)
+            let across = if rot % 180 == 90 { h } else { w };
+            let used = if across > 0.0 { f64::from(shot.width) * 72.0 / f64::from(across) } else { dpi };
+            if used < dpi - 0.5 {
+                entry["dpi"] = json!((used * 10.0).round() / 10.0);
+                entry["dpi_asked"] = json!(dpi);
+                entry["dpi_note"] = json!("drawn at less than asked: the renderer draws a page at most 8,192 pixels a side and 64 million pixels");
+            } else {
+                entry["dpi"] = json!(dpi);
+            }
             (data, "png")
         } else {
             let text = if text_layer { e.auto.page_texts(DocId(id), &[p]).ok().and_then(|mut v| v.pop()) } else { None };
@@ -99,7 +112,9 @@ pub fn render_preview(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<
         used += n;
         match &out_dir {
             Some(dir) => {
-                let file = dir.join(format!("{stem}_p{:04}.{ext}", p + 1));
+                // (item 26, fault I4: a page file over an existing one keeps the OLD_ copy, as every other write; it was replaced)
+                let (file, kept) = e.resolve_output(&dir.join(format!("{stem}_p{:04}.{ext}", p + 1)).to_string_lossy(), overwrite)?;
+                renamed.extend(kept);
                 crate::paths::write_atomic(&file, &bytes).map_err(|err| classify(&err.to_string(), "render_preview"))?;
                 e.wrote(&file);
                 entry["path"] = json!(file.to_string_lossy());
@@ -118,6 +133,9 @@ pub fn render_preview(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<
         ctx.step(done as u64);
     }
     let mut v = json!({"document": handle(id), "name": name, "page_count": count, "format": if png { "png" } else { "svg" }, "text_layer": !png && text_layer, "pages": pages});
+    if !renamed.is_empty() {
+        v["previous_files_renamed"] = json!(renamed);
+    }
     let next = from + done;
     if next < selection.len() {
         v["truncated"] = json!(true);

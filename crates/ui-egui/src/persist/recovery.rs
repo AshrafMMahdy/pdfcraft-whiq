@@ -25,6 +25,7 @@ use std::sync::{Arc, OnceLock};
 use crate::PdfCraftApp;
 
 /// How often unsaved changes are written to the recovery folder.
+// AGREED LIMIT (owner, 2026-11-28): AUTOSAVE_SECS = 60.0 — timer (autosave) — why: item 26 rule 8, "the clone's desktop - agreed" (the desktop app) — arbitrary by agreement. [G1]
 pub const AUTOSAVE_SECS: f64 = 60.0;
 
 /// What a recovery entry records next to the PDF bytes.

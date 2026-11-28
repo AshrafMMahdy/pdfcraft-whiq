@@ -23,6 +23,7 @@ use crate::{Line, OcrError, Word};
 /// Arabic letters a line needs (read with at least [`SURE`] confidence), and their least share of
 /// its letters, to count as an Arabic line; or one, in a line read with [`SURE_SHORT`] mean
 /// confidence.
+// AGREED LIMIT (owner, 2026-11-28): MIN_ARABIC_LETTERS = 2, MIN_ARABIC_SHARE = 0.15, SURE = 0.6, SURE_SHORT = 0.85, RETRY_BELOW = 0.85, FILL_SURE = 0.75, NOISE_BELOW = 0.5, NOISE_CHARS = 6, DOUBTFUL_BELOW = 0.6; SPECK = 0.45 — decide Arabic vs Latin per line, re-… — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D24]
 const MIN_ARABIC_LETTERS: usize = 2;
 const MIN_ARABIC_SHARE: f32 = 0.15;
 const SURE: f32 = 0.6;

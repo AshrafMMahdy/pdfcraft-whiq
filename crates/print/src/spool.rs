@@ -31,6 +31,7 @@ pub fn printer_options_in(printer: &str, lang: &str) -> Vec<PrinterOption> {
 /// How long `lpoptions` may take: a CUPS that has stopped answering must not hold whoever asked
 /// (#1818). After this the PPD's own defaults stand.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
+// AGREED LIMIT (owner, 2026-11-28): LPOPTIONS_LIMIT = Duration::from_secs(10); output 4 MiB; PPD 16 MiB — timer / cap (system printing) — why: item 26 rule 8, "the clone's desktop - agreed" (the desktop app) — arbitrary by agreement. [G10]
 const LPOPTIONS_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The most of a command's output that is kept (`lpoptions -l` is a few kilobytes).

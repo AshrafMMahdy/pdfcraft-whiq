@@ -247,9 +247,13 @@ fn tools_are_listed_with_annotations_and_file_arguments() {
     for t in tools {
         assert!(t["annotations"]["readOnlyHint"].is_boolean() && t["annotations"]["destructiveHint"].is_boolean(), "{t}");
         assert_eq!(t["annotations"]["openWorldHint"], json!(false));
-        for common in ["caller", "async", "continue_from", "max_bytes"] {
+        for common in ["caller", "async"] {
             assert!(t["inputSchema"]["properties"][common].is_object(), "{} lacks {common}", t["name"]);
         }
+        // WHIQ item 26: continue_from on a reading tool only (a tool that changes the document is never called again for the rest), and no
+        // max_bytes anywhere (one answer size, the platform's)
+        assert_eq!(t["inputSchema"]["properties"]["continue_from"].is_object(), t["annotations"]["readOnlyHint"] == true, "{}", t["name"]);
+        assert!(t["inputSchema"]["properties"].get("max_bytes").is_none(), "{} takes max_bytes", t["name"]);
     }
     let open = tools.iter().find(|t| t["name"] == "open_document").unwrap();
     assert_eq!(open["_meta"]["whiq/files"], json!({"read": ["path"], "opens": true}));
@@ -286,9 +290,13 @@ fn errors_name_a_code_and_a_next_step() {
     assert!(e["closest"].as_array().unwrap().iter().any(|c| c == "rotate"), "{e}");
     let e = s.err("job_status", json!({"job_id": "job-999"}));
     assert_eq!(e["code"], "not_found");
-    // Forgiving names: camelCase tool, argument synonyms, numbers as strings, an alias.
-    let r = s.ok("renderPreview", json!({"page": "1", "Format": "PNG", "dpi": "40"}));
+    // Forgiving names: camelCase tool, argument synonyms, an enum value in another case, an alias; a number as text is refused in words
+    // (WHIQ item 26, rule 1: it was read as the number)
+    let r = s.ok("renderPreview", json!({"page": "1", "Format": "PNG", "dpi": 40}));
     assert_eq!(r["format"], "png");
+    let e = s.err("renderPreview", json!({"page": "1", "dpi": "40"}));
+    assert_eq!(e["code"], "invalid_argument");
+    assert!(e["reason"].as_str().unwrap().contains("send it without quotes"), "{e}");
     let r = s.ok("status", json!({"bogus": 1}));
     assert!(r["warnings"].as_array().is_some_and(|w| !w.is_empty()), "{r}");
 }
@@ -387,10 +395,12 @@ fn two_columns_are_read_column_by_column() {
 
 #[test]
 fn read_answers_in_windows_with_continue_from() {
-    let mut s = Server::start(&["--max-result-bytes", "4096"]);
-    let md: String = (1..=12).map(|i| format!("# Chapter {i}\n\n{}\n\n\\pagebreak\n\n", "Words of the chapter body. ".repeat(40))).collect();
+    let mut s = Server::start(&[]);
+    // (item 26: chapters of about 16,000 characters each — their pages are more than one answer of 131,072 holds)
+    let md: String = (1..=12).map(|i| format!("# Chapter {i}\n\n{}\n\n\\pagebreak\n\n", "Words of the chapter body. ".repeat(600))).collect();
     let r = s.ok("convert", json!({"markdown": md, "path": "chapters.pdf"}));
-    assert_eq!(r["pages"], json!(12));
+    let n = r["pages"].as_u64().unwrap();
+    let mut calls = 0;
     let mut seen = Vec::new();
     let mut from = json!(null);
     for _ in 0..20 {
@@ -399,7 +409,9 @@ fn read_answers_in_windows_with_continue_from() {
             args["continue_from"] = from.clone();
         }
         let a = s.ok("read", args);
-        assert_eq!(a["page_count"], json!(12));
+        calls += 1;
+        assert!(serde_json::to_string(&a).unwrap().encode_utf16().count() <= 131_072, "an answer within the rule");
+        assert_eq!(a["page_count"], json!(n));
         for p in a["pages"].as_array().unwrap() {
             seen.push(p["page"].as_u64().unwrap());
         }
@@ -408,7 +420,8 @@ fn read_answers_in_windows_with_continue_from() {
         }
         from = a["continue_from"].clone();
     }
-    assert_eq!(seen, (1..=12).collect::<Vec<u64>>());
+    assert_eq!(seen, (1..=n).collect::<Vec<u64>>(), "every page once");
+    assert!(calls > 1, "the pages took more than one answer");
 }
 
 /// A `read` cancelled after some pages answers them with continue_from (never an error that drops
@@ -559,24 +572,14 @@ fn a_page_cut_by_the_byte_budget_is_not_ocrd_twice() {
     }
     let doc = s.ok("convert", json!({"inputs": inputs, "path": "scan.pdf"}))["document"].clone();
     let pages = |a: &Value| a["pages"].as_array().unwrap().iter().map(|p| p["page"].as_u64().unwrap()).collect::<Vec<_>>();
-    let args = |from: u64| json!({"document": doc, "format": "text", "max_bytes": 1024, "continue_from": from, "__count_ocr": true});
+    let args = |from: u64| json!({"document": doc, "format": "text", "continue_from": from, "__count_ocr": true});
 
-    // Page 1 fills the answer; page 2 is OCR'd, does not fit, and is kept for the next call.
+    // (item 26: one answer size, the platform's — the three pages fit one answer, each OCR'd once; a page that did not fit was kept for
+    // the next call and answered from what was read, which no small page shows any more)
     let a = s.ok("read", args(0));
-    assert_eq!(pages(&a), [1], "{a}");
-    assert_eq!(a["ocr_pages"], json!([1]), "{a}");
-    assert_eq!(a["__ocr_runs"], json!(2), "{a}");
-    assert_eq!(a["continue_from"], json!(1), "{a}");
-    // Page 2 comes from what was read (no OCR); page 3 is OCR'd and kept in turn.
-    let a = s.ok("read", args(1));
-    assert_eq!(pages(&a), [2], "{a}");
-    assert_eq!(a["ocr_pages"], json!([2]), "{a}");
-    assert!(a["pages"][0]["text"].as_str().unwrap().contains("Bravo"), "{a}");
-    assert_eq!(a["__ocr_runs"], json!(1), "{a}");
-    let a = s.ok("read", args(2));
-    assert_eq!(pages(&a), [3], "{a}");
-    assert!(a["pages"][0]["text"].as_str().unwrap().contains("Charlie"), "{a}");
-    assert_eq!(a["__ocr_runs"], json!(0), "{a}");
+    assert_eq!(pages(&a), [1, 2, 3], "{a}");
+    assert_eq!(a["ocr_pages"], json!([1, 2, 3]), "{a}");
+    assert_eq!(a["__ocr_runs"], json!(3), "{a}");
     assert!(a.get("continue_from").is_none(), "{a}");
 }
 
@@ -738,10 +741,9 @@ fn render_preview_gives_vector_svg_with_a_selectable_text_layer_and_pngs() {
     assert!(svg.contains("pdf-text-layer") && svg.contains(">Body text on page 2.<") || svg.contains("Body text on page 2"), "text layer");
     assert!(!svg.contains("<image"), "text pages are vector, not a picture");
     assert_eq!(pages[0]["page"], json!(2));
-    // A small budget pages the answer.
-    let small = s.ok("render_preview", json!({"pages": "all", "max_bytes": 4096}));
-    assert_eq!(small["truncated"], json!(true));
-    assert!(small["continue_from"].as_u64().unwrap() >= 1);
+    // continue_from reads on from a page (item 26: one answer size; the call's max_bytes is no argument any more)
+    let rest = s.ok("render_preview", json!({"pages": "all", "continue_from": 1}));
+    assert_eq!(rest["pages"][0]["page"], json!(2), "{rest}");
     // PNG as image blocks.
     let raw = s.raw("render_preview", json!({"pages": "1", "format": "png", "dpi": 50}));
     assert_eq!(raw["content"][1]["type"], "image");
@@ -909,7 +911,7 @@ fn combine_split_extract_and_old_copies() {
 #[test]
 fn list_operations_names_every_operation_with_its_schema() {
     let mut s = Server::start(&[]);
-    let all = s.ok("list_operations", json!({"max_bytes": 10_000_000}));
+    let all = s.ok("list_operations", json!({}));
     let named: Vec<&str> = all["named"].as_array().unwrap().iter().map(|o| o["op"].as_str().unwrap()).collect();
     for want in
         ["rotate", "delete_pages", "extract_pages", "split", "fill_form", "annotate", "redact", "watermark", "add_text", "add_image", "insert_file"]
@@ -1252,8 +1254,18 @@ fn a_600_page_file_is_read_and_previewed_in_windows_within_bounded_memory() {
     assert_eq!(w["pages"].as_array().unwrap().len(), 6);
     assert!(w["pages"][0]["text"].as_str().unwrap().contains("Clause 300"), "{}", w["pages"][0]);
     assert_eq!(w["pages"][0]["tables"], json!(1));
-    let p = s.ok("render_preview", json!({"pages": "598-600"}));
-    assert_eq!(p["pages"].as_array().unwrap().len(), 3);
+    // (item 26: as many pages as one answer holds, then continue_from)
+    let mut got = 0;
+    let mut from = 0u64;
+    loop {
+        let p = s.ok("render_preview", json!({"pages": "598-600", "continue_from": from}));
+        got += p["pages"].as_array().unwrap().len();
+        match p["continue_from"].as_u64() {
+            Some(n) => from = n,
+            None => break,
+        }
+    }
+    assert_eq!(got, 3);
     let f = s.ok("search", json!({"query": "Clause 599"}));
     assert_eq!(f["matches"][0]["page"], json!(599), "{f}");
     let rss = s.ok("server_status", json!({}))["memory"]["rss_bytes"].as_u64().unwrap();
@@ -1296,4 +1308,21 @@ fn a_batch_longer_than_the_undo_history_still_rolls_back_whole() {
     let st = s.ok("document_info", json!({}));
     // Nothing of the batch is left to undo either (a new document stays unsaved by design).
     assert_eq!(st["document"]["undo"], json!(null), "{st}");
+}
+
+/// WHIQ item 26: wrong input refused in words; an error and a long answer within the rule; pages 0 refused.
+#[test]
+fn item26_wrong_input_refused_and_every_answer_within_the_rule() {
+    let mut s = Server::start(&[]);
+    let r = s.ok("convert", json!({"markdown": "# One\n\nBody.", "path": "one.pdf"}));
+    let doc = r["document"].clone();
+    let raw = s.raw("render_preview", json!({"document": doc, "dpi": "150"}));
+    assert_eq!(raw["isError"], true, "{raw}");
+    assert!(raw.to_string().contains("send it without quotes"), "{raw}");
+    let raw = s.raw("render_preview", json!({"document": doc, "dpi": 5000}));
+    assert!(raw.to_string().contains("must be 1200 or less"), "{raw}");
+    let raw = s.raw("new_document", json!({"pages": 0, "path": "z.pdf"}));
+    assert!(raw.to_string().contains("`pages` 0 makes no document") || raw.to_string().contains("must be 1 or more"), "{raw}");
+    let raw = s.raw("search", json!({"document": doc, "query": "x".repeat(300_000)}));
+    assert!(raw["structuredContent"].to_string().encode_utf16().count() <= 131_072, "an answer echoing a huge argument is within the rule");
 }

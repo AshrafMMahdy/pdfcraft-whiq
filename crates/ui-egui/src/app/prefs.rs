@@ -14,6 +14,7 @@ pub(crate) fn date_text_for_pdf(session: &Session) -> Result<String, String> {
 }
 
 /// The longest author name kept (Preferences ▸ Identity, restored settings).
+// AGREED LIMIT (owner, 2026-11-28): MAX_AUTHOR_CHARS = 200 — cap — why: item 26 rule 8, "the clone's desktop - agreed" (the desktop app) — arbitrary by agreement. [G3]
 pub(crate) const MAX_AUTHOR_CHARS: usize = 200;
 
 /// A restored colour: an `[r, g, b]` array of finite numbers, each clamped to 0–1 (restored

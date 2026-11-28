@@ -18,6 +18,7 @@ fn time(secs: i64) -> sign::Time {
 }
 
 /// The longest label `sign_document` takes (characters): a label is a few words.
+// AGREED LIMIT (owner, 2026-11-28): label MAX_LABEL_CHARS = 200 (refused); self-signed years … unwrap_or(5).clamp(1, 50); certify 1–3 — a certificate's validity silently held to 1–50 years — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D35]
 const MAX_LABEL_CHARS: usize = 200;
 
 /// `appearance`: which items the visible signature shows; those not given keep the default

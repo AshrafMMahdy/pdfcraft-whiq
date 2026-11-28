@@ -65,6 +65,7 @@ pub fn comb_auto_text_size(height: f64) -> f64 {
 
 /// The tallest box single-line auto-size follows, as a sanity bound: the largest page side
 /// ISO 32000-1 Annex C recommends.
+// AGREED LIMIT (owner, 2026-11-28): auto height 14_400; comb dividers 500; field table rows 100, columns 50, first row 99_999; action chain 1000; calc links 1 << 20; scripts 64 MiB; form detection on scans: 12_000_000 px, rules ≥ 20 pt, boxes ≤ 120 pt, 4000 shape… — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D45]
 pub(crate) const MAX_AUTO_HEIGHT: f64 = 14_400.0;
 
 /// [`auto_text_size`] with the text measured by the caller: `line_width(size)` is its width on

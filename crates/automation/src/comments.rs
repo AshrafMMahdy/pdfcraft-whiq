@@ -14,6 +14,7 @@ use crate::{Args, Automation, Content, DEFAULT_DPI, MAX_DPI, Result, ToolError, 
 /// Author used when a tool call names none.
 pub(crate) const DEFAULT_AUTHOR: &str = "PdfCraft";
 /// The largest side of a stamp's box, in points: the largest page PDF allows (ISO 32000-2 Annex C).
+// AGREED LIMIT (owner, 2026-11-28): stamp side MAX_STAMP_SIDE = 14_400.0 (refused); text-box font_size default 12.0, callout 10.0; opacity clamp(0.0, 1.0); default size 10.0; auto width .clamp(20.0, 600.0); file_page … unwrap_or(1).max(1) — comment defaults; a te… — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D33]
 const MAX_STAMP_SIDE: f64 = 14_400.0;
 
 pub(crate) fn parse_color(s: &str) -> Result<Rgb> {

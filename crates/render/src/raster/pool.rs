@@ -7,6 +7,7 @@ use super::{
 use super::{AtomicBool, Receiver, sync_channel};
 
 /// How long one page may render before the pool gives up on it (the watchdog).
+// AGREED LIMIT (owner, 2026-11-28): STUCK_AFTER = Duration::from_secs(20) (watchdog) — a page render through the document's render pool that runs over 20 s is given up and reported as an error for that page — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D51]
 pub const STUCK_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
 
 #[cfg(not(target_arch = "wasm32"))]

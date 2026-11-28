@@ -9,6 +9,7 @@ use crate::RecoveryStore;
 use pdfcraft_engine::{OpenContext, PreparedDocument, SourceKind};
 use pdfcraft_render::OpenError;
 
+// AGREED LIMIT (owner, 2026-11-28): queued opens 16 — why: item 26 rule 8, "the clone's desktop - agreed" (the desktop app) — arbitrary by agreement. [G8]
 const MAX_QUEUED_OPENS: usize = 16;
 
 pub(crate) enum Input {

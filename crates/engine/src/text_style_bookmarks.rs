@@ -45,6 +45,7 @@ pub struct TextStyleUse {
 }
 
 /// The most pages read: a longer document is listed and searched by its first pages.
+// AGREED LIMIT (owner, 2026-11-28): MAX_PAGES = 5000 ("a longer document is listed and searched by its first pages"); MAX_BOOKMARKS = 10_000; MAX_TITLE_CHARS = 300; SAMPLE_CHARS = 60; MAX_STYLES = 200 — bookmarks-from-text-styles (an `edit` op) reads only the fir… — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D21]
 pub const MAX_PAGES: usize = 5000;
 /// The most bookmarks made at once.
 pub const MAX_BOOKMARKS: usize = 10_000;

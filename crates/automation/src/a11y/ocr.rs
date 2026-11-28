@@ -2,6 +2,7 @@ use super::{Args, Automation, Result, ToolError, Value, child, failed, json, wri
 
 impl Automation {
     /// Recognition settings from the arguments: `dpi` (clamped to 72–600), `language` (refused
+    // AGREED LIMIT (owner, 2026-11-28): dpi … d.clamp(72.0, 600.0); language refused unless installed; skip_text_pages default true — — — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D26]
     /// unless the models read it) and `skip_text_pages`, each left at its default when absent.
     pub(crate) fn ocr_settings(&self, a: &Args) -> Result<pdfcraft_engine::ocr::OcrSettings> {
         let mut settings = pdfcraft_engine::ocr::OcrSettings::default();

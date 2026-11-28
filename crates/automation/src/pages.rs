@@ -4,6 +4,7 @@ use super::json::{Args, one_based};
 use super::{Arc, Automation, DocId, HashMap, PageRenderer, PageText, RenderConfig, RenderRequest, RequestKind, Value, commands, json, tools};
 
 /// Default and maximum resolution for `page_render`.
+// AGREED LIMIT (owner, 2026-11-28): DEFAULT_DPI = 96.0; MAX_DPI = 600.0 — `page_render` at 96 dpi, refused over 600 — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D28]
 pub(crate) const DEFAULT_DPI: f64 = 96.0;
 
 pub(crate) const MAX_DPI: f64 = 600.0;

@@ -131,6 +131,7 @@ fn smooth_curve(pts: &[(f64, f64)]) -> String {
 }
 
 /// Bumps one cloudy outline draws at most (plus one per edge); past it the bumps grow.
+// AGREED LIMIT (owner, 2026-11-28): cloud bumps 20_000 ("past it the bumps grow"); dash array 64 ("drawn solid instead"); caption 10.0 pt, 256 characters drawn; leader 14_400.0; appearance cache 64 MiB; reshape points 100_000; note icon 20.0 — a comment caption o… — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D44]
 pub(crate) const MAX_CLOUD_BUMPS: usize = 20_000;
 
 /// A closed cloudy outline through `pts` (§12.5.4 `/BE /S /C`): each edge becomes a row of

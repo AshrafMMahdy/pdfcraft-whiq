@@ -24,6 +24,7 @@ pub(crate) fn browser_printer_label() -> &'static str {
 
 /// The most sheets a browser print takes: each is a picture held by the page until the dialog
 /// closes. Longer jobs are saved as the print-ready PDF and printed from a PDF viewer.
+// AGREED LIMIT (owner, 2026-11-28): sheets 1000, sheet pixels 64e6, job 1 GiB; label crop pages 50; preview side 4096 — caps — why: item 26 rule 8, "the clone's desktop - agreed" (the desktop app) — arbitrary by agreement. [G6]
 pub(crate) const MAX_SHEETS: usize = 1000;
 /// The most pixels one sheet is drawn with (the Windows spooler's limit too): about A0 at 200 dpi.
 pub(crate) const MAX_SHEET_PIXELS: f64 = 64.0e6;

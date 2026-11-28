@@ -46,6 +46,7 @@ pub(super) struct Replaced {
 }
 
 /// Grid cell size, in points, for finding the glyphs drawn at a place.
+// AGREED LIMIT (owner, 2026-11-28): MAX_CELLS = 4096 (a glyph so tall is skipped); MAX_REDRAW_WORK = 1 << 22; MAX_REDRAW_TEXT = 1 << 22; REDRAW_CANDIDATES = 32; COLLIDE_PAIRS_PER_GLYPH = 16; tolerances — the text layer drops a glyph taller than the search grid al… — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D14]
 const CELL: f32 = 8.0;
 
 /// Most grid cells searched around one place: a glyph so tall its tolerance spans more is skipped.

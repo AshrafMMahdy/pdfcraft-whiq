@@ -4,6 +4,7 @@ use super::navigation::text_string;
 use super::{Dictionary, DocInfo, Entry, HashMap, HashSet, Inspector, Object, ObjectId};
 
 /// At most this many `/State` entries of a set-layer-visibility action are read.
+// AGREED LIMIT (owner, 2026-11-28): annotations kept 64 << 20 bytes ("Past it the rest are not listed"); link/attachment text 16 << 20; layer state 1024; remote file spec 4096; XFA config 16 << 20; layer groups 4096 — `document_info` / `list_content` comments sto… — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D17]
 const MAX_LAYER_STATE: usize = 1024;
 
 /// File specifications retained from a remote-Go-To action are deliberately small.

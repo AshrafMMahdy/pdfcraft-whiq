@@ -2,7 +2,7 @@
 //! (`server_status`, `job_status`, `list_jobs`, `cancel`, `evict`), the document tools
 //! (`open_document`, `new_document`, `save_document`, `close_document`, `document_info`) and the
 //! PDF tools (`read`, `render_preview`, `edit`, `list_operations`, `convert`, `combine`, `ocr`).
-//! Every tool takes the common arguments `caller`, `async`, `continue_from` and `max_bytes`.
+//! Every tool takes the common arguments `caller` and `async`; a reading tool `continue_from` too (item 26).
 
 use serde_json::{Value, json};
 
@@ -25,13 +25,18 @@ fn obj(props: Value, required: &[&str]) -> Value {
             "async".into(),
             json!({"type":"boolean","description":"Run as a job at once: the answer is {job_id, status: running}; poll job_status."}),
         );
-        o.insert("continue_from".into(), json!({"type":"integer","minimum":0,"description":"Resume a trimmed answer: the continue_from it gave."}));
-        o.insert("max_bytes".into(), json!({"type":"integer","minimum":1024,"description":"Largest answer in bytes (default: the server's --max-result-bytes); a longer one is cut with continue_from."}));
     }
     json!({ "type": "object", "properties": p, "required": required, "additionalProperties": false })
 }
 
-fn tool(name: &str, title: &str, desc: &str, schema: Value, h: Hints, files: Option<Value>) -> Value {
+fn tool(name: &str, title: &str, desc: &str, mut schema: Value, h: Hints, files: Option<Value>) -> Value {
+    // WHIQ (item 26, rule 2): `continue_from` on a reading tool only — a tool that changes the document is never called again for the
+    // rest of its answer (it would repeat its changes); `max_bytes` is gone (one answer size, the platform's)
+    if h.read_only
+        && let Some(o) = schema.get_mut("properties").and_then(Value::as_object_mut)
+    {
+        o.insert("continue_from".into(), json!({"type":"integer","minimum":0,"description":"Resume an answer cut to the answer rule: the continue_from it gave."}));
+    }
     let mut t = json!({
         "name": name,
         "title": title,
@@ -157,7 +162,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "read",
             "Read a PDF",
-            "Read pages as structured text, page by page in reading order: headings as #, tables as Markdown pipe tables, paragraphs (format markdown, the default), or plain lines (format text). Pages with no text layer are read by OCR automatically (ocr: auto, the default; off never; force every page) and listed in ocr_pages; OCR reads the Latin alphabet, and Arabic (mixed Arabic and Latin lines included, in typed order) when the Arabic model is installed. Every answer carries page_count and the metadata. Windowed: only the pages asked for are laid out; a long answer is cut at --max-result-bytes with continue_from (the next page number) — call again with it. A stop after some pages (a cancel, a failure, a bug) keeps the pages read before it: they are answered with continue_from, stopped (cancelled, failed or panic) and stop_error {code, reason} (failed, panic); after a panic the document is released (evicted) and next_step names the file to read by path. A stop before any page fails the call. Answers {document, name, page_count, metadata, pages: [{page, text, chars, tables, ocr, ocr_confidence?}], ocr_pages, continue_from?, next_page?, stopped?, stop_error?}.",
+            "Read pages as structured text, page by page in reading order: headings as # (told from body text by the body size over windows of 8 pages), tables as Markdown pipe tables, paragraphs (format markdown, the default), or plain lines (format text). Pages with no text layer are read by OCR automatically (ocr: auto, the default; off never; force every page; a page larger than A4 is read as if shrunk to an A4 sheet, Acrobat's rule) and listed in ocr_pages; OCR reads the Latin alphabet, and Arabic (mixed Arabic and Latin lines included, in typed order) when the Arabic model is installed. Every answer carries page_count and the metadata. Windowed: only the pages asked for are laid out; an answer over the answer rule (131,072 characters) is cut at a page with continue_from (the next page number) — call again with it. A stop after some pages (a cancel, a failure, a bug) keeps the pages read before it: they are answered with continue_from, stopped (cancelled, failed or panic) and stop_error {code, reason} (failed, panic); after a panic the document is released (evicted) and next_step names the file to read by path. A stop before any page fails the call. Answers {document, name, page_count, metadata, pages: [{page, text, chars, tables, ocr, ocr_confidence?}], ocr_pages, continue_from?, next_page?, stopped?, stop_error?}.",
             obj(
                 json!({
                     "document": document(),
@@ -209,7 +214,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "render_preview",
             "Render pages for the preview pane",
-            "Render a window of pages for a preview pane, never the whole file: format svg (default) is vector — each page one self-contained SVG in points (viewBox = the displayed page) with the page's text as an invisible, selectable and searchable text layer (text_layer, default true); format png gives PNG images at dpi (default 110) as image blocks. Answers {document, page_count, format, pages: [{page, width, height, rotation, svg? | path?}], continue_from?}; a long answer is cut at max_bytes with continue_from (the next page). With out_dir the pages are written there as files (<stem>_p0001.svg / .png) and only their paths come back.",
+            "Render a window of pages for a preview pane, never the whole file: format svg (default) is vector — each page one self-contained SVG in points (viewBox = the displayed page) with the page's text as an invisible, selectable and searchable text layer (text_layer, default true); format png gives PNG images at dpi (default 110) as image blocks. Answers {document, page_count, format, pages: [{page, width, height, rotation, svg? | path?}], continue_from?}; an answer over the answer rule (131,072 characters) is cut at a page with continue_from (the next page). With out_dir the pages are written there as files (<stem>_p0001.svg / .png) and only their paths come back.",
             obj(
                 json!({
                     "document": document(),

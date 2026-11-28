@@ -221,3 +221,33 @@ callouts (the platform's own, removed `markup_pdf` drew them).
   `text_in_the_embedded_face_keeps_tabs_hyphens_and_composes_accents`, `a_display_copy_draws_text_beyond_western_european_in_the_face`;
   `edit` `flattening_draws_a_greek_comment_that_has_no_appearance`; `engine` `dates`; `automation`
   `text_the_standard_fonts_cannot_draw_is_never_silent_through_tools`.
+
+## Item 26: no limit of ours the caller is not told about (2026-11-28)
+
+The platform's ledger item 26 (the owner's nine rules for the limits inside the engines we own, 2026-11-28), as in GridCraft, WordCraft,
+DeckCraft and CadCraft (their WHIQ-CHANGES, "Item 26"). Every row of the inventory (`docs/item26-inventory/pdfcraft.md` in the
+platform) is refused in words, said in the answer, marked `AGREED LIMIT (owner, 2026-11-28)` with its reason, or removed.
+
+- **One answer rule** (rule 2) — `crates/automation/src/whiq/answer_cap.rs`: every answer leaves through one point (`held`) within
+  131,072 characters — a tool's, a job's, the status, an error — cut by structure and saved whole in the write root
+  (`result_truncated`); the lists added last (warnings, recovered and renamed files) show 25 with their total and the file. `read` and
+  `render_preview` page by pages within the rule (a PNG counted as sent); a reading tool pages by size with `continue_from`, which only
+  reading tools take; a tool that changes the document lists 25 of a long list with the total and the file. `--max-result-bytes`,
+  `--max-result-kb`, `--preview-max-bytes` and `max_bytes` are gone.
+- **Wrong input refused in words** (rule 1) — arguments are checked against the schema (type, enum, minimum / maximum, required): "150"
+  for a dpi, "yes" for a flag, a dpi outside 9–1,200, an OCR dpi outside 72–600, a margin or font size outside the schema's, a limit
+  of 0 — each said, nothing done (they were converted, clamped or ignored). 3.0 for an integer is 3. `new_document {pages: 0}` is
+  refused (it made one page).
+- **Said** (rules 4, 7) — the dpi a PNG page was drawn at when the renderer held it to 8,192 px / 64 MP (the asked one was reported);
+  OCR of a page larger than A4 read as if shrunk to A4 (Acrobat's rule) and headings told over windows of 8 pages, in read's
+  description; a markup by text past 100,000 matches; a job forgotten after 500 newer ones.
+- **Faults fixed** — page files written to `out_dir` over existing ones keep the OLD_ copy as every other write (they were replaced);
+  OLD_ copies stop at no count (10,000 refused the write); a recovered file name stopped at 999; a finished job with no result answered
+  an empty success (now a fault in words).
+- **Marked** (rules 5, 6, 8): the runtime's timers and counts, and the inventory's reader, renderer, OCR, export, form, signature, font
+  and desktop bounds (one mark each, its row's number at the end).
+
+Tests: `apps/pdfcraft-cli/tests/whiq/main.rs` `item26_wrong_input_refused_and_every_answer_within_the_rule`, the read and preview windows
+paging within the rule, the common arguments (continue_from on reading tools only, no max_bytes); `contract.rs` `names_are_forgiven`
+(spelling read, type refused, bounds).
+

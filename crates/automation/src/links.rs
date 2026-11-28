@@ -49,6 +49,7 @@ impl Automation {
             s.color = parse_color(c)?;
         }
         if let Some(w) = a.opt_num("width")? {
+            // AGREED LIMIT (owner, 2026-11-28): link border width.clamp(1.0, 3.0); form colours .min(255); table columns default 1, widths 1.0, gaps 0; widget default 1; MAX_ALIGNS = 4096 (refused); text width default 200.0; MAX_BATCH_STEPS = 1000 (refused); max_side … unwra… — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D37]
             s.width = w.clamp(1.0, 3.0);
         }
         if let Some(h) = a.opt_str("highlight")? {

@@ -76,6 +76,7 @@ impl Automation {
     pub(crate) fn measurement_scale(&mut self, a: &Args) -> Result<Value> {
         let page = self.page(a)?;
         let info = self.doc(a)?.info.pages.get(page).ok_or_else(|| failed("no such page"))?.clone();
+        // AGREED LIMIT (owner, 2026-11-28): precision … unwrap_or(2) (0–6); tolerance … unwrap_or(6.0) — measurement precision 2, snap tolerance 6 — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D36]
         let precision = u8::try_from(a.opt_int("precision")?.unwrap_or(2)).map_err(|_| failed("precision must be between 0 and 6"))?;
         let unit = a.opt_str("unit")?.unwrap_or("in");
         if ["points", "units_per_point", "page_distance"].iter().filter(|k| a.get(k).is_some()).count() > 1 {

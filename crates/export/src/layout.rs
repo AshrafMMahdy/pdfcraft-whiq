@@ -122,12 +122,14 @@ fn level(b: &Block, body: f64) -> u8 {
 }
 
 /// How far two cell left edges may drift (points) and still be the same grid column.
+// AGREED LIMIT (owner, 2026-11-28): COL_TOL = 4.0 pt; INLINE_GAP = 0.5; CONTINUATION_PROBE = 64; WORD_GAP = 0.12; MIN_GUTTER = 4.0; MAX_CUT_DEPTH = 48 — reading order and table/column detection — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D2]
 const COL_TOL: f64 = 4.0;
 
 /// More grid columns than this isn't a table. It is Word's limit: a .docx whose table has 64 or
 /// more columns doesn't open. It also bounds a table's size: every row is materialized to all
 /// its columns, so a hostile page laid out as a staircase of blocks would otherwise make
 /// (blocks / 2)² cells.
+// AGREED LIMIT (owner, 2026-11-28): MAX_COLS: usize = 63; (ncols >= 3 \|\| (ncols == 2 && run.len() >= 3)) && ncols <= MAX_COLS — `read`'s Markdown makes a pipe table only of 3+ columns (or 2 columns of 3+ rows) and at most 63 columns; wider grids (a BOQ with man… — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D1]
 pub(crate) const MAX_COLS: usize = 63;
 
 /// Two blocks in a row this close (as a fraction of their font size) are one line of running

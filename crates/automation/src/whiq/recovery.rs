@@ -262,7 +262,8 @@ fn new_name(dir: &Path, stem: &str) -> PathBuf {
     let base = format!("{stem}.recovered-{}", super::engine::stamp());
     let mut cand = dir.join(format!("{base}.pdf"));
     let mut n = 2u32;
-    while cand.exists() && n < 1000 {
+    // (item 26, B40: no count — after 999 clashes the last name was overwritten)
+    while cand.exists() {
         cand = dir.join(format!("{base}-{n}.pdf"));
         n += 1;
     }

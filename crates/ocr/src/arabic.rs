@@ -21,6 +21,7 @@ pub const ARABIC_MODEL: &str = "arabic-recognition.onnx";
 pub const ARABIC_CHARSET: &str = "arabic-recognition.txt";
 
 /// The model's input height and its widest exported input.
+// AGREED LIMIT (owner, 2026-11-28): HEIGHT = 48; MAX_WIDTH = 3200; MIN_WIDTH = 16; MAX_BATCH = 16; .clamp(MIN_WIDTH, MAX_WIDTH) — an Arabic line strip wider than 3,200 px (at 48 px high) is squeezed to 3,200, which can garble a long line — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D23]
 const HEIGHT: usize = 48;
 const MAX_WIDTH: usize = 3200;
 const MIN_WIDTH: usize = 16;
@@ -29,6 +30,7 @@ const BATCH_STEP: usize = 64;
 const BATCH_SPREAD: f32 = 1.3;
 const MAX_BATCH: usize = 16;
 /// The most characters a class name may have (the list is untrusted input).
+// AGREED LIMIT (owner, 2026-11-28): MAX_CLASSES = 4096 — character list bound — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D25]
 const MAX_CLASSES: usize = 4096;
 
 /// Space added around a line before it is read, in line heights: above and below for the dots

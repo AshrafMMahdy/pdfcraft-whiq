@@ -432,10 +432,8 @@ impl Engine {
                 if !cand.exists() {
                     break cand;
                 }
+                // (item 26, B38: no count — past 10,000 OLD_ copies the write was refused)
                 n = n.saturating_add(1);
-                if n > 10_000 {
-                    return Err(WhiqError::failed("too many OLD_ copies beside the file", "pass overwrite: true or another path"));
-                }
             };
             std::fs::rename(&target, &old).map_err(|e| classify(&format!("{}: {e}", target.display()), "write"))?;
             renamed.push(json!({"path": target.to_string_lossy(), "previous": old.to_string_lossy()}));
@@ -784,7 +782,11 @@ impl Engine {
 
     fn new_document(&mut self, a: &Map<String, Value>) -> Res<Reply> {
         let (w, h) = super::convert::page_size(a.get("size"), a.get("landscape").and_then(Value::as_bool).unwrap_or(false))?;
-        let n = a.get("pages").and_then(Value::as_u64).unwrap_or(1).max(1);
+        // (item 26, C18: pages 0 is refused; it made one page without a word)
+        let n = a.get("pages").and_then(Value::as_u64).unwrap_or(1);
+        if n == 0 {
+            return Err(WhiqError::new(code::INVALID_ARGUMENT, "`pages` 0 makes no document: give 1 or more", "e.g. new_document {pages: 1}"));
+        }
         let n = usize::try_from(n).map_err(|_| WhiqError::invalid("pages is too large", "ask for fewer pages"))?;
         let bytes = self.auto.session.create_blank(w, h, n).map_err(|e| classify(&e.to_string(), "new_document"))?;
         let name = a.get("name").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).unwrap_or("untitled.pdf").to_string();

@@ -14,6 +14,7 @@ use pdfcraft_render::{PageRenderer, RenderRequest, RequestKind};
 use crate::Document;
 
 /// At most this many pages are drawn at once by [`Exporter::images`].
+// AGREED LIMIT (owner, 2026-11-28): image workers 8; raster memory 1 GiB; Office export images 512 MiB, 1000 media — Word export embeds at most 1,000 images — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D50]
 const MAX_IMAGE_WORKERS: usize = 8;
 /// Bytes of rasters [`Exporter::images`] may hold at once: 1 GiB, about 16 Letter pages at 300 dpi.
 /// Each worker holds one page (the raster, its RGB copy and the encoded file), so large pages run

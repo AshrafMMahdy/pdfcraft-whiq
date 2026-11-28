@@ -75,6 +75,7 @@ fn spool_job(a: &Args, printer: &str, title: String, duplex: Option<spool::Duple
     };
     Ok(spool::Job {
         printer: if printer == "default" { None } else { Some(printer.to_string()) },
+        // AGREED LIMIT (owner, 2026-11-28): copies … unwrap_or(1).clamp(1, 999); per_sheet … unwrap_or(2).clamp(1, 256); poster scale … unwrap_or(200.0), overlap … unwrap_or(18.0); dpi … unwrap_or(300.0) — — — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D34]
         copies: a.opt_int("copies")?.unwrap_or(1).clamp(1, 999) as u32,
         collate: a.opt_bool("collate")?.unwrap_or(true),
         duplex,

@@ -419,6 +419,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
 
 /// How deep form XObjects nest before reading stops (they may also refer to themselves). The
 /// renderer stops at the same depth, so export reads the text the page shows (#3120).
+// AGREED LIMIT (owner, 2026-11-28): MAX_FORM_DEPTH = 50; MAX_FORM_VISITS = 50_000 — text inside form XObjects nested deeper than 50, or past 50,000 form visits, is missing from the text — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D5]
 pub const MAX_FORM_DEPTH: usize = 50;
 
 /// The most form XObjects one page's walk enters, at any depth. The depth cap alone still lets

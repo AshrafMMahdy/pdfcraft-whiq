@@ -9,6 +9,7 @@ use crate::FilterError;
 
 /// The widest row [`encode_g4`] encodes. The encoder counts the positions in a row in 16 bits
 /// and adds two of them, so a row stays within half that range.
+// AGREED LIMIT (owner, 2026-11-28): CCITT columns 1 << 20 (decode), 32_767 (encode); JBIG2 columns 1 << 20; symbols 1 << 16, coded 32_767, region instances 10_000… — images wider than 1 M px not decoded; JBIG2 encoding limits (optimize) — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D13]
 pub const MAX_G4_COLUMNS: u32 = 32_767;
 
 /// `rows` rows of `columns` 1-bit samples, most significant bit first, each row starting on a new

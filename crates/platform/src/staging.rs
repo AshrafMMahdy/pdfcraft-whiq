@@ -214,6 +214,7 @@ fn preserve_target_xattrs(path: &Path, staged: &std::fs::File) -> std::io::Resul
     }
 
     // Metadata is untrusted too: bound both allocations and total copying, including forks.
+    // AGREED LIMIT (owner, 2026-11-28): names 64 KiB, attributes 1024, values 16 MiB, total 64 MiB — caps (file staging) — why: item 26 rule 8, "the clone's desktop - agreed" (the desktop app) — arbitrary by agreement. [G11]
     const MAX_NAMES_BYTES: usize = 64 * 1024;
     const MAX_ATTRIBUTES: usize = 1024;
     const MAX_VALUE_BYTES: usize = 16 * 1024 * 1024;

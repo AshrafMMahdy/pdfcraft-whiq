@@ -73,6 +73,7 @@ pub type Reply = Result<Value, String>;
 /// that the window is not being drawn. `App::logic` also runs while a window is hidden,
 /// minimized or fully covered, where egui's own input clock does not advance; every deadline
 /// here uses a monotonic `web_time::Instant` so hidden logic cannot stall or restart it.
+// AGREED LIMIT (owner, 2026-11-28): NOT_DRAWN_TIMEOUT = 5.0 — timer (control channel) — why: item 26 rule 8, "the clone's desktop - agreed" (the desktop app) — arbitrary by agreement. [G4]
 const NOT_DRAWN_TIMEOUT: f64 = 5.0;
 
 /// Return the deadline used to reject control requests that wait for a drawn window.

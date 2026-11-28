@@ -693,6 +693,7 @@ mod field_rows {
     /// form, there and inside the sort, was O(fields²) every frame.
     #[test]
     fn rows_for_a_large_form_are_quick() {
+        // AGREED LIMIT (owner, 2026-11-28): PAGES = 150, PER_PAGE = 100; tree depth 32; JS messages 100; wrap cache 256; placeholders 64 — caps — why: item 26 rule 8, "the clone's desktop - agreed" (the desktop app) — arbitrary by agreement. [G9]
         const PAGES: usize = 150;
         const PER_PAGE: usize = 100;
         let mut objects = vec![String::new(), String::new()];

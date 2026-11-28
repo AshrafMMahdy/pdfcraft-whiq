@@ -80,6 +80,7 @@ pub struct LinkItem {
 
 /// Bytes of web-address text one listing keeps, counted after conversion to UTF-8; past it a link
 /// lists as [`LinkAction::Other`].
+// AGREED LIMIT (owner, 2026-11-28): MAX_URI_BYTES = 16 << 20 (past it a link lists as Other); measurements 100_000, 32 << 20 — listing bounds — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D18]
 pub(crate) const MAX_URI_BYTES: usize = 16 << 20;
 
 fn nums(doc: &Document, o: Option<&Object>) -> Vec<f64> {

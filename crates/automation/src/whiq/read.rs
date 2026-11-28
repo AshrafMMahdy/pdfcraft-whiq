@@ -11,6 +11,8 @@ use pdfcraft_engine::DocId;
 use pdfcraft_render::RenderRequest;
 
 /// Pages laid out together: the body size that tells headings from text is measured over them.
+// AGREED LIMIT (owner, 2026-11-28): headings are told from body text by the body size measured over windows of 8 pages (said in read's description) — why: item 26
+// rule 7, "agreed as long as it is visible" — arbitrary by agreement.
 const WINDOW: usize = 8;
 
 pub fn read(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
@@ -38,7 +40,8 @@ pub fn read(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
     let markdown = !matches!(a.get("format").and_then(Value::as_str), Some("text"));
     let ocr_mode = a.get("ocr").and_then(Value::as_str).unwrap_or("auto").to_string();
     let ocr_dpi = a.get("ocr_dpi").and_then(Value::as_f64).unwrap_or(300.0).clamp(72.0, 600.0);
-    let budget = a.get("max_bytes").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(e.settings.max_result_bytes).max(1024);
+    // (item 26, rule 2: pages while they fit the answer rule, 4,096 characters left for the fields around them)
+    let budget = super::answer_cap::MAX_ANSWER_CHARS - 4096;
 
     let rest = selection.get(from..).unwrap_or_default().to_vec();
     ctx.stage("reading pages", rest.len() as u64);
@@ -231,6 +234,8 @@ pub fn ocr_page(e: &mut Engine, id: u64, p: usize, dpi: f64) -> Res<String> {
         let d = e.doc(id)?;
         let wanted = (dpi / 72.0) as f32;
         let (w, h) = d.info.pages.get(p).map_or((612.0, 792.0), |i| (i.width, i.height));
+        // AGREED LIMIT (owner, 2026-11-28): a page larger than A4 is OCR'd as if shrunk to an A4 sheet (Acrobat's Recognize Text rule; said in read's description) —
+        // why: item 26 rule 6, "Necessary limits - agreed" — necessary because it is the reference program's own rule.
         let fit = (842.0 / w.max(h).max(1e-3)).min(1.0);
         let native = d
             .page_images(p)

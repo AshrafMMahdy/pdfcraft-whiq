@@ -288,7 +288,7 @@ pub fn normalize_args(schema: &Value, args: &Map<String, Value>) -> (Map<String,
                 let v = props.get(&t).map_or_else(|| v.clone(), |p| coerce(p, v));
                 out.insert(t, v);
             }
-            None if open || k == "caller" || k == "async" || k == "max_bytes" || k == "continue_from" || k == "overwrite" => {
+            None if open || k == "caller" || k == "async" || k == "overwrite" => {
                 out.insert(k.clone(), v.clone());
             }
             None => {
@@ -307,46 +307,103 @@ fn types_of(p: &Value) -> Vec<String> {
     }
 }
 
-/// `v` made to fit `p` where the intent is plain: "3" for an integer, "true" for a boolean, an
-/// enum value in another case, "a, b" for a list of strings.
+/// `v` made to fit `p` where the intent is plain: an enum value in another case, and 3.0 for an integer. WHIQ (item 26, rule 1): a
+/// value of another type is no longer converted ("3" was 3, "yes" true, "a, b" a list) — [`check_arguments`] refuses it in words.
 fn coerce(p: &Value, v: &Value) -> Value {
     let types = types_of(p);
     let wants = |t: &str| types.iter().any(|x| x == t);
     match v {
         Value::String(s) => {
-            let t = s.trim();
             if let Some(values) = p.get("enum").and_then(Value::as_array)
-                && let Some(hit) = values.iter().find(|e| e.as_str().is_some_and(|e| e.eq_ignore_ascii_case(t)))
+                && let Some(hit) = values.iter().find(|e| e.as_str().is_some_and(|e| e.eq_ignore_ascii_case(s.trim())))
             {
                 return hit.clone();
             }
-            if !wants("string") {
-                if wants("integer")
-                    && let Ok(n) = t.parse::<i64>()
-                {
-                    return json!(n);
-                }
-                if wants("number")
-                    && let Ok(n) = t.parse::<f64>()
-                    && n.is_finite()
-                {
-                    return json!(n);
-                }
-                if wants("boolean") {
-                    match t.to_ascii_lowercase().as_str() {
-                        "true" | "yes" | "1" => return json!(true),
-                        "false" | "no" | "0" => return json!(false),
-                        _ => {}
-                    }
-                }
-                if wants("array") && p.get("items").is_some_and(|i| types_of(i).iter().any(|x| x == "string")) {
-                    return Value::Array(t.split(',').map(|x| json!(x.trim())).filter(|x| x.as_str().is_some_and(|s| !s.is_empty())).collect());
-                }
-            }
             v.clone()
         }
+        Value::Number(n) if wants("integer") && !wants("number") && n.is_f64() => match n.as_f64() {
+            Some(f) if f.fract() == 0.0 && f.abs() < 9.0e15 => json!(f as i64),
+            _ => v.clone(),
+        },
         _ => v.clone(),
     }
+}
+
+fn type_matches(t: &str, v: &Value) -> bool {
+    match t {
+        "string" => v.is_string(),
+        "integer" => v.is_i64() || v.is_u64(),
+        "number" => v.is_number(),
+        "boolean" => v.is_boolean(),
+        "array" => v.is_array(),
+        "object" => v.is_object(),
+        "null" => v.is_null(),
+        _ => true,
+    }
+}
+
+/// Checks `args` against the tool's schema (WHIQ item 26, rule 1: a wrong input is refused in words, never taken silently): a required
+/// argument missing, a value of another type (what was sent is said; a number or true / false sent as text is told to drop the
+/// quotes), a value outside its enum, and the bounds the schema states (minimum / maximum, minItems / maxItems — they were documented and
+/// the code clamped or ignored them).
+pub fn check_arguments(name: &str, schema: &Value, args: &Map<String, Value>) -> Result<(), String> {
+    for r in schema.get("required").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+        if args.get(r).is_none_or(Value::is_null) {
+            return Err(format!("{name}: missing required argument `{r}`"));
+        }
+    }
+    let props = schema.get("properties").and_then(Value::as_object);
+    for (k, v) in args {
+        let Some(p) = props.and_then(|p| p.get(k)) else { continue };
+        if v.is_null() {
+            continue;
+        }
+        let types = types_of(p);
+        if !types.is_empty() && !types.iter().any(|t| type_matches(t, v)) {
+            let got = match v {
+                Value::String(t) => format!(
+                    "the text {v}{}",
+                    if t.trim().parse::<f64>().is_ok() || matches!(t.trim(), "true" | "false") { ": send it without quotes" } else { "" }
+                ),
+                Value::Number(_) => format!("the number {v}"),
+                Value::Bool(_) => format!("{v}"),
+                Value::Array(_) => "a list".to_string(),
+                Value::Object(_) => "an object".to_string(),
+                Value::Null => "null".to_string(),
+            };
+            return Err(format!("{name}: argument `{k}` must be of type {} (got {got})", types.join(" or ")));
+        }
+        if let Some(allowed) = p.get("enum").and_then(Value::as_array)
+            && !allowed.contains(v)
+        {
+            return Err(format!("{name}: `{k}` must be one of {}", Value::Array(allowed.clone())));
+        }
+        if let Some(n) = v.as_f64() {
+            if let Some(m) = p.get("minimum").and_then(Value::as_f64)
+                && n < m
+            {
+                return Err(format!("{name}: `{k}` must be {m} or more (got {v})"));
+            }
+            if let Some(m) = p.get("maximum").and_then(Value::as_f64)
+                && n > m
+            {
+                return Err(format!("{name}: `{k}` must be {m} or less (got {v})"));
+            }
+        }
+        if let Some(a) = v.as_array() {
+            if let Some(m) = p.get("minItems").and_then(Value::as_u64)
+                && (a.len() as u64) < m
+            {
+                return Err(format!("{name}: `{k}` must hold at least {m} items (got {})", a.len()));
+            }
+            if let Some(m) = p.get("maxItems").and_then(Value::as_u64)
+                && (a.len() as u64) > m
+            {
+                return Err(format!("{name}: `{k}` must hold at most {m} items (got {})", a.len()));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The largest array in `v` (top level or one level down), as (key path, length).
@@ -543,10 +600,18 @@ mod tests {
         let args = json!({"file":"a.pdf","DPI":"150","textLayer":"false","format":"SVG","bogus":1});
         let (out, warnings) = normalize_args(&schema, args.as_object().unwrap());
         assert_eq!(out.get("path"), Some(&json!("a.pdf")));
-        assert_eq!(out.get("dpi"), Some(&json!(150.0)));
-        assert_eq!(out.get("text_layer"), Some(&json!(false)));
-        assert_eq!(out.get("format"), Some(&json!("svg")));
+        // WHIQ (item 26, rule 1): a value of another type is not converted ("150" was 150, "false" false): the check refuses it in words
+        assert_eq!(out.get("dpi"), Some(&json!("150")));
+        assert_eq!(out.get("format"), Some(&json!("svg")), "an enum value in another case is read");
         assert_eq!(warnings.len(), 1);
+        let e = check_arguments("render_preview", &schema, &out).unwrap_err();
+        assert!(e.contains("`dpi` must be of type number (got the text \"150\": send it without quotes)"), "{e}");
+        let bounded = json!({"properties":{"dpi":{"type":"number","minimum":9,"maximum":1200},"pages":{"type":"integer","minimum":1}},"required":["pages"]});
+        let ok = |a: Value| check_arguments("t", &bounded, a.as_object().unwrap());
+        assert!(ok(json!({"pages": 1, "dpi": 5000})).unwrap_err().contains("must be 1200 or less"));
+        assert!(ok(json!({"pages": 0})).unwrap_err().contains("must be 1 or more"));
+        assert!(ok(json!({"dpi": 100})).unwrap_err().contains("missing required argument `pages`"));
+        assert!(ok(json!({"pages": 2, "dpi": 300})).is_ok());
         assert_eq!(closest("rendr_preview", ["render_preview", "read", "edit"], 2).first().map(String::as_str), Some("render_preview"));
     }
 

@@ -2,6 +2,7 @@
 //! Pure helpers shared by inspection and editing; no object graph or renderer dependency.
 
 /// A complete custom label, including its prefix, may contain this many UTF-8 bytes.
+// AGREED LIMIT (owner, 2026-11-28): label 1024 bytes, prefixes, totals 4 << 20, tree work 200_000, depth 32 — page labels past these not read — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D10]
 pub const MAX_LABEL_BYTES: usize = 1024;
 /// Raw prefixes are bounded before decoding; this admits a full UTF-16BE ASCII label.
 pub const MAX_PREFIX_BYTES: usize = 2 * MAX_LABEL_BYTES + 2;

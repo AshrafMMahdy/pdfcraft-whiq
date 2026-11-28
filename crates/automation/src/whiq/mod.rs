@@ -21,6 +21,7 @@
 //! - Errors are results: `isError`, `structuredContent.error = {code, reason, next_step, …}` with
 //!   one of eighteen codes; protocol errors carry the same object in `error.data`.
 
+pub mod answer_cap;
 pub mod contract;
 mod convert;
 pub mod defs;
@@ -55,9 +56,6 @@ pub struct Settings {
     pub open_job_bytes: u64,
     pub idle_evict_secs: Option<u64>,
     pub max_memory_mb: Option<u64>,
-    pub max_result_bytes: usize,
-    /// render_preview's answers carry whole pages (SVG or PNG): their own, larger budget.
-    pub preview_max_bytes: usize,
     pub checkpoint_edits: u32,
     pub checkpoint_secs: u64,
     pub no_old_copies: bool,
@@ -70,13 +68,19 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             author: None,
+            // AGREED LIMIT (owner, 2026-11-28): 300 ms — a call arriving while another runs waits this long, then answers `busy` with a retry time — why: item
+            // 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement.
             busy_after_ms: 300,
+            // AGREED LIMIT (owner, 2026-11-28): 15 s — a call still running then answers its job id and goes on as a job — why: item 26 rule 5 — arbitrary by
+            // agreement; the answer says it is a job.
             job_after_ms: 15_000,
+            // AGREED LIMIT (owner, 2026-11-28): a file of 20 MB or more opens as a job at once — why: item 26 rule 7, "agreed as long as it is visible" (the answer
+            // is a job id and says why) — arbitrary by agreement.
             open_job_bytes: 20 * 1024 * 1024,
             idle_evict_secs: None,
             max_memory_mb: None,
-            max_result_bytes: 262_144,
-            preview_max_bytes: 16 * 1024 * 1024,
+            // AGREED LIMIT (owner, 2026-11-28): every 20 edits or 60 s of unsaved work it is written to its recovered file (server_status lists them) — why: item
+            // 26 rule 5 — arbitrary by agreement.
             checkpoint_edits: 20,
             checkpoint_secs: 60,
             no_old_copies: false,
@@ -152,7 +156,7 @@ impl Shared {
     }
 
     fn reply(&self, id: &Value, result: Value) {
-        self.send(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "result": held(result, self.settings.write_root.as_deref())}));
     }
 }
 
@@ -173,6 +177,8 @@ fn parse_job(v: &Value) -> Option<u64> {
 }
 
 fn retry_after(elapsed_ms: u64) -> u64 {
+    // AGREED LIMIT (owner, 2026-11-28): a quarter of the time the call has run, from 500 ms to 5 s — the retry time a busy answer gives — why: item 26 rule 5 —
+    // arbitrary by agreement.
     (elapsed_ms / 4).clamp(500, 5000)
 }
 
@@ -194,6 +200,32 @@ fn memory_source() -> &'static str {
     } else {
         "os"
     }
+}
+
+/// WHIQ (item 26, rule 2: the platform's answer rule, the same in every engine we own): every answer — a tool's, a job's, the status, an
+/// error — leaves here within 131,072 characters: the lists added last (warnings, recovered files) show 25 with their total and the
+/// file, and an answer over the rule is cut by structure and saved whole (`result_truncated`). Pictures are their own blocks, outside it.
+fn held(mut result: Value, dir: Option<&std::path::Path>) -> Value {
+    let Some(sc) = result.get_mut("structuredContent").map(Value::take) else { return result };
+    let mut sc = sc;
+    for k in ["warnings", "recovered_files", "previous_files_renamed"] {
+        if sc.get(k).and_then(Value::as_array).is_some_and(|a| a.len() > answer_cap::LISTED)
+            && let Value::Object(cut) = answer_cap::listed(json!({ k: sc[k].take() }), "answer", dir)
+        {
+            for (kk, vv) in cut {
+                sc[kk] = vv;
+            }
+        }
+    }
+    let before = sc.to_string();
+    let sc = answer_cap::cap(sc, "answer", dir, "");
+    if sc.to_string() != before
+        && let Some(t) = result.pointer_mut("/content/0/text")
+    {
+        *t = json!(sc.to_string());
+    }
+    result["structuredContent"] = sc;
+    result
 }
 
 /// A successful `tools/call` result: the JSON as text and `structuredContent`, images after it.
@@ -470,6 +502,12 @@ fn call(shared: &Arc<Shared>, tx: &mpsc::Sender<Work>, id: Value, raw: &str, arg
         None => (args, Vec::new()),
     };
     let warnings: Vec<String> = warnings.into_iter().filter(|w| !hooks.iter().any(|(k, _)| w.contains(&format!("`{k}`")))).collect();
+    // (item 26, rule 1: a wrong input is refused in words before anything runs)
+    if let Some(def) = defs::find(&name)
+        && let Err(m) = contract::check_arguments(&name, def.get("inputSchema").unwrap_or(&Value::Null), &args)
+    {
+        return shared.reply(&id, WhiqError::new(code::INVALID_ARGUMENT, m, "send the argument as the tool's schema (tools/list) describes it").result(&warnings));
+    }
     args.extend(hooks);
     lock(&shared.state).calls += 1;
     match name.as_str() {
@@ -609,6 +647,7 @@ fn run_call(shared: &Arc<Shared>, tx: &mpsc::Sender<Work>, req: CallReq) {
             Job { tool: name.clone(), started: Instant::now(), finished: None, status: "running", result: None, handed_off: false, ctx: ctx.clone() },
         );
         // Finished jobs nobody asked about are kept (job_status), but not forever.
+        // AGREED LIMIT (owner, 2026-11-28): 500 jobs kept — an older finished one is forgotten, and job_status says so — why: item 26 rule 5 — arbitrary by agreement.
         while st.jobs.len() > 500 {
             let Some(oldest) = st.jobs.iter().find(|(_, j)| j.status != "running").map(|(k, _)| *k) else { break };
             st.jobs.remove(&oldest);
@@ -636,7 +675,10 @@ fn run_call(shared: &Arc<Shared>, tx: &mpsc::Sender<Work>, req: CallReq) {
         if let Some(j) = st.jobs.get_mut(&job)
             && j.status != "running"
         {
-            let result = j.result.take().unwrap_or_else(|| ok_result(&json!({}), &[]));
+            // (item 26, B26: a finished job with no stored result is said as a fault, never an empty success)
+            let result = j.result.take().unwrap_or_else(|| {
+                WhiqError::new(code::INTERNAL, "the job finished without a result", "call the tool again; this is a fault of the engine").result(&[])
+            });
             st.jobs.remove(&job);
             drop(st);
             shared.reply(id, with_warnings(result, &warnings));
@@ -697,7 +739,7 @@ fn job_status(shared: &Shared, id: Option<&Value>) -> Value {
     };
     let Some(n) = parse_job(v).filter(|n| st.jobs.contains_key(n)) else {
         let ids: Vec<String> = st.jobs.keys().map(|k| job_name(*k)).collect();
-        return WhiqError::new(code::NOT_FOUND, format!("no job {v}"), "list_jobs names the jobs of this process")
+        return WhiqError::new(code::NOT_FOUND, format!("no job {v} (a finished job is forgotten once 500 newer ones have run)"), "list_jobs names the jobs of this process")
             .with("closest", json!(ids.iter().rev().take(5).collect::<Vec<_>>()))
             .result(&[]);
     };
@@ -740,7 +782,7 @@ fn cancel(shared: &Shared, id: Option<&Value>) -> Value {
     let target = match id.filter(|v| !v.is_null()) {
         Some(v) => match parse_job(v).filter(|n| st.jobs.contains_key(n)) {
             Some(n) => Some(n),
-            None => return WhiqError::new(code::NOT_FOUND, format!("no job {v}"), "list_jobs names the jobs of this process").result(&[]),
+            None => return WhiqError::new(code::NOT_FOUND, format!("no job {v} (a finished job is forgotten once 500 newer ones have run)"), "list_jobs names the jobs of this process").result(&[]),
         },
         None => st.running,
     };
@@ -796,7 +838,7 @@ fn server_status(shared: &Shared) -> Value {
         "calls": calls,
         "busy_replies": busy,
         "limits": {
-            "max_result_bytes": s.max_result_bytes, "preview_max_bytes": s.preview_max_bytes, "max_memory_mb": s.max_memory_mb, "busy_after_ms": s.busy_after_ms,
+            "max_answer_chars": answer_cap::MAX_ANSWER_CHARS, "max_memory_mb": s.max_memory_mb, "busy_after_ms": s.busy_after_ms,
             "job_after_ms": s.job_after_ms, "open_job_bytes": s.open_job_bytes, "idle_evict_secs": s.idle_evict_secs, "old_copies": !s.no_old_copies,
             "checkpoint_edits": s.checkpoint_edits, "checkpoint_secs": s.checkpoint_secs,
         },
@@ -829,14 +871,20 @@ fn worker_loop(auto: Automation, settings: Arc<Settings>, shared: &Shared, rx: &
     while let Ok(work) = rx.recv() {
         match work {
             Work::Call { job, name, args, ctx } => {
+                // (continue_from is an integer of 0 or more by the schema check, and only a reading tool takes it — item 26, B25)
                 let from = args.get("continue_from").and_then(Value::as_u64).map_or(0, |n| usize::try_from(n).unwrap_or(0));
-                let max = args.get("max_bytes").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(settings.max_result_bytes);
+                let max = answer_cap::MAX_ANSWER_CHARS;
+                let reads = defs::find(&name).is_some_and(|d| d["annotations"]["readOnlyHint"] == true);
                 engine.begin_call();
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.call(&name, &args, &ctx)));
                 let (status, result) = match outcome {
                     Ok(Ok(Reply { mut value, images })) => {
-                        if !SELF_PAGED.contains(&name.as_str()) {
+                        // (item 26, rules 2 and 3: a reading tool pages by size; any other tool lists 25 of a long list with its total and
+                        // the file, and is never called again for the rest)
+                        if reads && !SELF_PAGED.contains(&name.as_str()) {
                             value = trim_result(skip_from(value, from), max, from, &name);
+                        } else if !reads {
+                            value = answer_cap::listed(value, &name, settings.write_root.as_deref());
                         }
                         if !engine.recovered_unreported.is_empty()
                             && let Some(o) = value.as_object_mut()

@@ -41,6 +41,7 @@ pub(crate) use view::page;
 pub(crate) const ERROR: Color32 = Color32::from_rgb(0xD7, 0x37, 0x3F);
 pub(crate) const WARNING: Color32 = Color32::from_rgb(0xE6, 0x86, 0x19);
 /// Undo steps kept for the list (each holds the list itself; the files' bytes are shared).
+// AGREED LIMIT (owner, 2026-11-28): history 100; folder files 1000, depth 16; expand 2000; thumbnail threads 3, side 1536, keep 2.0 s — caps / timer — why: item 26 rule 8, "the clone's desktop - agreed" (the desktop app) — arbitrary by agreement. [G5]
 const HISTORY: usize = 100;
 
 /// Files found in a folder are added up to this many at a time.

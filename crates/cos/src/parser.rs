@@ -9,6 +9,7 @@ use std::sync::Arc;
 use crate::object::{Dict, ObjRef, Object, PdfString, Stream};
 use crate::{Bytes, CosError};
 
+// AGREED LIMIT (owner, 2026-11-28): MAX_DEPTH = 128; MAX_NODES = 1 << 22 — object nesting / objects per parse — why: item 26 rule 6, "Necessary limits - agreed" — necessary because of the format. [D8]
 const MAX_DEPTH: usize = 128;
 /// Objects one top-level [`Lexer::object`] call may build. Real arrays (page trees, parent
 /// trees, widths) stay far below; a decompressed object stream of `0 0 0 ...` does not.
