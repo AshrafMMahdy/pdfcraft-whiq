@@ -349,16 +349,55 @@ fn run_tool(e: &mut Engine, id: u64, tool: &str, mut args: Map<String, Value>, c
             args.insert(key.into(), json!(target.to_string_lossy()));
         }
     }
+    // A folder output (split, extract images…) is written into a new folder beside it, then each file is moved in, an existing file
+    // of the same name renamed OLD_ first (item 26 blind review, C32 / I4: `split` replaced parts/untitled-part1.pdf with no copy).
+    let mut staged: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
     for key in ["out_dir", "folder"] {
         if let Some(p) = args.get(key).and_then(Value::as_str).map(str::to_string)
             && props.as_ref().is_some_and(|pp| pp.contains_key(key))
         {
             let (target, _) = e.resolve_output(&p, true)?;
             std::fs::create_dir_all(&target).map_err(|err| classify(&format!("{}: {err}", target.display()), tool))?;
-            args.insert(key.into(), json!(target.to_string_lossy()));
+            let mut n = 1u32;
+            let stage = loop {
+                let cand = target.join(format!(".pdfcraft-writing-{}-{n}", std::process::id()));
+                if !cand.exists() {
+                    break cand;
+                }
+                n = n.saturating_add(1);
+            };
+            std::fs::create_dir_all(&stage).map_err(|err| classify(&format!("{}: {err}", stage.display()), tool))?;
+            args.insert(key.into(), json!(stage.to_string_lossy()));
+            staged.push((stage, target));
         }
     }
-    let mut v = e.tool(tool, Value::Object(args))?;
+    let run = e.tool(tool, Value::Object(args));
+    let mut moved: Vec<(String, String)> = Vec::new();
+    for (stage, target) in &staged {
+        let files: Vec<std::path::PathBuf> = std::fs::read_dir(stage).map(|d| d.flatten().map(|f| f.path()).collect()).unwrap_or_default();
+        for f in files {
+            let Some(name) = f.file_name() else { continue };
+            let dest = target.join(name);
+            if run.is_ok() {
+                renamed.extend(e.keep_old(&dest, overwrite)?);
+                std::fs::rename(&f, &dest).map_err(|err| classify(&format!("{}: {err}", dest.display()), tool))?;
+                e.wrote(&dest);
+            } else {
+                let _ = std::fs::remove_file(&f);
+            }
+        }
+        let _ = std::fs::remove_dir(stage);
+        moved.push((stage.to_string_lossy().into_owned(), target.to_string_lossy().into_owned()));
+    }
+    let mut v = run?;
+    // (the answer names the files where they are now)
+    if !moved.is_empty() {
+        let mut s = v.to_string();
+        for (from, to) in &moved {
+            s = s.replace(&json!(from).to_string().trim_matches('"').to_string(), json!(to).to_string().trim_matches('"'));
+        }
+        v = serde_json::from_str(&s).unwrap_or(v);
+    }
     for w in &written {
         e.wrote(w);
     }

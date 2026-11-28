@@ -10,6 +10,11 @@ use crate::{Compression, ImageSettings, MonoCompression, MonoSettings, OptimizeE
 /// Images with more pixels than this are left alone (memory).
 const MAX_PIXELS: u64 = 80_000_000;
 
+/// An image left as it is because it is over [`MAX_PIXELS`] is said (item 26 rule 5).
+fn pixels_hit() {
+    pdfcraft_geom::limits::hit("optimize.image_pixels", || "images over 80,000,000 pixels were left as they are by the optimiser (a memory bound)".into());
+}
+
 /// The resources of a page, inherited from the page tree if the page has none.
 pub(crate) fn page_resources(doc: &Document, page: ObjRef) -> Option<Dict> {
     held_page_resources(doc, page).map(|(resources, _)| resources)
@@ -468,6 +473,7 @@ fn count_decoded(_n: u64) {
 pub(crate) fn pixels(doc: &Document, s: &Stream, n: usize) -> Option<Vec<u8>> {
     let (w, h) = (u32::try_from(s.dict.int(b"Width")?).ok()?, u32::try_from(s.dict.int(b"Height")?).ok()?);
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
+        pixels_hit();
         return None;
     }
     let bytes = usize::try_from(w).ok()?.checked_mul(usize::try_from(h).ok()?)?.checked_mul(n)?;
@@ -595,6 +601,7 @@ fn adobe_transform(data: &[u8]) -> Option<Option<u8>> {
 fn jpeg_samples(data: &[u8], w: usize, h: usize, n: usize, ycc: bool) -> Option<Vec<u8>> {
     use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
     if (w.checked_mul(h)? as u64) > MAX_PIXELS {
+        pixels_hit();
         return None;
     }
     let options = DecoderOptions::default().set_strict_mode(false).set_max_width(usize::from(u16::MAX)).set_max_height(usize::from(u16::MAX));
@@ -701,6 +708,7 @@ fn process(doc: &Document, s: &Stream, ppi: f64, settings: &ImageSettings, n: us
     let was_dct = is_dct(s)?;
     let (w, h) = (u32::try_from(d.int(b"Width")?).ok()?, u32::try_from(d.int(b"Height")?).ok()?);
     if w == 0 || h == 0 || (w as u64) * (h as u64) > MAX_PIXELS {
+        pixels_hit();
         return None;
     }
     let resize = settings.downsample && ppi.is_finite() && ppi > settings.above_ppi && settings.target_ppi > 0.0;
@@ -790,6 +798,7 @@ fn one_bit(doc: &Document, s: &Stream, pack: bool, defaults: bool) -> Option<(Ve
     // Through u32 first, as everywhere here, so the product can't overflow.
     let (w, h) = (u32::try_from(d.int(b"Width")?).ok()?, u32::try_from(d.int(b"Height")?).ok()?);
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
+        pixels_hit();
         return None;
     }
     let (wu, hu) = (usize::try_from(w).ok()?, usize::try_from(h).ok()?);

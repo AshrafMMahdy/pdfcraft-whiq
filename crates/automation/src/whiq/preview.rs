@@ -38,7 +38,7 @@ pub fn render_preview(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<
     let text_layer = a.get("text_layer").and_then(Value::as_bool).unwrap_or(true);
     let dpi = a.get("dpi").and_then(Value::as_f64).unwrap_or(DEFAULT_DPI).clamp(9.0, 1200.0);
     // (item 26, rule 2: pages while they fit the answer rule — a PNG counted as sent, in base64 — 4,096 characters left for the rest)
-    let budget = super::answer_cap::MAX_ANSWER_CHARS - 4096;
+    let budget = super::answer_cap::MAX_ANSWER_CHARS - super::answer_cap::PAGE_RESERVE;
     let out_dir = match a.get("out_dir").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
         Some(d) => {
             let (dir, _) = e.resolve_output(d, true)?;
@@ -73,7 +73,9 @@ pub fn render_preview(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<
             entry["pixels"] = json!([shot.width, shot.height]);
             // (item 26, fault I2: the dpi drawn is said — the renderer holds a page to 8,192 px a side and 64 MP, so a large page is drawn
             // at less than asked; the asked dpi was reported)
-            let across = if rot % 180 == 90 { h } else { w };
+            // (width and height are the page as displayed, its rotation applied: no swap — item 26 blind review, a page rotated 90°
+            // at 600 dpi reported 247.4 dpi for a true 175)
+            let across = w;
             let used = if across > 0.0 { f64::from(shot.width) * 72.0 / f64::from(across) } else { dpi };
             if used < dpi - 0.5 {
                 entry["dpi"] = json!((used * 10.0).round() / 10.0);

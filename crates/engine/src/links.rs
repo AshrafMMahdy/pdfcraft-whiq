@@ -41,7 +41,7 @@ pub const DOCUMENT_SCHEMES: &[&str] = &["https", "http", "mailto"];
 
 /// The longest address a document may ask to open. A longer one is refused rather than shown
 /// cut short in the confirmation, where the hidden tail could carry the document's form data.
-// AGREED LIMIT (owner, 2026-11-28): document URL 2048; GoToR path 4096, file 1 GiB; copy pixels 64_000_000; signature image 4 MiB, 4096 px; signature scan thresholds; date format 64 chars; low-resolution print 150 dpi; print check 150/300 ppi, bleed 2 mm — — — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D52]
+// AGREED LIMIT (owner, 2026-11-28): document URL 2048; GoToR path 4096, file 1 GiB; copy pixels 64_000_000; signature image 4 MiB, 4096 px; signature scan thresholds; date format 64 chars; low-resolution print 150 dpi; print check 150/300 ppi, bleed 2 mm — a document URL of 2,048 characters, a GoToR path of 4,096 and its file of 1 GiB, 64,000,000 pixels copied, the signature bounds — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D52]
 pub const MAX_DOCUMENT_URL: usize = 2048;
 
 /// Why an address that came from a document was refused.

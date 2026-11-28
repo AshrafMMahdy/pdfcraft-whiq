@@ -417,8 +417,23 @@ mod tests {
         // Helpers that are only called with a resolved path. `doc_batch` (batch.rs) resolves its
         // inputs and out_dir, walks only inside them (skipping links) and resolves every
         // discovered file again before `process` reads it or `publish` writes it.
-        const RESOLVED_BY_CALLER: &[&str] =
-            &["write_atomic", "write_atomic_with", "read_input", "read_input_bytes", "read_review_sidecar", "process", "linked", "walk", "publish"];
+        // WHIQ: `keep_old` renames the OLD_ copy of a target `resolve_output` resolved; `save_whole` writes a cut answer whole into the
+        // write root the server was started with; `saved` and `forget` remove the server's own recovered files in its recovery folder.
+        const RESOLVED_BY_CALLER: &[&str] = &[
+            "write_atomic",
+            "write_atomic_with",
+            "read_input",
+            "read_input_bytes",
+            "read_review_sidecar",
+            "process",
+            "linked",
+            "walk",
+            "publish",
+            "keep_old",
+            "save_whole",
+            "saved",
+            "forget",
+        ];
         let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
         let mut files = vec![];
         while let Some(dir) = dirs.pop() {

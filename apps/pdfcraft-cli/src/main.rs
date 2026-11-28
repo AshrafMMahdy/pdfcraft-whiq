@@ -37,7 +37,7 @@ macro_rules! mcp_usage {
         "\
 pdfcraft-cli mcp    [--automation-read-root DIR] [--automation-write-root DIR] [--author NAME]
                     [--automation-no-old-copies] [--busy-after-ms N] [--job-after-ms N] [--open-job-mb N]
-                    [--idle-evict-secs N] [--max-memory-mb N] [--max-result-bytes N]
+                    [--idle-evict-secs N] [--max-memory-mb N]
                     [--checkpoint-edits N] [--checkpoint-secs N]
                                                            the White Hat IQ craft-engine MCP server on stdin/stdout
                                                            (opt-in; WHIQ-CHANGES.md): read, search, list_content,

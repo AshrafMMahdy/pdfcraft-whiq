@@ -45,7 +45,7 @@ pub struct TextStyleUse {
 }
 
 /// The most pages read: a longer document is listed and searched by its first pages.
-// AGREED LIMIT (owner, 2026-11-28): MAX_PAGES = 5000 ("a longer document is listed and searched by its first pages"); MAX_BOOKMARKS = 10_000; MAX_TITLE_CHARS = 300; SAMPLE_CHARS = 60; MAX_STYLES = 200 — bookmarks-from-text-styles (an `edit` op) reads only the fir… — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D21]
+// AGREED LIMIT (owner, 2026-11-28): MAX_PAGES = 5000 ("a longer document is listed and searched by its first pages"); MAX_BOOKMARKS = 10_000; MAX_TITLE_CHARS = 300; SAMPLE_CHARS = 60; MAX_STYLES = 200 — bookmarks-from-text-styles (an edit op) reads only the first 5,000 pages; said in the answer's warnings when it is hit — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D21]
 pub const MAX_PAGES: usize = 5000;
 /// The most bookmarks made at once.
 pub const MAX_BOOKMARKS: usize = 10_000;
@@ -79,7 +79,13 @@ fn without_subset_tag(name: &str) -> &str {
 /// The text lines of `doc`'s first [`MAX_PAGES`] pages, each page's in reading order. Text that
 /// is only whitespace, or whose size can't be read, is left out.
 fn lines(doc: &Document) -> Vec<Line> {
-    let pages = pdfcraft_organize::page_count(doc).unwrap_or(0).min(MAX_PAGES);
+    let all = pdfcraft_organize::page_count(doc).unwrap_or(0);
+    if all > MAX_PAGES {
+        pdfcraft_geom::limits::hit("engine.style_bookmarks.pages", || {
+            format!("bookmarks from text styles read the first {MAX_PAGES} of the document's {all} pages only")
+        });
+    }
+    let pages = all.min(MAX_PAGES);
     let mut out = Vec::new();
     for page in 0..pages {
         let Ok(found) = pdfcraft_edit::text_lines(doc, page) else { continue };
@@ -151,6 +157,9 @@ pub fn styles(doc: &Document) -> Vec<TextStyleUse> {
     }
     let mut uses: Vec<TextStyleUse> = uses.into_iter().map(|(u, _)| u).collect();
     uses.sort_by(|a, b| b.style.size.total_cmp(&a.style.size).then(b.lines.cmp(&a.lines)));
+    if uses.len() > MAX_STYLES {
+        pdfcraft_geom::limits::left_out("engine.style_bookmarks.styles", "text styles listed (the largest are kept)", MAX_STYLES);
+    }
     uses.truncate(MAX_STYLES);
     uses
 }
@@ -187,6 +196,7 @@ pub fn headings(doc: &Document, levels: &[TextStyle]) -> Vec<OutlineEntry> {
             }
         } else {
             if entries.len() >= MAX_BOOKMARKS {
+                pdfcraft_geom::limits::left_out("engine.style_bookmarks.made", "bookmarks made from text styles at once", MAX_BOOKMARKS);
                 break;
             }
             // The level counts from 1; the position in `levels` is at most its length, which a

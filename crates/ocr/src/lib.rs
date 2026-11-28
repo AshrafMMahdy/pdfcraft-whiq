@@ -228,6 +228,7 @@ impl Ocr {
                 mixed::Verdict::Arabic(line) => *slot = line,
                 // Read unsurely by both models and only a few characters: noise.
                 mixed::Verdict::Unsure if slot.words.iter().map(|w| w.text.chars().count()).sum::<usize>() <= mixed::NOISE_CHARS => {
+                    noise_hit();
                     slot.words.clear()
                 }
                 _ => {}
@@ -239,6 +240,17 @@ impl Ocr {
         }
         Ok(out)
     }
+}
+
+/// OCR lines left out as scan noise are said, with the thresholds (item 26 rule 7: thresholds are visible).
+fn noise_hit() {
+    pdfcraft_geom::limits::hit("ocr.noise", || {
+        format!(
+            "OCR lines left out as scan noise: read unsurely by both models and of at most {} characters, or of at most 3 characters under {}% of the page's usual line height",
+            mixed::NOISE_CHARS,
+            (SPECK * 100.0).round()
+        )
+    });
 }
 
 /// Lines no taller than this share of the page's usual line are specks (noise on a scan read
@@ -259,7 +271,11 @@ fn drop_specks(lines: Vec<Line>) -> Vec<Line> {
         .filter(|l| {
             let tallest = l.words.iter().map(|w| w.rect[3] - w.rect[1]).fold(0.0f32, f32::max);
             let chars: usize = l.words.iter().map(|w| w.text.chars().count()).sum();
-            tallest >= SPECK * usual || chars > 3
+            let kept = tallest >= SPECK * usual || chars > 3;
+            if !kept {
+                noise_hit();
+            }
+            kept
         })
         .collect()
 }

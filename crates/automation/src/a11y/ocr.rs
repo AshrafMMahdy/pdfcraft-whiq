@@ -1,13 +1,14 @@
 use super::{Args, Automation, Result, ToolError, Value, child, failed, json, write_atomic};
 
 impl Automation {
-    /// Recognition settings from the arguments: `dpi` (clamped to 72–600), `language` (refused
-    // AGREED LIMIT (owner, 2026-11-28): dpi … d.clamp(72.0, 600.0); language refused unless installed; skip_text_pages default true — — — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D26]
+    // AGREED LIMIT (owner, 2026-11-28): dpi … d.clamp(72.0, 600.0); language refused unless installed; skip_text_pages default true — OCR resolution 72–600 dpi (the schema refuses others); a language not installed is refused; text pages skipped by default — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D26]
+    /// Recognition settings from the arguments: `dpi` (72–600, refused outside it), `language` (refused
     /// unless the models read it) and `skip_text_pages`, each left at its default when absent.
     pub(crate) fn ocr_settings(&self, a: &Args) -> Result<pdfcraft_engine::ocr::OcrSettings> {
         let mut settings = pdfcraft_engine::ocr::OcrSettings::default();
-        if let Some(d) = a.opt_num("dpi")? {
-            settings.dpi = d.clamp(72.0, 600.0) as f32;
+        // (item 26 rule 1: a dpi outside 72–600 is refused in words, not held to it)
+        if let Some(d) = a.opt_num_in("dpi", 72.0, 600.0)? {
+            settings.dpi = d as f32;
         }
         if let Some(l) = a.opt_str("language")? {
             if !pdfcraft_engine::ocr::LANGUAGES.iter().any(|x| x.0 == l) {

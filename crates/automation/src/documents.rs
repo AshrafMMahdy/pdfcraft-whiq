@@ -4,11 +4,11 @@ use super::paths::{child, read_input, write_atomic};
 use super::{Arc, Automation, BlockKey, DocId, Document, Edit, Path, PathBuf, TextBlock, Value, comments, file_access, json};
 
 /// How far a watermark may be moved from the page centre, in points (a page is at most 14,400).
-// AGREED LIMIT (owner, 2026-11-28): WATERMARK_MAX_OFFSET = 20_000.0 (clamp); scale … unwrap_or(1.0).clamp(0.01, 1.0); opacity … unwrap_or(1.0); font_size … unwrap_or(0.0) — watermark scale over 1 or offsets past 20,000 pt silently clamped — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D31]
+// AGREED LIMIT (owner, 2026-11-28): WATERMARK_MAX_OFFSET = 20_000.0 (clamp); scale … unwrap_or(1.0).clamp(0.01, 1.0); opacity … unwrap_or(1.0); font_size … unwrap_or(0.0) — watermark: scale 0.01–1 and offsets ±20,000 pt (refused outside them); opacity 1 and the page-fitted font size by default — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D31]
 const WATERMARK_MAX_OFFSET: f64 = 20_000.0;
 
 /// Bookmarks in one page of the bookmark list, by default and at most.
-// AGREED LIMIT (owner, 2026-11-28): BOOKMARK_PAGE = 100; MAX_BOOKMARK_PAGE = 1000 — — — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D30]
+// AGREED LIMIT (owner, 2026-11-28): BOOKMARK_PAGE = 100; MAX_BOOKMARK_PAGE = 1000 — bookmark listing: 100 a page by default, at most 1,000 (refused past it) — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D30]
 const BOOKMARK_PAGE: usize = 100;
 
 const MAX_BOOKMARK_PAGE: usize = 1000;
@@ -221,8 +221,15 @@ impl Automation {
         }
         match a.get("magnification") {
             None => {}
-            // AGREED LIMIT (owner, 2026-11-28): magnification clamp(1.0, 6400.0); optimise target_ppi/above_ppi clamp(9.0, 2400.0); JPEG quality … unwrap_or(60).clamp(1, 100); image extraction dpi … unwrap_or(150.0), quality … unwrap_or(85).clamp(1, 100); min_size … max(0) — — — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D32]
-            Some(Value::Number(p)) => v.magnification = M::Percent(p.as_f64().unwrap_or(100.0).clamp(1.0, 6400.0)),
+            // AGREED LIMIT (owner, 2026-11-28): magnification clamp(1.0, 6400.0); optimise target_ppi/above_ppi clamp(9.0, 2400.0); JPEG quality … unwrap_or(60).clamp(1, 100); image extraction dpi … unwrap_or(150.0), quality … unwrap_or(85).clamp(1, 100); min_size … max(0) — view magnification 1–6,400 %, optimise ppi 9–2,400, JPEG quality 1–100 (refused outside them); image extraction 150 dpi and quality 85 by default — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D32]
+            // (item 26 rule 1: a magnification outside 1–6,400 % is refused, not held to it)
+            Some(Value::Number(p)) => {
+                let p = p.as_f64().unwrap_or(f64::NAN);
+                if !(1.0..=6400.0).contains(&p) {
+                    return Err(ToolError::InvalidArgs(format!("magnification must be from 1 to 6400 (percent), not {p}")));
+                }
+                v.magnification = M::Percent(p);
+            }
             Some(Value::String(m)) => {
                 v.magnification = match m.as_str() {
                     "default" => M::Default,
@@ -301,15 +308,19 @@ impl Automation {
             if let Some(d) = v.get("downsample").and_then(Value::as_bool) {
                 s.downsample = d;
             }
+            // (item 26 rule 1: a resolution outside 9–2,400 ppi or a quality outside 1–100 is refused, not held to it)
+            let ranged = |what: &str, p: f64, lo: f64, hi: f64| -> Result<f64> {
+                if (lo..=hi).contains(&p) { Ok(p) } else { Err(ToolError::InvalidArgs(format!("{what} must be from {lo} to {hi}, not {p}"))) }
+            };
             if let Some(p) = v.get("ppi").and_then(Value::as_f64) {
-                s.target_ppi = p.clamp(9.0, 2400.0);
+                s.target_ppi = ranged("ppi", p, 9.0, 2400.0)?;
             }
             if let Some(p) = v.get("above_ppi").and_then(Value::as_f64) {
-                s.above_ppi = p.clamp(9.0, 2400.0);
+                s.above_ppi = ranged("above_ppi", p, 9.0, 2400.0)?;
             }
             s.above_ppi = s.above_ppi.max(s.target_ppi);
             if let Some(c) = v.get("compression").and_then(Value::as_str) {
-                let q = v.get("quality").and_then(Value::as_u64).unwrap_or(60).clamp(1, 100) as u8;
+                let q = ranged("quality", v.get("quality").and_then(Value::as_f64).unwrap_or(60.0), 1.0, 100.0)? as u8;
                 s.compression = match c {
                     "jpeg" => Compression::Jpeg(q),
                     "zip" | "flate" => Compression::Flate,
@@ -339,8 +350,8 @@ impl Automation {
                     *ppi = p
                         .as_f64()
                         .filter(|p| p.is_finite())
-                        .ok_or_else(|| ToolError::InvalidArgs(format!("mono {key} must be a number, not {p}")))?
-                        .clamp(9.0, 2400.0);
+                        .filter(|p| (9.0..=2400.0).contains(p))
+                        .ok_or_else(|| ToolError::InvalidArgs(format!("mono {key} must be a number from 9 to 2400, not {p}")))?;
                 }
             }
             m.above_ppi = m.above_ppi.max(m.target_ppi);
@@ -508,8 +519,8 @@ impl Automation {
                     let m: Vec<f64> = m.iter().filter_map(Value::as_f64).collect();
                     hf.margins = <[f64; 4]>::try_from(m).map_err(|_| ToolError::InvalidArgs("margins must be 4 numbers".into()))?;
                 }
-                if let Some(s) = a.opt_int("start_number")? {
-                    hf.start_number = s.clamp(1, u32::MAX as i64) as u32;
+                if let Some(s) = a.opt_int_in("start_number", 1, i64::from(u32::MAX))? {
+                    hf.start_number = s as u32;
                 }
                 hf.shrink = a.opt_bool("shrink")?.unwrap_or(false);
                 Edit::AddHeaderFooter { pages, settings: hf, replace }
@@ -524,15 +535,15 @@ impl Automation {
                 let wm = Watermark {
                     text,
                     source: None,
-                    scale: a.opt_num("scale")?.unwrap_or(d.scale).clamp(0.01, 1.0),
+                    scale: a.opt_num_in("scale", 0.01, 1.0)?.unwrap_or(d.scale),
                     font_size: a.opt_num("font_size")?.unwrap_or(0.0),
                     color: color("color", d.color)?,
                     opacity: a.opt_num("opacity")?.unwrap_or(d.opacity),
                     rotation: a.opt_num("rotation")?.unwrap_or(d.rotation),
                     behind: a.opt_bool("behind")?.unwrap_or(false),
                     offset: [
-                        a.opt_num("offset_x")?.unwrap_or(0.0).clamp(-WATERMARK_MAX_OFFSET, WATERMARK_MAX_OFFSET),
-                        a.opt_num("offset_y")?.unwrap_or(0.0).clamp(-WATERMARK_MAX_OFFSET, WATERMARK_MAX_OFFSET),
+                        a.opt_num_in("offset_x", -WATERMARK_MAX_OFFSET, WATERMARK_MAX_OFFSET)?.unwrap_or(0.0),
+                        a.opt_num_in("offset_y", -WATERMARK_MAX_OFFSET, WATERMARK_MAX_OFFSET)?.unwrap_or(0.0),
                     ],
                 };
                 Edit::AddWatermark { pages, settings: wm, replace, file }
@@ -542,7 +553,7 @@ impl Automation {
                 settings: Background {
                     color: color("color", [1.0; 3])?,
                     opacity: a.opt_num("opacity")?.unwrap_or(1.0),
-                    scale: a.opt_num("scale")?.unwrap_or(1.0).clamp(0.01, 1.0),
+                    scale: a.opt_num_in("scale", 0.01, 1.0)?.unwrap_or(1.0),
                     replace_backdrop: a.opt_bool("replace_backdrop")?.unwrap_or(true),
                     ..Background::default()
                 },
@@ -590,8 +601,9 @@ impl Automation {
             let skipped: Vec<Value> = out.skipped.iter().map(|(p, r, why)| json!({ "page": p + 1, "object": r.num, "reason": why })).collect();
             return Ok(json!({ "count": files.len(), "files": files, "skipped": skipped }));
         }
-        let dpi = a.opt_num("dpi")?.unwrap_or(150.0);
-        let quality = a.opt_int("quality")?.unwrap_or(85).clamp(1, 100) as u8;
+        // (item 26 rule 1: a dpi outside the 18–1,200 the exporter draws at is refused; above 1,200 it was drawn at 1,200 without a word)
+        let dpi = a.opt_num_in("dpi", 18.0, 1200.0)?.unwrap_or(150.0);
+        let quality = a.opt_int_in("quality", 1, 100)?.unwrap_or(85) as u8;
         let format = match a.opt_str("format")?.unwrap_or("png") {
             "png" => pdfcraft_engine::export::ImageFormat::Png,
             "jpeg" | "jpg" => pdfcraft_engine::export::ImageFormat::Jpeg { quality },

@@ -21,7 +21,7 @@ pub enum CreateError {
 pub const LETTER: (f64, f64) = (612.0, 792.0);
 
 /// The largest page side PDF allows (ISO 32000-2 Annex C: 14 400 units).
-// AGREED LIMIT (owner, 2026-11-28): page side 14_400.0; GIF 1 << 24 px; TIFF/PNG decoded 2 << 30, total ×2; image extraction skips images over 100_000_000 px; re-encoded JPEG quality 92; photos over 64 << 20 px embedded unturned — `convert` from images; large pho… — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D38]
+// AGREED LIMIT (owner, 2026-11-28): page side 14_400.0; GIF 1 << 24 px; TIFF/PNG decoded 2 << 30, total ×2; image extraction skips images over 100_000_000 px; re-encoded JPEG quality 92; photos over 64 << 20 px embedded unturned — convert from images; large photos not turned upright; huge images skipped by extraction — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D38]
 const MAX_SIDE: f64 = 14_400.0;
 
 fn add_page(doc: &mut Document, w: f64, h: f64, resources: Dict, content: Option<Vec<u8>>) -> Result<ObjRef, CreateError> {

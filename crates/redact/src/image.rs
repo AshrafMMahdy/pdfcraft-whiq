@@ -10,7 +10,7 @@ use pdfcraft_content::{Matrix, overlaps};
 use pdfcraft_cos::{Document, Object, Stream};
 
 /// Most pixels an image may have to be cleared in place (larger ones are removed).
-// AGREED LIMIT (owner, 2026-11-28): MAX_PIXELS: u64 = 64 << 20 ("larger ones are removed") — redacting part of an image of more than 64 MP REMOVES THE WHOLE IMAGE instead of clearing the marked pixels (also for some fax-coded images, lines 72-77) — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D39]
+// AGREED LIMIT (owner, 2026-11-28): MAX_PIXELS: u64 = 64 << 20 ("larger ones are removed") — redacting part of an image of more than 64 MP REMOVES THE WHOLE IMAGE instead of clearing the marked pixels (also for some fax-coded images, lines 72-77); said in the answer's warnings when it is hit — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D39]
 const MAX_PIXELS: u64 = 64 << 20;
 
 fn components(doc: &Document, s: &Stream) -> Option<usize> {

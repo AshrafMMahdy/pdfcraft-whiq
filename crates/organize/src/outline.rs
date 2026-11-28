@@ -19,7 +19,7 @@ use crate::{OrganizeError, walk};
 
 /// Deepest level a listing enters (the top level is 0). Bookmarks deeper than this are not
 /// listed; edits still reach them by path.
-// AGREED LIMIT (owner, 2026-11-28): bookmark listing depth 32 ("not listed; edits still reach them"); name tree 32; destination chain 8; prune form depth 8, work 10_000; XMP 16 MiB; copy depth 256; custom key 127 bytes — — — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D42]
+// AGREED LIMIT (owner, 2026-11-28): bookmark listing depth 32 ("not listed; edits still reach them"); name tree 32; destination chain 8; prune form depth 8, work 10_000; XMP 16 MiB; copy depth 256; custom key 127 bytes — bookmark listing depth 32 (deeper ones are not listed; edits still reach them); name trees 32 deep; destination names 127 characters (the PDF limit) — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D42]
 const LIST_DEPTH: usize = 32;
 
 /// Deepest name-tree node read when looking up named destinations.

@@ -11,6 +11,11 @@ use std::path::{Path, PathBuf};
 
 // AGREED LIMIT (owner, 2026-11-28): 131,072 characters — an answer over it is cut by structure and saved whole to a file — why: item 26 rule 2, "Answer Size - Agreed, unify it" — the platform's own number (RESULT_CAP_CHARS), arbitrary by agreement.
 pub const MAX_ANSWER_CHARS: usize = 128 * 1024;
+// AGREED LIMIT (owner, 2026-11-28): 4,096 characters — what a reading tool's page leaves free under the rule, for what goes around
+// it afterwards (the job_status wrapper of a call answered as a job: its id, status, times and next_step) — why: item 26 rule 2 —
+// necessary because a page answered through job_status must stay within the rule with its continue_from true (cut again, it skipped
+// the items between).
+pub const PAGE_RESERVE: usize = 4096;
 /// The platform's ladder: lists 50 → 20 → 8 → 3 → 1 items, text 4,000 → 1,500 → 500 → 200 → 80 characters; the first step
 /// that fits is taken. Nothing fits (one enormous text, a flat object with thousands of keys): a plain cut of the JSON, never
 /// under the platform's floor of 8,192 characters.
@@ -102,7 +107,7 @@ fn stamp() -> String {
 }
 
 /// The whole answer written to `<tool>-result-<stamp>.json` in `dir` (a name taken gets -2, -3 …); the path, or why not.
-fn save(dir: &Path, tool: &str, text: &str) -> Result<PathBuf, String> {
+fn save_whole(dir: &Path, tool: &str, text: &str) -> Result<PathBuf, String> {
     let safe: String = tool.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
     let base = format!("{}-result-{}", if safe.is_empty() { "result".to_string() } else { safe }, stamp());
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -134,7 +139,7 @@ pub fn listed(v: Value, tool: &str, dir: Option<&Path>) -> Value {
         return Value::Object(o);
     }
     let folder = dir.map(Path::to_path_buf).unwrap_or_else(|| std::env::temp_dir().join("pdfcraft-results"));
-    let saved = save(&folder, tool, &serde_json::to_string(&Value::Object(o.clone())).unwrap_or_default());
+    let saved = save_whole(&folder, tool, &serde_json::to_string(&Value::Object(o.clone())).unwrap_or_default());
     for k in long {
         let Some(Value::Array(items)) = o.remove(&k) else { continue };
         let n = items.len();
@@ -165,8 +170,10 @@ pub fn cap_at(v: Value, tool: &str, dir: Option<&Path>, ask: &str, max: usize) -
         return v;
     }
     let folder = dir.map(Path::to_path_buf).unwrap_or_else(|| std::env::temp_dir().join("pdfcraft-results"));
-    let saved = save(&folder, tool, &text);
+    let saved = save_whole(&folder, tool, &text);
     // room left for the note that says so
+    // AGREED LIMIT (owner, 2026-11-28): 2,048 characters (or a quarter of the rule) kept free when an answer is cut — for result_truncated's own fields (the
+    // file, the sizes, the note) — why: item 26 rule 2 — necessary because they are added after the cut.
     let (value, kept, items) = cut(&v, &text, max.saturating_sub(2048.min(max / 4)));
     let mut body: Map<String, Value> = match value {
         Value::Object(o) => o,

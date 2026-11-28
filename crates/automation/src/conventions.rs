@@ -6,6 +6,7 @@ use pdfcraft_engine::commands;
 use pdfcraft_render::{RenderRequest, RequestKind};
 
 /// The most steps one `command_batch` runs.
+// AGREED LIMIT (owner, 2026-11-28): 1,000 steps a command batch — more are refused in words — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement.
 pub(crate) const MAX_BATCH_STEPS: usize = 1000;
 
 /// Why `id` has no tool to run: a tool name passed as a command id, an id the registry doesn't

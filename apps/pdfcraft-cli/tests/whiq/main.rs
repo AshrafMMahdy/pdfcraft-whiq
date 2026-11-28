@@ -252,7 +252,9 @@ fn tools_are_listed_with_annotations_and_file_arguments() {
         }
         // WHIQ item 26: continue_from on a reading tool only (a tool that changes the document is never called again for the rest), and no
         // max_bytes anywhere (one answer size, the platform's)
-        assert_eq!(t["inputSchema"]["properties"]["continue_from"].is_object(), t["annotations"]["readOnlyHint"] == true, "{}", t["name"]);
+        // (search continues by its own `next`, and the control tools' answers are short: neither takes continue_from)
+        let own = ["search", "list_jobs", "job_status", "cancel", "server_status"].contains(&t["name"].as_str().unwrap_or(""));
+        assert_eq!(t["inputSchema"]["properties"]["continue_from"].is_object(), t["annotations"]["readOnlyHint"] == true && !own, "{}", t["name"]);
         assert!(t["inputSchema"]["properties"].get("max_bytes").is_none(), "{} takes max_bytes", t["name"]);
     }
     let open = tools.iter().find(|t| t["name"] == "open_document").unwrap();
@@ -1325,4 +1327,69 @@ fn item26_wrong_input_refused_and_every_answer_within_the_rule() {
     assert!(raw.to_string().contains("`pages` 0 makes no document") || raw.to_string().contains("must be 1 or more"), "{raw}");
     let raw = s.raw("search", json!({"document": doc, "query": "x".repeat(300_000)}));
     assert!(raw["structuredContent"].to_string().encode_utf16().count() <= 131_072, "an answer echoing a huge argument is within the rule");
+}
+
+/// WHIQ item 26, from the blind review: search continues by its own `next` after a cut with nothing lost; the text block and a
+/// protocol error are held to the rule; an op's value out of range and a schema's minLength / item type are refused; a folder
+/// output keeps OLD_ copies; a file this server wrote is replaced and said; the control tools take no continue_from.
+#[test]
+fn item26_review_search_text_block_ops_folders_and_control_tools() {
+    let mut s = Server::start(&[]);
+    let md: String = (0..3000).map(|i| format!("Clause {i:04} applies here.\n\n")).collect();
+    let doc = s.ok("convert", json!({"markdown": md, "path": "clauses.pdf"}))["document"].clone();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut args = json!({"document": doc, "query": "Clause", "limit": 3000});
+    for _ in 0..100 {
+        let raw = s.raw("search", args.clone());
+        let r = raw["structuredContent"].clone();
+        assert!(r.to_string().encode_utf16().count() <= 131_072, "a search page is within the rule");
+        assert!(r.get("continue_from").is_none(), "search continues by next: {}", r["next_step"]);
+        for m in r["matches"].as_array().unwrap() {
+            assert!(seen.insert(format!("{}:{}", m["page"], m["rects"][0][1])), "a match came twice: {m}");
+        }
+        match r.get("next").filter(|n| !n.is_null()) {
+            Some(n) => {
+                args["start_page"] = n["start_page"].clone();
+                args["skip"] = n["skip"].clone();
+            }
+            None => break,
+        }
+    }
+    assert_eq!(seen.len(), 3000, "every match once, past the cut");
+    // The text block is held to the rule too, and so is a protocol error that echoes its method.
+    let mut many = serde_json::Map::new();
+    for i in 0..3000 {
+        many.insert(format!("unknown_{i}"), json!(i));
+    }
+    let raw = s.raw("server_status", Value::Object(many));
+    assert!(raw["content"][0]["text"].as_str().unwrap().encode_utf16().count() <= 131_072, "the text block is within the rule");
+    let r = s.request(&"m".repeat(300_000), json!({}));
+    assert!(r.to_string().encode_utf16().count() <= 131_072 + 512, "a protocol error is within the rule");
+    // Out of range in an op, an empty query, a list of the wrong items: refused in words.
+    let e = s.err("edit", json!({"document": doc, "ops": [{"op": "link_add", "page": 1, "rect": [10, 10, 50, 50], "url": "https://example.com", "width": 9}]}));
+    assert!(e.to_string().contains("width must be from 1 to 3"), "{e}");
+    let e = s.err("search", json!({"document": doc, "query": ""}));
+    assert!(e.to_string().contains("at least 1 character"), "{e}");
+    let e = s.err("combine", json!({"inputs": [1, 2], "path": "c.pdf"}));
+    assert!(e.to_string().contains("inputs[0]"), "{e}");
+    // A folder output keeps an existing file of the same name as OLD_ (it was replaced).
+    let sp = s.ok("edit", json!({"document": doc, "ops": [{"op": "split", "every": 30, "out_dir": "a"}]}));
+    let first = std::fs::read_dir(s.out().join("a")).unwrap().flatten().map(|f| f.file_name()).next().unwrap();
+    std::fs::create_dir_all(s.out().join("b")).unwrap();
+    std::fs::write(s.out().join("b").join(&first), b"original").unwrap();
+    let sp2 = s.ok("edit", json!({"document": doc, "ops": [{"op": "split", "every": 30, "out_dir": "b"}]}));
+    assert_eq!(std::fs::read(s.out().join("b").join(format!("OLD_{}", first.to_string_lossy()))).unwrap(), b"original", "{sp} {sp2}");
+    assert!(!sp2.to_string().contains(".pdfcraft-writing-"), "the answer names the files where they are: {sp2}");
+    // A page file this server wrote is written again in place, and the answer says so.
+    s.ok("render_preview", json!({"document": doc, "pages": "1", "out_dir": "pv"}));
+    let again = s.ok("render_preview", json!({"document": doc, "pages": "1", "out_dir": "pv"}));
+    assert!(again["files_replaced"].is_array(), "{again}");
+    // The control tools and search take no continue_from.
+    let tools = s.request("tools/list", json!({}));
+    for t in tools.pointer("/result/tools").and_then(Value::as_array).unwrap() {
+        let name = t["name"].as_str().unwrap();
+        if ["search", "list_jobs", "job_status", "cancel", "server_status"].contains(&name) {
+            assert!(t["inputSchema"]["properties"].get("continue_from").is_none(), "{name} takes continue_from");
+        }
+    }
 }

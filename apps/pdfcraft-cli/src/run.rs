@@ -209,7 +209,7 @@ fn whiq_settings(args: &[String]) -> Result<pdfcraft_automation::whiq::Settings,
             "--checkpoint-secs" => s.checkpoint_secs = num(value()?)?,
             _ => {
                 return Err(format!(
-                    "mcp: unknown option {arg} (the WHIQ server takes --author, --automation-read-root, --automation-write-root, --automation-no-old-copies, --busy-after-ms, --job-after-ms, --open-job-mb, --idle-evict-secs, --max-memory-mb, --max-result-bytes, --checkpoint-edits, --checkpoint-secs; --classic runs the upstream server)"
+                    "mcp: unknown option {arg} (the WHIQ server takes --author, --automation-read-root, --automation-write-root, --automation-no-old-copies, --busy-after-ms, --job-after-ms, --open-job-mb, --idle-evict-secs, --max-memory-mb, --checkpoint-edits, --checkpoint-secs; --classic runs the upstream server)"
                 ));
             }
         }

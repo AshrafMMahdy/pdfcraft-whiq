@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::{Args, Automation, Result, failed};
 
+// AGREED LIMIT (owner, 2026-11-28): 10,000 entries, 64 levels and 512 MiB a file of a doc_batch — past them the batch is refused in words — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine.
 const MAX_ENTRIES: usize = 10_000;
 const MAX_DEPTH: usize = 64;
 const MAX_INPUT: u64 = 512 * 1024 * 1024;

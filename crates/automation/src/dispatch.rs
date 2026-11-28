@@ -160,7 +160,7 @@ impl Automation {
                     other => return Err(ToolError::InvalidArgs(format!("unknown style {other:?}"))),
                 };
                 let prefix = a.opt_str("prefix")?.unwrap_or_default().to_string();
-                let first = a.opt_int("start")?.unwrap_or(1).clamp(1, u32::MAX as i64) as u32;
+                let first = a.opt_int_in("start", 1, i64::from(u32::MAX))?.unwrap_or(1) as u32;
                 let mut out = self.apply(&a, Edit::NumberPages { from: from as usize - 1, to: to as usize - 1, style, prefix, first })?;
                 out["labels"] = json!(self.doc(&a)?.info.pages.iter().map(|p| p.label.clone()).collect::<Vec<_>>());
                 out

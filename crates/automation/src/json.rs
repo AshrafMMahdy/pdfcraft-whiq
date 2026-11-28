@@ -112,6 +112,20 @@ impl Args<'_> {
     pub(crate) fn opt_num(&self, key: &str) -> Result<Option<f64>> {
         self.get(key).map(|v| v.as_f64().filter(|f| f.is_finite()).ok_or_else(|| Self::wrong(key, "a number"))).transpose()
     }
+    /// WHIQ (item 26 rule 1): an integer held to `lo..=hi` — outside it is refused in words, never held to the nearest end.
+    pub(crate) fn opt_int_in(&self, key: &str, lo: i64, hi: i64) -> Result<Option<i64>> {
+        match self.opt_int(key)? {
+            Some(n) if !(lo..=hi).contains(&n) => Err(Self::wrong(key, &format!("from {lo} to {hi}, not {n}"))),
+            n => Ok(n),
+        }
+    }
+    /// WHIQ (item 26 rule 1): a number held to `lo..=hi` — outside it is refused in words, never held to the nearest end.
+    pub(crate) fn opt_num_in(&self, key: &str, lo: f64, hi: f64) -> Result<Option<f64>> {
+        match self.opt_num(key)? {
+            Some(n) if !(lo..=hi).contains(&n) => Err(Self::wrong(key, &format!("from {lo} to {hi}, not {n}"))),
+            n => Ok(n),
+        }
+    }
     pub(crate) fn opt_bool(&self, key: &str) -> Result<Option<bool>> {
         self.get(key).map(|v| v.as_bool().ok_or_else(|| Self::wrong(key, "true or false"))).transpose()
     }

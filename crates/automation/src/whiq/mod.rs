@@ -138,7 +138,7 @@ struct Shared {
 }
 
 enum Work {
-    Call { job: u64, name: String, args: Map<String, Value>, ctx: Ctx },
+    Call { job: u64, name: String, args: Map<String, Value>, ctx: Ctx, warnings: Vec<String> },
     Evict(String),
     Shutdown(String),
 }
@@ -157,6 +157,20 @@ impl Shared {
 
     fn reply(&self, id: &Value, result: Value) {
         self.send(&json!({"jsonrpc": "2.0", "id": id, "result": held(result, self.settings.write_root.as_deref())}));
+    }
+
+    /// A protocol error, held to the answer rule too (item 26 blind review: an unknown method of 300 KB was echoed twice, 600,283
+    /// characters): `data` is cut by structure and saved whole, and the message is short when the whole would pass the rule.
+    fn send_error(&self, id: &Value, rpc_code: i64, e: WhiqError) {
+        let dir = self.settings.write_root.as_deref();
+        let data = answer_cap::cap(e.object(), "answer", dir, "");
+        let text = e.text(&[]);
+        let message = if answer_cap::answer_chars(&json!(text)) + answer_cap::answer_chars(&data) <= answer_cap::MAX_ANSWER_CHARS {
+            text
+        } else {
+            format!("[{}] the message is in `data`, held to the answer rule", e.code)
+        };
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": rpc_code, "message": message, "data": data}}));
     }
 }
 
@@ -208,6 +222,7 @@ fn memory_source() -> &'static str {
 fn held(mut result: Value, dir: Option<&std::path::Path>) -> Value {
     let Some(sc) = result.get_mut("structuredContent").map(Value::take) else { return result };
     let mut sc = sc;
+    let first = sc.to_string();
     for k in ["warnings", "recovered_files", "previous_files_renamed"] {
         if sc.get(k).and_then(Value::as_array).is_some_and(|a| a.len() > answer_cap::LISTED)
             && let Value::Object(cut) = answer_cap::listed(json!({ k: sc[k].take() }), "answer", dir)
@@ -217,10 +232,11 @@ fn held(mut result: Value, dir: Option<&std::path::Path>) -> Value {
             }
         }
     }
-    let before = sc.to_string();
     let sc = answer_cap::cap(sc, "answer", dir, "");
-    if sc.to_string() != before
-        && let Some(t) = result.pointer_mut("/content/0/text")
+    // (item 26 blind review: the text block is held too — it was rewritten only when the cut changed the structured answer, so a
+    // listed warnings list left 309,198 characters of warnings in the text)
+    if let Some(t) = result.pointer_mut("/content/0/text")
+        && (sc.to_string() != first || t.as_str().is_some_and(|s| s.encode_utf16().count() > answer_cap::MAX_ANSWER_CHARS))
     {
         *t = json!(sc.to_string());
     }
@@ -355,11 +371,11 @@ pub fn serve(
             Ok(0) => break,
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                shared.send(&protocol_error(
+                shared.send_error(
                     &Value::Null,
                     -32700,
                     WhiqError::new(code::INVALID_REQUEST, "the line is not UTF-8", "send JSON-RPC 2.0 requests, one per line"),
-                ));
+                );
                 continue;
             }
             Err(e) => return Err(e),
@@ -371,11 +387,11 @@ pub fn serve(
         let msg: Value = match serde_json::from_str(line) {
             Ok(v) => v,
             Err(e) => {
-                shared.send(&protocol_error(
+                shared.send_error(
                     &Value::Null,
                     -32700,
                     WhiqError::new(code::INVALID_REQUEST, format!("the line is not JSON: {e}"), "send JSON-RPC 2.0 requests, one per line"),
-                ));
+                );
                 continue;
             }
         };
@@ -411,10 +427,6 @@ pub fn serve(
     Ok(())
 }
 
-fn protocol_error(id: &Value, rpc_code: i64, e: WhiqError) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "error": {"code": rpc_code, "message": e.text(&[]), "data": e.object()}})
-}
-
 fn handle_message(shared: &Arc<Shared>, tx: &mpsc::Sender<Work>, msg: Value) {
     let id = msg.get("id").cloned();
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
@@ -445,11 +457,11 @@ fn handle_message(shared: &Arc<Shared>, tx: &mpsc::Sender<Work>, msg: Value) {
         "tools/call" => {
             let params = msg.get("params").cloned().unwrap_or(Value::Null);
             let Some(raw) = params.get("name").and_then(Value::as_str) else {
-                shared.send(&protocol_error(
+                shared.send_error(
                     &id,
                     -32602,
                     WhiqError::new(code::INVALID_REQUEST, "tools/call needs a name", "send params {name, arguments}"),
-                ));
+                );
                 return;
             };
             let token = params.pointer("/_meta/progressToken").cloned();
@@ -466,11 +478,11 @@ fn handle_message(shared: &Arc<Shared>, tx: &mpsc::Sender<Work>, msg: Value) {
             };
             call(shared, tx, id, raw, args, token);
         }
-        other => shared.send(&protocol_error(
+        other => shared.send_error(
             &id,
             -32601,
             WhiqError::new(code::INVALID_REQUEST, format!("unknown method {other:?}"), "use initialize, ping, tools/list or tools/call"),
-        )),
+        ),
     }
 }
 
@@ -655,7 +667,7 @@ fn run_call(shared: &Arc<Shared>, tx: &mpsc::Sender<Work>, req: CallReq) {
         job
     };
     let as_job = starts_as_job(&shared.settings, &name, &args);
-    if tx.send(Work::Call { job, name: name.clone(), args, ctx }).is_err() {
+    if tx.send(Work::Call { job, name: name.clone(), args, ctx, warnings: warnings.clone() }).is_err() {
         let mut st = lock(&shared.state);
         st.running = None;
         st.jobs.remove(&job);
@@ -681,7 +693,8 @@ fn run_call(shared: &Arc<Shared>, tx: &mpsc::Sender<Work>, req: CallReq) {
             });
             st.jobs.remove(&job);
             drop(st);
-            shared.reply(id, with_warnings(result, &warnings));
+            // (the warnings are in the result already: put in before the page was cut — item 26 blind review)
+            shared.reply(id, result);
             return;
         }
         if as_job || started.elapsed() >= job_after {
@@ -863,6 +876,34 @@ fn skip_from(mut v: Value, from: usize) -> Value {
     v
 }
 
+/// A search answer cut to the rule continues by its own `next` (item 26 blind review: `next` pointed past every match the engine
+/// found, so following it after a cut lost 1,828 of 3,540 matches): `next` is set to the first match not kept — its page, and the
+/// matches of that page already answered — and the cut's continue_from is taken out (search has none).
+fn search_page(mut v: Value, args: &Map<String, Value>) -> Value {
+    if v.get("truncated") != Some(&json!(true)) {
+        return v;
+    }
+    let start = args.get("start_page").and_then(Value::as_u64).unwrap_or(1);
+    let skip = args.get("skip").and_then(Value::as_u64).unwrap_or(0);
+    let (kept, total) = (v["matches"].as_array().map_or(0, Vec::len), v["total"].as_u64().unwrap_or(0));
+    let Some(last) = v["matches"].as_array().and_then(|m| m.last()).and_then(|m| m["page"].as_u64()) else { return v };
+    let on_last = v["matches"].as_array().map_or(0, |m| m.iter().filter(|x| x["page"].as_u64() == Some(last)).count() as u64);
+    let next_skip = on_last + if last == start { skip } else { 0 };
+    if let Some(o) = v.as_object_mut() {
+        o.remove("continue_from");
+        o.remove("truncated");
+        o.insert("complete".into(), json!(false));
+        o.insert("next".into(), json!({"start_page": last, "skip": next_skip}));
+        o.insert(
+            "next_step".into(),
+            json!(format!(
+                "the answer was cut at {kept} of the {total} matches found to stay within the answer rule: call search again with start_page: {last} and skip: {next_skip} (next) for the rest"
+            )),
+        );
+    }
+    v
+}
+
 fn worker_loop(auto: Automation, settings: Arc<Settings>, shared: &Shared, rx: &mpsc::Receiver<Work>) {
     let mut engine = Engine::new(auto, settings.clone(), shared.recovery.clone());
     publish(&engine, shared);
@@ -870,30 +911,57 @@ fn worker_loop(auto: Automation, settings: Arc<Settings>, shared: &Shared, rx: &
     shared.cv.notify_all();
     while let Ok(work) = rx.recv() {
         match work {
-            Work::Call { job, name, args, ctx } => {
+            Work::Call { job, name, args, ctx, warnings } => {
                 // (continue_from is an integer of 0 or more by the schema check, and only a reading tool takes it — item 26, B25)
                 let from = args.get("continue_from").and_then(Value::as_u64).map_or(0, |n| usize::try_from(n).unwrap_or(0));
                 let max = answer_cap::MAX_ANSWER_CHARS;
                 let reads = defs::find(&name).is_some_and(|d| d["annotations"]["readOnlyHint"] == true);
                 engine.begin_call();
+                engine.replaced_unreported.clear();
+                // (item 26 rule 5: what an earlier piece of work hit is not this call's)
+                let _ = pdfcraft_geom::limits::take();
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.call(&name, &args, &ctx)));
+                // (item 26 rule 5: the bounds this call hit are said with its warnings, on an error too)
+                let mut warnings = warnings;
+                warnings.extend(pdfcraft_geom::limits::take());
                 let (status, result) = match outcome {
                     Ok(Ok(Reply { mut value, images })) => {
+                        // (item 26 blind review: the argument warnings and the recovered files go in BEFORE the page is cut — added after
+                        // it, they took a page over the rule and the held cut left a continue_from that skipped 1,121 matches)
+                        if let Some(o) = value.as_object_mut() {
+                            if !warnings.is_empty() {
+                                let w = answer_cap::listed(json!({"warnings": warnings}), "answer", settings.write_root.as_deref());
+                                if let Value::Object(w) = w {
+                                    o.extend(w);
+                                }
+                            }
+                            if !engine.recovered_unreported.is_empty() {
+                                let r = json!({"recovered_files": std::mem::take(&mut engine.recovered_unreported)});
+                                if let Value::Object(r) = answer_cap::listed(r, "answer", settings.write_root.as_deref()) {
+                                    o.extend(r);
+                                }
+                            }
+                            // (item 26, B38: a file this server wrote earlier is replaced with no OLD_ copy — said)
+                            if !engine.replaced_unreported.is_empty() {
+                                let r = json!({"files_replaced": std::mem::take(&mut engine.replaced_unreported)});
+                                if let Value::Object(r) = answer_cap::listed(r, "answer", settings.write_root.as_deref()) {
+                                    o.extend(r);
+                                }
+                                o.insert("files_replaced_note".into(), json!("files this server wrote earlier were written again in place (no OLD_ copy of its own output)"));
+                            }
+                        }
                         // (item 26, rules 2 and 3: a reading tool pages by size; any other tool lists 25 of a long list with its total and
                         // the file, and is never called again for the rest)
-                        if reads && !SELF_PAGED.contains(&name.as_str()) {
+                        if name == "search" {
+                            value = search_page(trim_result(value, max, 0, &name), &args);
+                        } else if reads && !SELF_PAGED.contains(&name.as_str()) {
                             value = trim_result(skip_from(value, from), max, from, &name);
                         } else if !reads {
                             value = answer_cap::listed(value, &name, settings.write_root.as_deref());
                         }
-                        if !engine.recovered_unreported.is_empty()
-                            && let Some(o) = value.as_object_mut()
-                        {
-                            o.insert("recovered_files".into(), json!(std::mem::take(&mut engine.recovered_unreported)));
-                        }
                         ("done", ok_result(&value, &images))
                     }
-                    Ok(Err(e)) => (if e.code == code::CANCELLED { "cancelled" } else { "failed" }, e.result(&[])),
+                    Ok(Err(e)) => (if e.code == code::CANCELLED { "cancelled" } else { "failed" }, e.result(&warnings)),
                     Err(p) => {
                         // A panic is a bug: the call fails, the batch it was applying is put back,
                         // the documents it opened or changed are auto-saved and released (only

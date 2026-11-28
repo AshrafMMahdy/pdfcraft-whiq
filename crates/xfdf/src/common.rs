@@ -5,7 +5,7 @@ use super::{DataError, Dict, Document, Object};
 /// Form data files are attacker-supplied. Refuse a DTD and bound the node count, exactly as the
 /// XFA template parser does (`crates/xfa/src/parse.rs`), and bound how deep a nested field tree
 /// may go: the walk below recurses once per nesting level.
-// AGREED LIMIT (owner, 2026-11-28): XFDF / FDF import bounds (2,000,000 nodes and the rest below) — why: item 26 rule 5 — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D49]
+// AGREED LIMIT (owner, 2026-11-28): XFDF nodes 2_000_000; FDF objects 100_000, 64 MiB; ICC 16 MiB; action chain 1024; audit ops 2_000_000; user unit 75_000.0; auto-tag pages 1_000 ("first pages"), operators 100_000; headings 10_000; accessibility findings 200 — auto-tagging a document of more than 1,000 pages tags only the first 1,000; accessibility check lists 200 findings — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D49]
 const MAX_NODES: u32 = 2_000_000;
 
 pub(crate) const MAX_DEPTH: usize = 64;

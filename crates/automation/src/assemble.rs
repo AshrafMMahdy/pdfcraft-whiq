@@ -7,8 +7,8 @@ impl Automation {
     pub(crate) fn doc_create(&mut self, a: &Args) -> Result<Value> {
         let (name, bytes) = match a.str("from")? {
             "blank" => {
-                // AGREED LIMIT (owner, 2026-11-28): pages … unwrap_or(1).clamp(1, 10_000); width … unwrap_or(612.0), height … unwrap_or(792.0) — blank pages: Letter by default (WHIQ `new_document` uses A4); more than 10,000 silently becomes 10,000 — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D29]
-                let n = a.opt_int("pages")?.unwrap_or(1).clamp(1, 10_000) as usize;
+                // AGREED LIMIT (owner, 2026-11-28): pages … unwrap_or(1).clamp(1, 10_000); width … unwrap_or(612.0), height … unwrap_or(792.0) — blank pages: Letter (612 × 792 pt) by default; 1 to 10,000 pages (refused outside them) — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D29]
+                let n = a.opt_int_in("pages", 1, 10_000)?.unwrap_or(1) as usize;
                 let (w, h) = (a.opt_num("width")?.unwrap_or(612.0), a.opt_num("height")?.unwrap_or(792.0));
                 ("Untitled.pdf".to_string(), self.session.create_blank(w, h, n).map_err(failed)?)
             }

@@ -4313,6 +4313,7 @@ dependencies = [
  "pdfcraft-engine",
  "pdfcraft-export",
  "pdfcraft-fonts",
+ "pdfcraft-geom",
  "pdfcraft-model",
  "pdfcraft-organize",
  "pdfcraft-platform",
@@ -4467,6 +4468,7 @@ name = "pdfcraft-export"
 version = "0.15.0"
 dependencies = [
  "flate2",
+ "pdfcraft-geom",
 ]
 
 [[package]]
@@ -4543,6 +4545,7 @@ version = "0.15.0"
 dependencies = [
  "ocrs",
  "pdfcraft-fonts",
+ "pdfcraft-geom",
  "png 0.18.1",
  "rten",
  "rten-imageproc",
@@ -4561,6 +4564,7 @@ dependencies = [
  "pdfcraft-content",
  "pdfcraft-cos",
  "pdfcraft-filters",
+ "pdfcraft-geom",
  "pdfcraft-model",
  "pdfcraft-render",
  "proptest",

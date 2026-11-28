@@ -421,7 +421,7 @@ pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
 }
 
 /// The most entries a word list keeps (Find Text ▸ Multiple words or phrases).
-// AGREED LIMIT (owner, 2026-11-28): word list 1000 entries, 256 characters each; overlay 8 MiB; form depth 50; name-tree 100_000; outline 100_000; structure refs 2_000_000… — redaction word lists past 1,000 entries (or 256 characters) are cut — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D40]
+// AGREED LIMIT (owner, 2026-11-28): word list 1000 entries, 256 characters each; overlay 8 MiB; form depth 50; name-tree 100_000; outline 100_000; structure refs 2_000_000… — redaction word lists: at most 1,000 entries of at most 256 characters (refused past them); the redactor's overlay, form, name-tree, outline and structure bounds — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D40]
 pub const MAX_WORDS: usize = 1000;
 /// The most characters an entry keeps.
 pub const MAX_WORD_CHARS: usize = 256;

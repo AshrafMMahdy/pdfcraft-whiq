@@ -8,7 +8,7 @@ use pdfcraft_cos::{Dict, Document, Object};
 
 use crate::{Content, EditError};
 
-// AGREED LIMIT (owner, 2026-11-28): move objects 1_000, page objects 10_000, coordinate 1e9, content 128 MiB; isolation streams 100_000, bytes 128 MiB, ops 1_000_000; page images listed 100_000; backdrop scan 64 KiB / 4096 ops, near-white 0.98; changed words 64; … — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D43]
+// AGREED LIMIT (owner, 2026-11-28): move objects 1_000, page objects 10_000, coordinate 1e9, content 128 MiB; isolation streams 100_000, bytes 128 MiB, ops 1_000_000; page images listed 100_000; backdrop scan 64 KiB / 4096 ops, near-white 0.98; changed words 64; Type 3 glyphs 240; paste offset 18 pt, 64 tries; character spacing 500 pt; crop keeps 0.05 — page edit bounds — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D43]
 pub const MAX_MOVE_OBJECTS: usize = 1_000;
 const MAX_PAGE_OBJECTS: usize = 10_000;
 const MAX_COORDINATE: f64 = 1e9;

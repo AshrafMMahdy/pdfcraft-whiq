@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::{AppearanceCache, Edit, EditError, Shape};
 
 /// Undo/redo depth. Snapshots share unchanged data, so this is memory-cheap.
-// AGREED LIMIT (owner, 2026-11-28): MAX_UNDO: usize = 100 — the document's undo history keeps 100 steps (WHIQ's `batch_checkpoint` makes `edit` all-or-nothing beyond it) — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D19]
+// AGREED LIMIT (owner, 2026-11-28): MAX_UNDO: usize = 100 — the document's undo history keeps 100 steps (WHIQ's batch_checkpoint makes edit all-or-nothing beyond it) — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D19]
 pub(crate) const MAX_UNDO: usize = 100;
 
 /// The passwords that go with one state of a document (protection can change them).

@@ -859,5 +859,5 @@ fn valid_xref_range(start: i64, count: i64) -> bool {
 
 /// The most indirect objects a document can have (the classic implementation limit, ISO
 /// 32000-1 Annex C): it bounds how much data a cross-reference stream can hold.
-// AGREED LIMIT (owner, 2026-11-28): MAX_XREF_OBJECTS = 8_388_607 — — — why: item 26 rule 6, "Necessary limits - agreed" — necessary because ISO 32000 Annex C) |. [D9]
+// AGREED LIMIT (owner, 2026-11-28): MAX_XREF_OBJECTS = 8_388_607 — a cross-reference table of more than 8,388,607 objects is refused — why: item 26 rule 6, "Necessary limits - agreed" — necessary because ISO 32000 Annex C sets it. [D9]
 const MAX_XREF_OBJECTS: usize = 8_388_607;

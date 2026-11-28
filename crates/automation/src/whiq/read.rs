@@ -41,14 +41,19 @@ pub fn read(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
     let ocr_mode = a.get("ocr").and_then(Value::as_str).unwrap_or("auto").to_string();
     let ocr_dpi = a.get("ocr_dpi").and_then(Value::as_f64).unwrap_or(300.0).clamp(72.0, 600.0);
     // (item 26, rule 2: pages while they fit the answer rule, 4,096 characters left for the fields around them)
-    let budget = super::answer_cap::MAX_ANSWER_CHARS - 4096;
+    let budget = super::answer_cap::MAX_ANSWER_CHARS - super::answer_cap::PAGE_RESERVE;
 
     let rest = selection.get(from..).unwrap_or_default().to_vec();
     ctx.stage("reading pages", rest.len() as u64);
     let mut out_pages: Vec<Value> = Vec::new();
     let mut ocr_pages: Vec<usize> = Vec::new();
     let mut ocr_unavailable: Option<WhiqError> = None;
-    let mut used = 600usize;
+    // (item 26 blind review: the fields around the pages are counted as they are — a fixed 600 let a 12,000-character Keywords cut
+    // every page answer in the middle of its text)
+    // AGREED LIMIT (owner, 2026-11-28): 600 characters a read page keeps for its continuation fields (truncated, continue_from,
+    // next_page, total, next_step) — why: item 26 rule 2 — necessary because they are added after the pages are chosen.
+    let mut used = super::answer_cap::answer_chars(&json!({"document": handle(id), "name": name, "page_count": count, "metadata": metadata, "format": "markdown", "ocr_pages": []}))
+        + 600;
     let mut done = 0usize;
     // A stop after some pages (a cancel, a failure, a panic) keeps them: they are answered with
     // continue_from, as the byte budget's cut is, and `stopped` says why; a stop before any page

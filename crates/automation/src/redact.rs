@@ -96,6 +96,14 @@ impl Automation {
                     if raw.len() > REDACT_MAX_WORDS {
                         return Err(ToolError::InvalidArgs(format!("words has {} entries; at most {REDACT_MAX_WORDS} are allowed", raw.len())));
                     }
+                    // (item 26 rule 1: an entry past the most characters is refused, not cut)
+                    if let Some(w) = raw.iter().find(|w| w.trim().chars().count() > pdfcraft_engine::REDACT_MAX_WORD_CHARS) {
+                        return Err(ToolError::InvalidArgs(format!(
+                            "a words entry is {} characters long; at most {} are allowed",
+                            w.trim().chars().count(),
+                            pdfcraft_engine::REDACT_MAX_WORD_CHARS
+                        )));
+                    }
                     let list = redact_word_list(&raw.join("\n"));
                     if list.is_empty() {
                         return Err(ToolError::InvalidArgs("words must hold at least one non-empty word or phrase".into()));

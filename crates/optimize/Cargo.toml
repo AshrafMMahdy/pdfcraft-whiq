@@ -11,6 +11,8 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+# WHIQ (item 26 rule 5): the bounds hit during a call, said in its answer.
+pdfcraft-geom = { workspace = true }
 pdfcraft-cos = { workspace = true }
 pdfcraft-filters = { workspace = true }
 pdfcraft-content = { workspace = true }

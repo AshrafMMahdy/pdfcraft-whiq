@@ -265,9 +265,9 @@ const SYNONYMS: &[(&str, &str)] = &[
     ("md", "markdown"),
 ];
 
-/// The arguments with names fixed to the schema's (any case or spelling, synonyms), numbers and
-/// booleans given as strings coerced, enum values matched in any case, and a list given as
-/// `"a, b"` split. Unknown arguments are kept out and named in the warnings.
+/// The arguments with names fixed to the schema's (any case or spelling, synonyms), enum values matched in any case, and a whole
+/// number given as 3.0 read as 3. A number or flag given as text is NOT coerced (item 26 rule 1: check_arguments refuses it in
+/// words). Unknown arguments are kept out and named in the warnings.
 pub fn normalize_args(schema: &Value, args: &Map<String, Value>) -> (Map<String, Value>, Vec<String>) {
     let props = schema.get("properties").and_then(Value::as_object);
     let open = schema.get("additionalProperties").and_then(Value::as_bool).unwrap_or(false);
@@ -288,9 +288,11 @@ pub fn normalize_args(schema: &Value, args: &Map<String, Value>) -> (Map<String,
                 let v = props.get(&t).map_or_else(|| v.clone(), |p| coerce(p, v));
                 out.insert(t, v);
             }
-            None if open || k == "caller" || k == "async" || k == "overwrite" => {
+            None if open || k == "caller" || k == "async" => {
                 out.insert(k.clone(), v.clone());
             }
+            // (item 26 blind review: `overwrite` means something only to a tool that writes a file)
+            None if k == "overwrite" => warnings.push("`overwrite` was ignored: this tool writes no file".to_string()),
             None => {
                 warnings.push(format!("unknown argument `{k}` ignored (this tool takes: {})", props.keys().cloned().collect::<Vec<_>>().join(", ")))
             }
@@ -322,6 +324,8 @@ fn coerce(p: &Value, v: &Value) -> Value {
             v.clone()
         }
         Value::Number(n) if wants("integer") && !wants("number") && n.is_f64() => match n.as_f64() {
+            // AGREED LIMIT (owner, 2026-11-28): 9e15 — a whole number given as a float (3.0) is read as an integer below it — why: item 26
+            // rule 6, "Necessary limits - agreed" — necessary because a float past 2^53 is no exact whole number.
             Some(f) if f.fract() == 0.0 && f.abs() < 9.0e15 => json!(f as i64),
             _ => v.clone(),
         },
@@ -354,52 +358,93 @@ pub fn check_arguments(name: &str, schema: &Value, args: &Map<String, Value>) ->
     }
     let props = schema.get("properties").and_then(Value::as_object);
     for (k, v) in args {
-        let Some(p) = props.and_then(|p| p.get(k)) else { continue };
         if v.is_null() {
             continue;
         }
-        let types = types_of(p);
-        if !types.is_empty() && !types.iter().any(|t| type_matches(t, v)) {
-            let got = match v {
-                Value::String(t) => format!(
-                    "the text {v}{}",
-                    if t.trim().parse::<f64>().is_ok() || matches!(t.trim(), "true" | "false") { ": send it without quotes" } else { "" }
-                ),
-                Value::Number(_) => format!("the number {v}"),
-                Value::Bool(_) => format!("{v}"),
-                Value::Array(_) => "a list".to_string(),
-                Value::Object(_) => "an object".to_string(),
-                Value::Null => "null".to_string(),
-            };
-            return Err(format!("{name}: argument `{k}` must be of type {} (got {got})", types.join(" or ")));
-        }
-        if let Some(allowed) = p.get("enum").and_then(Value::as_array)
-            && !allowed.contains(v)
+        // (item 26 blind review: the common arguments are checked too — `overwrite: "yes"` passed every tool unchecked)
+        let common = match k.as_str() {
+            "caller" => Some(json!({"type": "string"})),
+            "async" | "overwrite" => Some(json!({"type": "boolean"})),
+            _ => None,
+        };
+        let Some(p) = props.and_then(|p| p.get(k)).or(common.as_ref()) else { continue };
+        check_value(name, k, p, v)?;
+    }
+    Ok(())
+}
+
+/// One argument against its schema: type, enum, bounds (exclusive too), length of a text, number and kind of a list's items
+/// (item 26 blind review: minLength, the items' type and exclusive bounds were not checked).
+fn check_value(name: &str, k: &str, p: &Value, v: &Value) -> Result<(), String> {
+    let types = types_of(p);
+    if !types.is_empty() && !types.iter().any(|t| type_matches(t, v)) {
+        let got = match v {
+            Value::String(t) => format!(
+                "the text {v}{}",
+                if t.trim().parse::<f64>().is_ok() || matches!(t.trim(), "true" | "false") { ": send it without quotes" } else { "" }
+            ),
+            Value::Number(_) => format!("the number {v}"),
+            Value::Bool(_) => format!("{v}"),
+            Value::Array(_) => "a list".to_string(),
+            Value::Object(_) => "an object".to_string(),
+            Value::Null => "null".to_string(),
+        };
+        return Err(format!("{name}: argument `{k}` must be of type {} (got {got})", types.join(" or ")));
+    }
+    if let Some(allowed) = p.get("enum").and_then(Value::as_array)
+        && !allowed.contains(v)
+    {
+        return Err(format!("{name}: `{k}` must be one of {}", Value::Array(allowed.clone())));
+    }
+    if let Some(n) = v.as_f64() {
+        if let Some(m) = p.get("minimum").and_then(Value::as_f64)
+            && n < m
         {
-            return Err(format!("{name}: `{k}` must be one of {}", Value::Array(allowed.clone())));
+            return Err(format!("{name}: `{k}` must be {m} or more (got {v})"));
         }
-        if let Some(n) = v.as_f64() {
-            if let Some(m) = p.get("minimum").and_then(Value::as_f64)
-                && n < m
-            {
-                return Err(format!("{name}: `{k}` must be {m} or more (got {v})"));
-            }
-            if let Some(m) = p.get("maximum").and_then(Value::as_f64)
-                && n > m
-            {
-                return Err(format!("{name}: `{k}` must be {m} or less (got {v})"));
-            }
+        if let Some(m) = p.get("maximum").and_then(Value::as_f64)
+            && n > m
+        {
+            return Err(format!("{name}: `{k}` must be {m} or less (got {v})"));
         }
-        if let Some(a) = v.as_array() {
-            if let Some(m) = p.get("minItems").and_then(Value::as_u64)
-                && (a.len() as u64) < m
-            {
-                return Err(format!("{name}: `{k}` must hold at least {m} items (got {})", a.len()));
-            }
-            if let Some(m) = p.get("maxItems").and_then(Value::as_u64)
-                && (a.len() as u64) > m
-            {
-                return Err(format!("{name}: `{k}` must hold at most {m} items (got {})", a.len()));
+        if let Some(m) = p.get("exclusiveMinimum").and_then(Value::as_f64)
+            && n <= m
+        {
+            return Err(format!("{name}: `{k}` must be more than {m} (got {v})"));
+        }
+        if let Some(m) = p.get("exclusiveMaximum").and_then(Value::as_f64)
+            && n >= m
+        {
+            return Err(format!("{name}: `{k}` must be less than {m} (got {v})"));
+        }
+    }
+    if let Some(t) = v.as_str() {
+        let n = t.chars().count() as u64;
+        if let Some(m) = p.get("minLength").and_then(Value::as_u64)
+            && n < m
+        {
+            return Err(format!("{name}: `{k}` must be at least {m} character(s) long"));
+        }
+        if let Some(m) = p.get("maxLength").and_then(Value::as_u64)
+            && n > m
+        {
+            return Err(format!("{name}: `{k}` must be at most {m} characters long (got {n})"));
+        }
+    }
+    if let Some(a) = v.as_array() {
+        if let Some(m) = p.get("minItems").and_then(Value::as_u64)
+            && (a.len() as u64) < m
+        {
+            return Err(format!("{name}: `{k}` must hold at least {m} items (got {})", a.len()));
+        }
+        if let Some(m) = p.get("maxItems").and_then(Value::as_u64)
+            && (a.len() as u64) > m
+        {
+            return Err(format!("{name}: `{k}` must hold at most {m} items (got {})", a.len()));
+        }
+        if let Some(items) = p.get("items").filter(|i| i.is_object()) {
+            for (i, x) in a.iter().enumerate() {
+                check_value(name, &format!("{k}[{i}]"), items, x)?;
             }
         }
     }
@@ -427,30 +472,43 @@ fn largest_list(v: &Value) -> Option<(Vec<String>, usize)> {
     best
 }
 
-/// `v` cut to fit `max` bytes at its largest list, keeping whole items (at least one, so a call
-/// always moves forward): `truncated: true`, `continue_from` (the next item's index, offset by
-/// `from`), `total` and a `next_step`. A result that fits is returned as it is.
-pub fn trim_result(mut v: Value, max: usize, from: usize, tool: &str) -> Value {
-    let size = v.to_string().len();
-    if size <= max {
+/// `v` cut to fit the answer rule less [`super::answer_cap::PAGE_RESERVE`] at its largest list, keeping whole items (at least one,
+/// so a call always moves forward): `truncated: true`, `continue_from` (the next item's index, offset by `from`), `total` and a
+/// `next_step`. A result that fits is returned as it is. Counted as the platform counts (UTF-16 units of the compact JSON), the
+/// fields it adds included (item 26 blind review: bytes were counted, and 200 left for about 205 characters of additions).
+pub fn trim_result(v: Value, max: usize, from: usize, tool: &str) -> Value {
+    let max = max.saturating_sub(super::answer_cap::PAGE_RESERVE);
+    if super::answer_cap::answer_chars(&v) <= max {
         return v;
     }
-    let Some((path, len)) = largest_list(&v) else { return v };
+    let mut keep = usize::MAX;
+    loop {
+        let (t, kept, len) = trim_once(v.clone(), max, from, tool, keep);
+        if kept <= 1 || kept >= len || super::answer_cap::answer_chars(&t) <= max {
+            return t;
+        }
+        keep = kept - 1;
+    }
+}
+
+fn trim_once(mut v: Value, max: usize, from: usize, tool: &str, at_most: usize) -> (Value, usize, usize) {
+    let size = super::answer_cap::answer_chars(&v);
+    let Some((path, len)) = largest_list(&v) else { return (v, 0, 0) };
     if len <= 1 {
-        return v;
+        return (v, len, len);
     }
     let pointer: String = path.iter().map(|k| format!("/{}", k.replace('~', "~0").replace('/', "~1"))).collect();
     let list = match v.pointer_mut(&pointer).and_then(Value::as_array_mut) {
         Some(a) => std::mem::take(a),
-        None => return v,
+        None => return (v, 0, 0),
     };
-    let overhead = size.saturating_sub(list.iter().map(|x| x.to_string().len() + 1).sum::<usize>());
-    let budget = max.saturating_sub(overhead + 200);
+    let overhead = size.saturating_sub(list.iter().map(|x| super::answer_cap::answer_chars(x) + 1).sum::<usize>());
+    let budget = max.saturating_sub(overhead);
     let mut used = 0usize;
     let mut keep = 0usize;
     for item in &list {
-        let n = item.to_string().len() + 1;
-        if keep > 0 && used + n > budget {
+        let n = super::answer_cap::answer_chars(item) + 1;
+        if keep > 0 && (used + n > budget || keep >= at_most) {
             break;
         }
         used += n;
@@ -466,10 +524,10 @@ pub fn trim_result(mut v: Value, max: usize, from: usize, tool: &str) -> Value {
         o.insert("total".into(), json!(from + len));
         o.insert(
             "next_step".into(),
-            json!(format!("the answer was cut at {} of {len} `{}` items to stay under {max} bytes: call {tool} again with the same arguments and continue_from: {}", keep, path.join("."), from + keep)),
+            json!(format!("the answer was cut at {} of {len} `{}` items to stay within the answer rule: call {tool} again with the same arguments and continue_from: {}", keep, path.join("."), from + keep)),
         );
     }
-    v
+    (v, keep, len)
 }
 
 /// Parse a page selection: `"1-3, 7"`, `[1, 2, 5]`, `5`, `"all"`, `"last"`, `"3-"`, `"-5"`.

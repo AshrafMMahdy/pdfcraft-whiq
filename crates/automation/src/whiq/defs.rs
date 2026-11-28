@@ -29,10 +29,15 @@ fn obj(props: Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": p, "required": required, "additionalProperties": false })
 }
 
+/// Reading tools continued by their own arguments, not `continue_from`: search by `next` (its start_page and skip), and the control
+/// tools, whose answers are short (item 26 blind review: they took continue_from and ignored it).
+pub const OWN_CONTINUATION: &[&str] = &["search", "list_jobs", "job_status", "cancel", "server_status"];
+
 fn tool(name: &str, title: &str, desc: &str, mut schema: Value, h: Hints, files: Option<Value>) -> Value {
     // WHIQ (item 26, rule 2): `continue_from` on a reading tool only — a tool that changes the document is never called again for the
     // rest of its answer (it would repeat its changes); `max_bytes` is gone (one answer size, the platform's)
     if h.read_only
+        && !OWN_CONTINUATION.contains(&name)
         && let Some(o) = schema.get_mut("properties").and_then(Value::as_object_mut)
     {
         o.insert("continue_from".into(), json!({"type":"integer","minimum":0,"description":"Resume an answer cut to the answer rule: the continue_from it gave."}));
@@ -126,7 +131,7 @@ pub fn definitions() -> Vec<Value> {
             "New blank PDF",
             "Start a new PDF of blank pages (size A4 default, Letter, A3, A5, Legal, or [width, height] in points; landscape: true turns it). Build it with edit (add_text, add_image, insert_file…) and save_document with a path.",
             obj(
-                json!({"pages":{"type":"integer","minimum":1,"description":"Number of pages (default 1)."},"size":{"type":["string","array"],"items":{"type":"number"},"description":"A4 (default), Letter, Legal, A3, A5, or [width, height] in points."},"landscape":{"type":"boolean"},"name":{"type":"string","description":"File name it is saved under by default (default untitled.pdf)."}}),
+                json!({"pages":{"type":"integer","minimum":1,"description":"Number of pages (default 1)."},"size":{"type":["string","array"],"items":{"type":"number","exclusiveMinimum":0},"minItems":2,"maxItems":2,"description":"A4 (default), Letter, Legal, A3, A5, or [width, height] in points."},"landscape":{"type":"boolean"},"name":{"type":"string","description":"File name it is saved under by default (default untitled.pdf)."}}),
                 &[],
             ),
             WRITE,
@@ -162,7 +167,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "read",
             "Read a PDF",
-            "Read pages as structured text, page by page in reading order: headings as # (told from body text by the body size over windows of 8 pages), tables as Markdown pipe tables, paragraphs (format markdown, the default), or plain lines (format text). Pages with no text layer are read by OCR automatically (ocr: auto, the default; off never; force every page; a page larger than A4 is read as if shrunk to an A4 sheet, Acrobat's rule) and listed in ocr_pages; OCR reads the Latin alphabet, and Arabic (mixed Arabic and Latin lines included, in typed order) when the Arabic model is installed. Every answer carries page_count and the metadata. Windowed: only the pages asked for are laid out; an answer over the answer rule (131,072 characters) is cut at a page with continue_from (the next page number) — call again with it. A stop after some pages (a cancel, a failure, a bug) keeps the pages read before it: they are answered with continue_from, stopped (cancelled, failed or panic) and stop_error {code, reason} (failed, panic); after a panic the document is released (evicted) and next_step names the file to read by path. A stop before any page fails the call. Answers {document, name, page_count, metadata, pages: [{page, text, chars, tables, ocr, ocr_confidence?}], ocr_pages, continue_from?, next_page?, stopped?, stop_error?}.",
+            "Read pages as structured text, page by page in reading order: headings as # (told from body text by the body size over windows of 8 pages), tables as Markdown pipe tables, paragraphs (format markdown, the default), or plain lines (format text). Pages with no text layer are read by OCR automatically (ocr: auto, the default; off never; force every page; a page larger than A4 is read as if shrunk to an A4 sheet, Acrobat's rule) and listed in ocr_pages; OCR reads the Latin alphabet, and Arabic (mixed Arabic and Latin lines included, in typed order) when the Arabic model is installed. Every answer carries page_count and the metadata. Windowed: only the pages asked for are laid out; an answer over the answer rule (131,072 characters) is cut at a page with continue_from (the next page number) — call again with it; a page larger than the rule on its own comes alone, cut by the rule (result_truncated names the file that holds it whole). A stop after some pages (a cancel, a failure, a bug) keeps the pages read before it: they are answered with continue_from, stopped (cancelled, failed or panic) and stop_error {code, reason} (failed, panic); after a panic the document is released (evicted) and next_step names the file to read by path. A stop before any page fails the call. Answers {document, name, page_count, metadata, pages: [{page, text, chars, tables, ocr, ocr_confidence?}], ocr_pages, continue_from?, next_page?, stopped?, stop_error?}.",
             obj(
                 json!({
                     "document": document(),
@@ -214,7 +219,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "render_preview",
             "Render pages for the preview pane",
-            "Render a window of pages for a preview pane, never the whole file: format svg (default) is vector — each page one self-contained SVG in points (viewBox = the displayed page) with the page's text as an invisible, selectable and searchable text layer (text_layer, default true); format png gives PNG images at dpi (default 110) as image blocks. Answers {document, page_count, format, pages: [{page, width, height, rotation, svg? | path?}], continue_from?}; an answer over the answer rule (131,072 characters) is cut at a page with continue_from (the next page). With out_dir the pages are written there as files (<stem>_p0001.svg / .png) and only their paths come back.",
+            "Render a window of pages for a preview pane, never the whole file: format svg (default) is vector — each page one self-contained SVG in points (viewBox = the displayed page) with the page's text as an invisible, selectable and searchable text layer (text_layer, default true); format png gives PNG images at dpi (default 110) as image blocks. Answers {document, page_count, format, pages: [{page, width, height, rotation, svg? | path?}], continue_from?}; an answer over the answer rule (131,072 characters) is cut at a page with continue_from (the next page); a page larger than the rule on its own comes alone, cut by the rule (result_truncated names the file that holds the whole answer, the page's SVG whole). With out_dir the pages are written there as files (<stem>_p0001.svg / .png) and only their paths come back.",
             obj(
                 json!({
                     "document": document(),
@@ -223,7 +228,8 @@ pub fn definitions() -> Vec<Value> {
                     "format": {"type":"string","enum":["svg","png"]},
                     "text_layer": {"type":"boolean","description":"SVG: add the invisible selectable text layer (default true)."},
                     "dpi": {"type":"number","minimum":9,"maximum":1200,"description":"PNG resolution (default 110)."},
-                    "out_dir": {"type":"string","description":"Write each page as a file in this folder of the write root instead of answering it inline."}
+                    "out_dir": {"type":"string","description":"Write each page as a file in this folder of the write root instead of answering it inline."},
+                    "overwrite": {"type":"boolean","description":"With out_dir: replace page files of the same name (default: an existing one is renamed OLD_ first)."}
                 }),
                 &[],
             ),

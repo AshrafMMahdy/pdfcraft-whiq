@@ -9,7 +9,7 @@ use super::{
 /// lopdf decodes object and cross-reference streams while it loads, with no limit unless one is
 /// set: a few hundred bytes of nested FlateDecode then inflate to gigabytes. Real object and
 /// xref streams are far below this.
-// AGREED LIMIT (owner, 2026-11-28): LOAD_STREAM_LIMIT = 256 << 20 — object/xref streams over 256 MiB not loaded — why: item 26 rule 6, "Necessary limits - agreed" — necessary because of the format. [D15]
+// AGREED LIMIT (owner, 2026-11-28): LOAD_STREAM_LIMIT = 256 << 20 — object/xref streams over 256 MiB not loaded — why: item 26 rule 6, "Necessary limits - agreed" — necessary because a damaged or hostile file must not exhaust the memory of the engine. [D15]
 const LOAD_STREAM_LIMIT: usize = 256 << 20;
 
 pub(super) fn load_options(password: Option<&str>) -> LoadOptions {

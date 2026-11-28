@@ -14,7 +14,7 @@ use pdfcraft_render::{PageInfo, PageRenderer, PageText, RenderRequest};
 use crate::{DocId, Document, Session, ocr};
 
 /// Pixels per point the page is rendered at for its lines (144 dpi).
-// AGREED LIMIT (owner, 2026-11-28): field detection on scans at 144 dpi, max side 3000; colour sampling 4 MP; camera page detection — — — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D27]
+// AGREED LIMIT (owner, 2026-11-28): field detection on scans at 144 dpi, max side 3000; colour sampling 4 MP; camera page detection — field detection on scans and camera pages, reached through edit ops only — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D27]
 const SCALE: f32 = 2.0;
 /// The longest side of that rendering, in pixels.
 const MAX_SIDE: f32 = 3000.0;

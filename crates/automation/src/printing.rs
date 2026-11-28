@@ -75,8 +75,8 @@ fn spool_job(a: &Args, printer: &str, title: String, duplex: Option<spool::Duple
     };
     Ok(spool::Job {
         printer: if printer == "default" { None } else { Some(printer.to_string()) },
-        // AGREED LIMIT (owner, 2026-11-28): copies … unwrap_or(1).clamp(1, 999); per_sheet … unwrap_or(2).clamp(1, 256); poster scale … unwrap_or(200.0), overlap … unwrap_or(18.0); dpi … unwrap_or(300.0) — — — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D34]
-        copies: a.opt_int("copies")?.unwrap_or(1).clamp(1, 999) as u32,
+        // AGREED LIMIT (owner, 2026-11-28): copies … unwrap_or(1).clamp(1, 999); per_sheet … unwrap_or(2).clamp(1, 256); poster scale … unwrap_or(200.0), overlap … unwrap_or(18.0); dpi … unwrap_or(300.0) — print: copies 1–999 and pages per sheet 1–256 (refused outside them); poster scale 200 %, overlap 18 pt and 300 dpi by default — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D34]
+        copies: a.opt_int_in("copies", 1, 999)?.unwrap_or(1) as u32,
         collate: a.opt_bool("collate")?.unwrap_or(true),
         duplex,
         scaling: spool::Scaling::Exact,
@@ -135,7 +135,7 @@ impl Automation {
             "shrink" => Layout::Size(SizeMode::Shrink),
             "custom" => Layout::Size(SizeMode::Custom(a.opt_num("scale")?.ok_or_else(|| bad("custom needs scale (percent)"))?)),
             "multiple" => {
-                let per = a.opt_int("per_sheet")?.unwrap_or(2).clamp(1, 256) as usize;
+                let per = a.opt_int_in("per_sheet", 1, 256)?.unwrap_or(2) as usize;
                 let order = match a.opt_str("order")?.unwrap_or("horizontal") {
                     "horizontal" => PageOrder::Horizontal,
                     "horizontal-reversed" => PageOrder::HorizontalReversed,

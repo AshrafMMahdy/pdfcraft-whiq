@@ -428,6 +428,7 @@ pub const MAX_FORM_DEPTH: usize = 50;
 /// in forms; this budget also counts the forms the page draws itself, so a page that draws one
 /// a million times stays bounded too. A label or table cell drawn as a form a few thousand
 /// times is read in full (#3120).
+// AGREED LIMIT (owner, 2026-11-28): 50,000 form XObjects visited when the text lines of a page are found for editing — past it the rest are not offered for editing — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine.
 pub const MAX_FORM_VISITS: usize = 50_000;
 
 /// One page's walk through the form XObjects it draws: how many it entered (the page's

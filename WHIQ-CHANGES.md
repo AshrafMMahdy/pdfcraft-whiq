@@ -247,7 +247,28 @@ platform) is refused in words, said in the answer, marked `AGREED LIMIT (owner, 
 - **Marked** (rules 5, 6, 8): the runtime's timers and counts, and the inventory's reader, renderer, OCR, export, form, signature, font
   and desktop bounds (one mark each, its row's number at the end).
 
-Tests: `apps/pdfcraft-cli/tests/whiq/main.rs` `item26_wrong_input_refused_and_every_answer_within_the_rule`, the read and preview windows
-paging within the rule, the common arguments (continue_from on reading tools only, no max_bytes); `contract.rs` `names_are_forgiven`
-(spelling read, type refused, bounds).
+- **From the blind review** — the argument warnings, recovered files and the bounds hit go into an answer BEFORE its page is cut, and
+  a page leaves 4,096 characters free for the job_status wrapper, so a cut page's continue_from is always true (1,121 search matches
+  were skipped); the cut counts UTF-16 characters as the platform does, its own fields included. `search` continues by its own
+  `next`, set to the first match not kept (following it lost 1,828 of 3,540 matches); search and the control tools take no
+  continue_from. The text block is held to the rule with the structured answer (309,198 characters of warnings were in it), and so is
+  a protocol error (an unknown method of 300 KB was echoed twice). `read` counts the fields around its pages as they are (a 12,000-
+  character Keywords clipped every page). A page over the rule on its own comes alone, as read's and render_preview's descriptions now
+  say. The dpi of a rotated page is measured on the page as displayed (247.4 was reported for 175). A folder output of an `edit` op
+  (split, extracted images) is written beside the folder and moved in, an existing file renamed OLD_ first (split replaced
+  `parts/untitled-part1.pdf`); a file this server wrote earlier and writes again is said (`files_replaced`). Refused in words, not held
+  to the nearest: blank pages past 10,000, watermark scale and offsets, view magnification, optimise ppi and JPEG quality, image
+  extraction dpi and quality, comment opacity, link width, form format values, print copies and pages per sheet, certificate years,
+  page and start numbers, convert's margin and font size, redaction words of over 256 characters. The schema check adds minLength /
+  maxLength, exclusive bounds, the items of a list and the common arguments (`overwrite: "yes"`); `overwrite` on a tool that writes no
+  file is a warning. Said when hit (`pdfcraft_geom::limits`, as CadCraft): grids over 63 columns read as plain lines, bookmarks from
+  text styles past 5,000 pages, OCR lines left out as noise (with the thresholds), images over 80 MP left by the optimiser. Marks
+  rewritten whole and placed on their numbers; unmarked numbers marked (batch steps, input files, page forms, form visits, XFA script
+  time, the cut's 2,048 and the page reserve).
+
+Tests: `apps/pdfcraft-cli/tests/whiq/main.rs` `item26_wrong_input_refused_and_every_answer_within_the_rule` and
+`item26_review_search_text_block_ops_folders_and_control_tools` (3,000 matches through search's next, each once; the text block and a
+protocol error within the rule; op values, an empty query and wrong list items refused; a folder output's OLD_ copy; a replaced file
+said; no continue_from on search and the control tools), the read and preview windows paging within the rule, the common arguments;
+`contract.rs` `names_are_forgiven` (spelling read, type refused, bounds).
 

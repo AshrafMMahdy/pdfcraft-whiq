@@ -1273,8 +1273,20 @@ fn typeset(e: &mut Engine, blocks: &[Block], l: Layout, title: &str, dir: Option
 
 pub fn convert(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
     let (w, h) = page_size(a.get("page_size"), a.get("landscape").and_then(Value::as_bool).unwrap_or(false))?;
-    let margin = a.get("margin").and_then(Value::as_f64).unwrap_or(56.0).clamp(0.0, (w.min(h) / 2.0 - 36.0).max(0.0));
-    let size = a.get("font_size").and_then(Value::as_f64).unwrap_or(10.5).clamp(4.0, 72.0);
+    // (item 26 rule 1, the blind review's 8: a margin that leaves less than 72 points of page between the margins is refused in words;
+    // it was held to the most that fits, without a word)
+    let most = (w.min(h) / 2.0 - 36.0).max(0.0);
+    let margin = a.get("margin").and_then(Value::as_f64).unwrap_or(56.0);
+    if margin > most {
+        return Err(WhiqError::invalid(
+            format!("a margin of {margin} points leaves too little of this page: at most {most} points fits (half the page's shorter side, less 36)"),
+            "give a smaller margin, or a larger page_size",
+        ));
+    }
+    let size = a.get("font_size").and_then(Value::as_f64).unwrap_or(10.5);
+    if !(4.0..=72.0).contains(&size) {
+        return Err(WhiqError::invalid(format!("font_size must be from 4 to 72 points, not {size}"), "give a font_size from 4 to 72"));
+    }
     let l = Layout { width: w, height: h, margin, size };
     let mut sources: Vec<(String, Source)> = Vec::new();
     if let Some(md) = a.get("markdown").and_then(Value::as_str) {

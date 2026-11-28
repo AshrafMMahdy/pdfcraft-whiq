@@ -48,9 +48,9 @@ impl Automation {
         if let Some(c) = a.opt_str("color")? {
             s.color = parse_color(c)?;
         }
-        if let Some(w) = a.opt_num("width")? {
-            // AGREED LIMIT (owner, 2026-11-28): link border width.clamp(1.0, 3.0); form colours .min(255); table columns default 1, widths 1.0, gaps 0; widget default 1; MAX_ALIGNS = 4096 (refused); text width default 200.0; MAX_BATCH_STEPS = 1000 (refused); max_side … unwra… — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D37]
-            s.width = w.clamp(1.0, 3.0);
+        if let Some(w) = a.opt_num_in("width", 1.0, 3.0)? {
+            // AGREED LIMIT (owner, 2026-11-28): link border width.clamp(1.0, 3.0); form colours .min(255); table columns default 1, widths 1.0, gaps 0; widget default 1; MAX_ALIGNS = 4096 (refused); text width default 200.0; MAX_BATCH_STEPS = 1000 (refused); max_side … unwrap_or(1024) (1–4096); bookmark position 1_000_000.0, style levels 9 (refused); review sidecar 1 MiB; accessibility tags page 200, max 1000 (refused); a11y list limit … unwrap_or(500).max(1); batch entries 10_000, depth 64, input 512 MiB, quality 1–100; tool input files MAX_INPUT = 512 MiB — link border width 1–3 and form-field format values (refused outside them); table and widget defaults; aligns past 4,096 and batches past 1,000 steps refused — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D37]
+            s.width = w;
         }
         if let Some(h) = a.opt_str("highlight")? {
             s.highlight = match h {

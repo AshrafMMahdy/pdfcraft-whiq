@@ -18,18 +18,24 @@ fn format_arg(v: &Value) -> Result<Format> {
         return Ok(Format::None);
     }
     let o = v.as_object().ok_or_else(|| bad("format must be an object such as {\"type\": \"number\", \"decimals\": 2}, or \"none\""))?;
-    let num = |k: &str, d: u64| o.get(k).and_then(Value::as_u64).unwrap_or(d).min(255) as u8;
+    // WHIQ (item 26 rule 1): a value outside what Acrobat's format takes is refused in words (it was held to the nearest)
+    let num = |k: &str, d: u64, most: u64| -> Result<u8> {
+        match o.get(k) {
+            None | Some(Value::Null) => Ok(d as u8),
+            Some(v) => v.as_u64().filter(|n| *n <= most).map(|n| n as u8).ok_or_else(|| bad(format!("format {k} must be a whole number from 0 to {most}"))),
+        }
+    };
     let s = |k: &str| o.get(k).and_then(Value::as_str).map(str::to_owned);
     Ok(match o.get("type").and_then(Value::as_str).unwrap_or("") {
         "none" => Format::None,
         "number" => Format::Number {
-            decimals: num("decimals", 2),
-            sep: num("separator", 0).min(4),
-            neg: num("negative", 0).min(3),
+            decimals: num("decimals", 2, 255)?,
+            sep: num("separator", 0, 4)?,
+            neg: num("negative", 0, 3)?,
             currency: s("currency").unwrap_or_default(),
             prepend: !o.get("currency_after").and_then(Value::as_bool).unwrap_or(false),
         },
-        "percent" => Format::Percent { decimals: num("decimals", 2), sep: num("separator", 0).min(4) },
+        "percent" => Format::Percent { decimals: num("decimals", 2, 255)?, sep: num("separator", 0, 4)? },
         "date" => Format::Date(s("pattern").unwrap_or_else(|| "mm/dd/yyyy".into())),
         "time" => Format::Time(s("pattern").unwrap_or_else(|| "HH:MM".into())),
         "zip" => Format::Special(0),

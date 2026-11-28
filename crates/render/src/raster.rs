@@ -140,6 +140,9 @@ fn japanese_face(name: &str, serif: bool, bold: bool) -> JapaneseFace {
 }
 
 /// Hard cap on a rendered side, to bound memory at extreme zoom levels (tiling arrives in M3.3).
+// AGREED LIMIT (owner, 2026-11-28): 8,192 pixels a side and 64,000,000 pixels a page — a page asked larger is drawn at a lower
+// resolution, and render_preview says the dpi drawn (dpi_note) — why: item 26 rule 5, "Timers, memory, and safety - agreed" —
+// necessary because a page's picture is held in memory whole (64 MP is about 256 MB RGBA).
 pub const MAX_SIDE: f32 = 8192.0;
 /// Hard cap on rendered pixels per page (~64 MP ≈ 256 MB RGBA).
 pub const MAX_PIXELS: f32 = 64.0e6;

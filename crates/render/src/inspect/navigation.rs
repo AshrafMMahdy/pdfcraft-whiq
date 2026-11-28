@@ -9,7 +9,7 @@ use super::{
 
 /// `DocInfo::outline` holds the first this many bookmarks in outline order. Opening a document
 /// reads only this window; the rest are listed by page through `pdfcraft_organize`.
-// AGREED LIMIT (owner, 2026-11-28): OUTLINE_WINDOW = 10_000; OUTLINE_DEPTH = 32 — `document_info` (and `read`'s metadata `bookmarks` count) hold the first 10,000 bookmarks, 32 levels deep; the rest via `list_content` paging — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D16]
+// AGREED LIMIT (owner, 2026-11-28): OUTLINE_WINDOW = 10_000; OUTLINE_DEPTH = 32 — document_info (and read's metadata bookmarks count) hold the first 10,000 bookmarks, 32 levels deep; the rest via list_content paging — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D16]
 pub(super) const OUTLINE_WINDOW: usize = 10_000;
 
 /// Deepest level `DocInfo::outline` nests (the top level is 0); deeper bookmarks are left out.

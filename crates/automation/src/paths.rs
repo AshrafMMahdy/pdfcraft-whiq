@@ -124,6 +124,7 @@ pub(crate) fn unused(dir: &Path, stem: &str) -> PathBuf {
 }
 
 /// Largest input file a tool reads into memory (512 MiB, matching `doc_batch`).
+// AGREED LIMIT (owner, 2026-11-28): 512 MiB an input file a tool reads into memory — a larger one is refused in words — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine.
 pub(crate) const MAX_INPUT: u64 = 512 * 1024 * 1024;
 
 /// Read a resolved input file of at most [`MAX_INPUT`] bytes without buffering past the cap.

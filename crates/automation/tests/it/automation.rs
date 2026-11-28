@@ -1515,7 +1515,8 @@ fn file_names_from_documents_stay_in_the_output_folder() {
         let doc = ok(&mut a, "doc_create", json!({ "from": "blank", "pages": 2, "name": name }))["doc"].as_u64().unwrap();
         let out = format!("out{i}");
         let mut files: Vec<String> = Vec::new();
-        let r = ok(&mut a, "doc_export_images", json!({ "doc": doc, "folder": out, "dpi": 10 }));
+        // (WHIQ item 26: the exporter draws at 18–1,200 dpi; a lower dpi is refused, so the smallest is asked)
+        let r = ok(&mut a, "doc_export_images", json!({ "doc": doc, "folder": out, "dpi": 18 }));
         files.extend(r["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_owned()));
         let r = ok(&mut a, "page_extract", json!({ "doc": doc, "pages": [1], "separate": true, "out_dir": out }));
         files.extend(r["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_owned()));
@@ -2839,8 +2840,8 @@ fn watermarks_move_from_the_page_centre_through_tools() {
     let moved = corner(&mut a);
     assert!((moved.0 - centred.0 - 30.0).abs() < 1.0, "right: {centred:?} → {moved:?}");
     assert!((centred.1 - moved.1 - 40.0).abs() < 1.0, "up is towards the top: {centred:?} → {moved:?}");
-    // Huge offsets are clamped, and a value that isn't a number is refused.
-    ok(&mut a, "doc_watermark", json!({ "doc": doc, "pages": [1], "text": "DRAFT", "offset_y": 1e300, "replace": true }));
+    // WHIQ (item 26 rule 1): a huge offset is refused in words (it was clamped), and so is a value that isn't a number.
+    assert!(matches!(a.call("doc_watermark", &json!({ "doc": doc, "pages": [1], "text": "DRAFT", "offset_y": 1e300, "replace": true })), Err(ToolError::InvalidArgs(_))));
     assert!(matches!(a.call("doc_watermark", &json!({ "doc": doc, "text": "X", "offset_x": "left" })), Err(ToolError::InvalidArgs(_))));
 }
 

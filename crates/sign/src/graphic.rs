@@ -12,7 +12,7 @@ use crate::SignError;
 
 /// Bounds the content stream a graphic from settings or an agent can produce. A typed name in
 /// the script font stays under 262,144 points.
-// AGREED LIMIT (owner, 2026-11-28): a signature graphic holds 300,000 points, 8,192 px a side and 16 M pixels — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D47]
+// AGREED LIMIT (owner, 2026-11-28): signature graphic 300_000 points, 8192 px, 1 << 24 px; certificate password ≥ 8 characters; PKCS#12 open budget 10_000_000; evidence 2 MiB; timestamp response 4 MiB, token 2 MiB, request 1 MiB; change check 100_000/10_000/50_000, depth 32; DSS 1024 entries / 64 MiB — signing / validation bounds — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D47]
 const MAX_POINTS: usize = 300_000;
 /// Image limits: a side and the whole picture (the UI keeps signature images under 4 MP).
 const MAX_SIDE: u32 = 8192;

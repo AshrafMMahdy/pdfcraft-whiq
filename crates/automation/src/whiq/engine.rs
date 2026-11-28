@@ -131,6 +131,8 @@ pub struct Engine {
     pub(crate) evicted: Vec<Evicted>,
     /// Recovered files not yet named in an answer.
     pub(crate) recovered_unreported: Vec<Value>,
+    /// Files this process wrote earlier and replaced in this call (no OLD_ copy of our own output), said in the answer (item 26, B38).
+    pub(crate) replaced_unreported: Vec<String>,
     pub(crate) recovered_all: Vec<Value>,
     pub(crate) ocr: Option<Arc<pdfcraft_engine::ocr::Ocr>>,
     /// The page a `read` OCR'd and then left out of its answer (the byte budget was spent):
@@ -188,6 +190,7 @@ impl Engine {
             recovery,
             evicted: Vec::new(),
             recovered_unreported: Vec::new(),
+            replaced_unreported: Vec::new(),
             recovered_all: Vec::new(),
             ocr: None,
             read_carry: None,
@@ -422,8 +425,18 @@ impl Engine {
             std::fs::create_dir_all(parent).map_err(|e| classify(&format!("{}: {e}", parent.display()), "write"))?;
         }
         let target = self.auto.resolve(&path.to_string_lossy(), true).map_err(|e| self.tool_error("write", e))?;
+        let renamed = self.keep_old(&target, overwrite)?;
+        Ok((target, renamed))
+    }
+
+    /// An existing file at `target` renamed `OLD_<name>` (unless `overwrite`, the server keeps no OLD_ copies, or this engine wrote
+    /// it — then it is replaced, and the answer says so); the renames made.
+    pub fn keep_old(&mut self, target: &Path, overwrite: bool) -> Res<Vec<Value>> {
         let mut renamed = Vec::new();
-        if target.exists() && !overwrite && !self.settings.no_old_copies && !self.written.contains(&target) && target.is_file() {
+        if target.is_file() && !overwrite && self.written.contains(target) {
+            self.replaced_unreported.push(target.to_string_lossy().into_owned());
+        }
+        if target.exists() && !overwrite && !self.settings.no_old_copies && !self.written.contains(target) && target.is_file() {
             let dir = target.parent().map(Path::to_path_buf).unwrap_or_default();
             let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let mut n = 1u32;
@@ -435,10 +448,10 @@ impl Engine {
                 // (item 26, B38: no count — past 10,000 OLD_ copies the write was refused)
                 n = n.saturating_add(1);
             };
-            std::fs::rename(&target, &old).map_err(|e| classify(&format!("{}: {e}", target.display()), "write"))?;
+            std::fs::rename(target, &old).map_err(|e| classify(&format!("{}: {e}", target.display()), "write"))?;
             renamed.push(json!({"path": target.to_string_lossy(), "previous": old.to_string_lossy()}));
         }
-        Ok((target, renamed))
+        Ok(renamed)
     }
 
     pub fn wrote(&mut self, p: &Path) {
@@ -1113,6 +1126,7 @@ pub fn nearby_resolved_files(path: &Path) -> Vec<String> {
     let Some(dir) = path.parent() else { return Vec::new() };
     let want = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
     let names: Vec<String> =
+        // AGREED LIMIT (owner, 2026-11-28): 2,000 file names looked at for `closest` suggestions — the suggestions only — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [B39]
         std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).take(2000).collect()).unwrap_or_default();
     let lowered: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
     closest(&want, lowered.iter().map(String::as_str), 5)
