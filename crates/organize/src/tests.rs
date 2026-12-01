@@ -1575,6 +1575,40 @@ fn combine_nests_source_bookmarks_and_keeps_attachments() {
     assert_eq!(keys, ["notes.txt", "notes.txt (2)"]);
 }
 
+/// Some pages of a file only: its bookmarks to the pages left out go too, as Extract leaves them (WHIQ item 29.9: a combine with
+/// `pages` kept them with no page to go to). Every page: every bookmark, as before.
+#[test]
+fn combining_some_pages_drops_the_bookmarks_of_the_pages_left_out() {
+    let titles = |out: &Document| -> Vec<String> {
+        let outlines = out.get(catalog(out).reference(b"Outlines").unwrap()).as_dict().cloned().unwrap();
+        let file = out.get(outlines.reference(b"First").unwrap()).as_dict().cloned().unwrap();
+        let mut t = Vec::new();
+        let mut cur = file.reference(b"First");
+        while let Some(r) = cur {
+            let d = out.get(r).as_dict().cloned().unwrap();
+            t.push(d.get(b"Title").and_then(|x| x.as_string()).map(|x| x.to_text()).unwrap_or_default());
+            let mut sub = d.reference(b"First");
+            while let Some(s) = sub {
+                let sd = out.get(s).as_dict().cloned().unwrap();
+                t.push(format!("  {}", sd.get(b"Title").and_then(|x| x.as_string()).map(|x| x.to_text()).unwrap_or_default()));
+                sub = sd.reference(b"Next");
+            }
+            cur = d.reference(b"Next");
+        }
+        t
+    };
+    let mut first = crate::Combiner::new();
+    first.add("C", &doc_c(), Some(&[0])).unwrap();
+    let out = full_roundtrip(&first.finish().unwrap());
+    assert_eq!(titles(&out), ["Chapter one"], "the section on page 2 went with its page");
+    let mut all = crate::Combiner::new();
+    all.add("C", &doc_c(), None).unwrap();
+    assert_eq!(titles(&full_roundtrip(&all.finish().unwrap())), ["Chapter one", "  Section"]);
+    let mut twice = crate::Combiner::new();
+    twice.add("C", &doc_c(), Some(&[1, 0, 1])).unwrap();
+    assert_eq!(titles(&full_roundtrip(&twice.finish().unwrap())), ["Chapter one", "  Section"], "every page, one twice");
+}
+
 /// Insert Pages from File brings the inserted file's bookmarks along (they used to be dropped),
 /// collapsed under one bookmark named after the file at its first inserted page, placed among the
 /// host's bookmarks where the pages went. Destinations follow the copies; named ones are resolved.

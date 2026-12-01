@@ -224,7 +224,23 @@ fn tools_are_listed_with_annotations_and_file_arguments() {
     // (item 29.9) the vocabulary the craft engines share
     assert_eq!(
         names,
-        ["server_status", "job_status", "cancel", "evict", "list_commands", "execute", "batch", "new", "open", "save", "close", "inspect", "export_markdown", "render", "convert"]
+        [
+            "server_status",
+            "job_status",
+            "cancel",
+            "evict",
+            "list_commands",
+            "execute",
+            "batch",
+            "new",
+            "open",
+            "save",
+            "close",
+            "inspect",
+            "export_markdown",
+            "render",
+            "convert"
+        ]
     );
     assert_eq!(tools.iter().find(|t| t["name"] == "evict").unwrap()["_meta"]["whiq/audience"], "platform");
     assert!(tools.iter().filter(|t| t["name"] != "evict").all(|t| t["_meta"]["whiq/audience"].is_null()));
@@ -293,6 +309,100 @@ fn errors_name_a_code_and_a_next_step() {
     assert!(e["reason"].as_str().unwrap().contains("send it without quotes"), "{e}");
     let r = s.ok("status", json!({"bogus": 1}));
     assert!(r["warnings"].as_array().is_some_and(|w| !w.is_empty()), "{r}");
+}
+
+/// No route runs or writes a PDF's JavaScript (WHIQ item 29.9). The platform's guard read only the names it was shown; the engine
+/// refuses where every tool call is dispatched: a command in any spelling, one reached through command_run or command_batch, a
+/// run_javascript step, a JavaScript action, a javascript: target however it is spelt.
+#[test]
+fn no_route_runs_or_writes_a_pdfs_javascript() {
+    let mut s = Server::start(&[]);
+    make_report(&mut s);
+    s.ok("open", json!({"path": "report.pdf"}));
+    let refused = |s: &mut Server, tool: &str, a: Value| {
+        let e = s.err(tool, a.clone());
+        assert!(e["reason"].as_str().unwrap_or_default().contains("which this server does not do"), "{tool} {a}: {e}");
+    };
+    let js = json!({"script": "app.alert(1)"});
+    refused(&mut s, "execute", json!({"command": "js_run", "params": js}));
+    refused(&mut s, "execute", json!({"command": "\u{85}jsRun", "params": js}));
+    refused(&mut s, "execute", json!({"command": "rotate", "command ": "js_run", "params": js}));
+    // a desktop command id is not a second way in, and the lifecycle is the tools' (blind review)
+    for (cmd, p) in [
+        ("command_run", json!({"id": "tools.js_console", "params": {"doc": 1, "script": "1"}})),
+        ("command_batch", json!({"steps": [{"id": "tools.js_console"}]})),
+        ("doc_save", json!({"path": "x.docx"})),
+        ("doc_close", json!({})),
+        ("doc_open", json!({"path": "report.pdf"})),
+    ] {
+        let e = s.err("execute", json!({"command": cmd, "params": p}));
+        assert!(e["code"] == "unsupported" && e["reason"].as_str().unwrap_or_default().contains("is not run as a command here"), "{cmd}: {e}");
+    }
+    refused(&mut s, "execute", json!({"command": "formSetScript", "params": {"field": "Total", "event": "calculate", "script": "event.value = 1"}}));
+    refused(&mut s, "execute", json!({"command": "js_enabled", "params": {"enabled": true}}));
+    refused(&mut s, "execute", json!({"command": "js_set_document_script", "params": {"name": "x", "script": "1"}}));
+    refused(
+        &mut s,
+        "execute",
+        json!({"command": "action_run", "params": {"paths": ["report.pdf"], "folder": "o", "steps": [{"step": "run_javascript", "arg": "1"}]}}),
+    );
+    refused(
+        &mut s,
+        "execute",
+        json!({"command": "form_set_actions", "params": {"field": "F", "actions": [{"trigger": "mouse_up", "javascript": "1"}]}}),
+    );
+    refused(
+        &mut s,
+        "execute",
+        json!({"command": "form_set_actions", "params": {"field": "F", "actions": [{"trigger": "mouse_up", "url": " java\tscript:app.alert(1)"}]}}),
+    );
+    refused(&mut s, "execute", json!({"command": "link", "params": {"page": 1, "rect": [0, 0, 10, 10], "url": "JAVASCRIPT:app.alert(1)"}}));
+    // nothing of them was applied, and an ordinary command still runs
+    let r = s.ok("execute", json!({"command": "rotate", "params": {"pages": "1", "degrees": 90}}));
+    assert_eq!(r["rotated"], 1, "{r}");
+}
+
+/// A save_to that fails undoes the call whole, so sending it again does not apply its commands twice (item 29.9, blind review).
+#[test]
+fn a_failed_save_to_leaves_nothing_of_the_call() {
+    let mut s = Server::start(&[]);
+    make_report(&mut s);
+    s.ok("open", json!({"path": "report.pdf"}));
+    let rotation = |s: &mut Server| s.ok("inspect", json!({"section": "pages"}));
+    let before = rotation(&mut s);
+    for (tool, a) in [
+        ("execute", json!({"command": "rotate", "params": {"pages": "1", "degrees": 90}, "save_to": "x.pdf.bak"})),
+        ("batch", json!({"commands": [{"command": "rotate", "params": {"pages": "1", "degrees": 90}}], "save_to": "/etc/x.pdf"})),
+    ] {
+        let e = s.err(tool, a);
+        assert!(e["reason"].as_str().unwrap_or_default().starts_with("the save failed") && e["rolled_back"] == true, "{tool}: {e}");
+        assert!(e["next_step"].as_str().unwrap_or_default().ends_with("then send the call again"), "{e}");
+    }
+    assert_eq!(rotation(&mut s), before, "nothing of either call was kept");
+}
+
+/// An ocr stopped inside a batch: the batch puts the document back, and the answer says so (not that the text read stays).
+#[test]
+fn an_ocr_stopped_in_a_batch_says_nothing_was_kept() {
+    if !models_present() {
+        eprintln!("skipped: no OCR models (cargo xtask models)");
+        return;
+    }
+    let mut s = Server::start_env(&[], &HOOKS);
+    let r = s.ok("convert", json!({"markdown": "# One\n\nThe slab was poured.\n\n\\pagebreak\n\n# Two\n\nThe columns were struck.\n", "path": "src.pdf", "font_size": 16}));
+    let shot = s.ok("render", json!({"document": r["document"], "pages": "1-2", "format": "png", "dpi": 150, "out_dir": "scan"}));
+    let mut inputs = Vec::new();
+    for (i, p) in shot["pages"].as_array().unwrap().iter().enumerate() {
+        let name = format!("scan-{}.png", i + 1);
+        std::fs::copy(p["path"].as_str().unwrap(), s.inp().join(&name)).unwrap();
+        inputs.push(name);
+    }
+    let doc = s.ok("convert", json!({"inputs": inputs, "path": "scan.pdf"}))["document"].clone();
+    let e = s.err("batch", json!({"document": doc, "commands": [{"command": "rotate", "params": {"pages": "1", "degrees": 90}}, {"command": "ocr", "params": {"__stop_after_pages": 1}}]}));
+    assert_eq!(e["code"], "cancelled", "{e}");
+    assert!(e["reason"].as_str().unwrap_or_default().contains("the document is as it was before this call"), "{e}");
+    assert!(e.get("continue_with").is_none() && e.get("pages_done").is_none() && e["rolled_back"] == true, "{e}");
+    assert!(!e["next_step"].as_str().unwrap_or_default().contains("stays"), "{e}");
 }
 
 // ---- convert -------------------------------------------------------------------------------
@@ -442,7 +552,10 @@ fn a_cancelled_read_keeps_the_pages_read_and_continues_from_the_next() {
     // Cancelled after 2 more pages, inside a window, asked as a job: a job is done and its result
     // is the pages read with continue_from (what the platform's reader reads); a job that ends
     // before the server answers comes back as that result directly.
-    let r = s.request("tools/call", json!({"name": "export_markdown", "arguments": {"document": doc, "continue_from": 8, "__stop_after_pages": 2, "async": true}}));
+    let r = s.request(
+        "tools/call",
+        json!({"name": "export_markdown", "arguments": {"document": doc, "continue_from": 8, "__stop_after_pages": 2, "async": true}}),
+    );
     let a = match r["result"]["structuredContent"]["job_id"].as_str() {
         Some(job) => {
             let job = job.to_string();
@@ -490,7 +603,10 @@ fn a_read_that_fails_after_some_pages_keeps_them() {
     assert_eq!(a["continue_from"], json!(3), "{a}");
     assert_eq!(a["next_page"], json!(4), "{a}");
     let next = a["next_step"].as_str().unwrap();
-    assert!(next.starts_with("pages 1-3 were read and are kept here; test hook: a failure in export_markdown; fix it or call export_markdown again"), "{a}");
+    assert!(
+        next.starts_with("pages 1-3 were read and are kept here; test hook: a failure in export_markdown; fix it or call export_markdown again"),
+        "{a}"
+    );
     assert!(next.contains("continue_from: 3"), "{a}");
 
     // The next call continues from it.
@@ -552,7 +668,11 @@ fn a_page_cut_by_the_byte_budget_is_not_ocrd_twice() {
         return;
     }
     let mut s = Server::start_env(&[], &HOOKS);
-    let lines = ["The slab on level one was poured on Monday morning.", "The columns on level two were struck on Tuesday.", "The bars on level three were fixed on Wednesday."];
+    let lines = [
+        "The slab on level one was poured on Monday morning.",
+        "The columns on level two were struck on Tuesday.",
+        "The bars on level three were fixed on Wednesday.",
+    ];
     let body = |n: &str| format!("# {n} Site Record\n\n{}\n\n", lines.iter().map(|l| format!("{l} {l}")).collect::<Vec<_>>().join("\n\n"));
     let md = ["Alpha", "Bravo", "Charlie"].iter().map(|n| body(n)).collect::<Vec<_>>().join("\\pagebreak\n\n");
     let r = s.ok("convert", json!({"markdown": md, "path": "src.pdf", "font_size": 14}));
@@ -790,7 +910,9 @@ fn fifty_operations_in_one_batch_and_all_or_nothing() {
     let d = s.ok("new", json!({"pages": 10}));
     let mut ops = Vec::new();
     for p in 1..=10 {
-        ops.push(json!({"command": "add_text", "params": {"page": p, "text": format!("Page {p} heading"), "at": [72, 72], "size": 18, "bold": true}}));
+        ops.push(
+            json!({"command": "add_text", "params": {"page": p, "text": format!("Page {p} heading"), "at": [72, 72], "size": 18, "bold": true}}),
+        );
         ops.push(json!({"command": "annotate", "params": {"type": "note", "page": p, "at": [500, 40], "contents": format!("note {p}")}}));
         ops.push(json!({"command": "bookmark", "params": {"title": format!("Section {p}"), "page": p}}));
     }
@@ -924,7 +1046,19 @@ fn list_commands_names_every_command_with_its_schema() {
     let all = s.ok("list_commands", json!({}));
     let names: Vec<&str> = all["commands"].as_array().unwrap().iter().map(|o| o["command"].as_str().unwrap()).collect();
     for want in [
-        "rotate", "delete_pages", "extract_pages", "split", "fill_form", "annotate", "redact", "watermark", "add_text", "add_image", "insert_file", "search", "ocr",
+        "rotate",
+        "delete_pages",
+        "extract_pages",
+        "split",
+        "fill_form",
+        "annotate",
+        "redact",
+        "watermark",
+        "add_text",
+        "add_image",
+        "insert_file",
+        "search",
+        "ocr",
     ] {
         assert!(names.contains(&want), "{want}");
     }
@@ -1085,7 +1219,10 @@ fn a_panic_mid_edit_puts_the_document_back_and_releases_only_it() {
     let mut s = Server::start_env(&[], &HOOKS);
     let r = make_report(&mut s);
     let doc = r["document"].clone();
-    s.ok("batch", json!({"document": doc, "commands": [{"command": "add_text", "params": {"page": 1, "text": "Typed before the call", "at": [72, 700]}}]}));
+    s.ok(
+        "batch",
+        json!({"document": doc, "commands": [{"command": "add_text", "params": {"page": 1, "text": "Typed before the call", "at": [72, 700]}}]}),
+    );
     let other = s.ok("new", json!({"name": "other.pdf"}))["document"].clone();
     s.ok("batch", json!({"document": other, "commands": [{"command": "add_text", "params": {"page": 1, "text": "Work in the other document", "at": [72, 700]}}]}));
     let e = s.err(
@@ -1107,7 +1244,10 @@ fn a_panic_mid_edit_puts_the_document_back_and_releases_only_it() {
     assert!(o["pages"][0]["text"].as_str().unwrap().contains("Work in the other document"), "{o}");
     // Retrying once on the reopened file applies the batch once.
     let back = s.ok("open", json!({"path": rec}))["document"].clone();
-    s.ok("batch", json!({"document": back, "commands": [{"command": "add_text", "params": {"page": 1, "text": "Half of the batch", "at": [72, 650]}}]}));
+    s.ok(
+        "batch",
+        json!({"document": back, "commands": [{"command": "add_text", "params": {"page": 1, "text": "Half of the batch", "at": [72, 650]}}]}),
+    );
     let t = s.ok("export_markdown", json!({"document": back, "format": "text", "ocr": "off"}))["pages"][0]["text"].as_str().unwrap().to_string();
     assert_eq!(t.matches("Half of the batch").count(), 1, "{t}");
 }
@@ -1221,7 +1361,10 @@ fn ocr_keeps_each_page_as_it_is_read_through_cancel_and_panic() {
     assert_eq!(has_text(&mut s, &doc), [true, false, false]);
 
     // The rest, as a job: progress counts the pages.
-    let r = s.request("tools/call", json!({"name": "execute", "arguments": {"document": doc, "command": "ocr", "params": {"pages": "2-3"}, "async": true}}));
+    let r = s.request(
+        "tools/call",
+        json!({"name": "execute", "arguments": {"document": doc, "command": "ocr", "params": {"pages": "2-3"}, "async": true}}),
+    );
     let job = r["result"]["structuredContent"]["job_id"].as_str().unwrap().to_string();
     let done = loop {
         let j = s.ok("job_status", json!({"job_id": job}));
@@ -1318,8 +1461,9 @@ fn pipelined_calls_run_in_the_order_they_were_sent_and_hang_up_serves_them() {
 fn a_batch_longer_than_the_undo_history_still_rolls_back_whole() {
     let mut s = Server::start(&[]);
     s.ok("new", json!({}));
-    let mut ops: Vec<Value> =
-        (0..120).map(|i| json!({"command": "add_text", "params": {"page": 1, "text": format!("line {i}"), "at": [72, 40 + (i % 60) * 12]}})).collect();
+    let mut ops: Vec<Value> = (0..120)
+        .map(|i| json!({"command": "add_text", "params": {"page": 1, "text": format!("line {i}"), "at": [72, 40 + (i % 60) * 12]}}))
+        .collect();
     ops.push(json!({"command": "rotate", "params": {"pages": "1", "degrees": 33}}));
     let e = s.err("batch", json!({"commands": ops}));
     assert_eq!(e["failed_at"], json!(120));
@@ -1433,7 +1577,12 @@ fn every_answer_says_what_it_did_to_the_documents() {
     let c = s.ok("convert", json!({"markdown": "# Two", "path": "two.pdf"}));
     let h2 = c["document"].as_str().unwrap().to_string();
     let t = &c["documents_touched"];
-    assert!(t["opened"][0]["document"] == h2.as_str() && t["opened"][0]["path"].as_str().is_some_and(|p| p.ends_with("two.pdf")) && t["active"] == h2.as_str(), "{c}");
+    assert!(
+        t["opened"][0]["document"] == h2.as_str()
+            && t["opened"][0]["path"].as_str().is_some_and(|p| p.ends_with("two.pdf"))
+            && t["active"] == h2.as_str(),
+        "{c}"
+    );
     let cl = s.ok("close", json!({"document": h2}));
     assert_eq!(cl["documents_touched"], json!({"closed": [h2], "active": h}), "{cl}");
     let e = s.err("save", json!({"path": "t.docx"}));

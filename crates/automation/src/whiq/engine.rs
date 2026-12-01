@@ -233,7 +233,8 @@ pub fn now_utc() -> chrono::DateTime<chrono::Utc> {
 impl Engine {
     pub fn new(auto: Automation, settings: Arc<Settings>, recovery: Arc<Recovery>) -> Self {
         let mut e = Engine {
-            auto,
+            // The agent's server: no tool runs or writes a PDF's JavaScript, however it is reached (WHIQ item 29.9).
+            auto: auto.without_scripts(),
             settings,
             active: None,
             written: HashSet::new(),
@@ -305,15 +306,17 @@ impl Engine {
             ToolError::UnknownTool(t) => {
                 let names: Vec<&str> = crate::tools::tools().iter().map(|d| d.name).collect::<Vec<_>>();
                 let near = closest(&t, names.iter().copied(), 5);
-                WhiqError::new(code::NOT_FOUND, format!("no command named {t:?}"), "list_commands names every command")
-                    .with("closest", json!(near))
+                WhiqError::new(code::NOT_FOUND, format!("no command named {t:?}"), "list_commands names every command").with("closest", json!(near))
             }
             ToolError::InvalidArgs(m) => {
                 // (the command an agent runs is named, not the automation tool behind it)
                 let name = super::edit::command_name(name);
-                WhiqError::invalid(format!("{name}: {m}"), format!("list_commands with name: \"{name}\" gives its parameters; fix them and call again"))
+                WhiqError::invalid(
+                    format!("{name}: {m}"),
+                    format!("list_commands with name: \"{name}\" gives its parameters; fix them and call again"),
+                )
             }
-            ToolError::Failed(m) => classify(&m, name),
+            ToolError::Failed(m) => classify(&m, super::edit::command_name(name)),
         }
     }
 
@@ -447,10 +450,8 @@ impl Engine {
             args["password"] = json!(pw);
         }
         let v = self.tool("doc_open", args)?;
-        let id = v
-            .get("doc")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| WhiqError::new(code::INTERNAL, "the document did not open", "call open again"))?;
+        let id =
+            v.get("doc").and_then(Value::as_u64).ok_or_else(|| WhiqError::new(code::INTERNAL, "the document did not open", "call open again"))?;
         self.evicted.retain(|e| e.original_path.as_deref() != Some(shown.as_str()) && e.recovered_path.as_deref() != Some(shown.as_str()));
         self.active = Some(id);
         Ok(id)
@@ -730,9 +731,7 @@ impl Engine {
                     "{name} failed inside the engine: {msg}. {} could not be put back as it was before the call, so part of the batch may be in it",
                     handle(id)
                 ),
-                format!(
-                    "{reopen}: open that file, check which commands are in it (export_markdown, inspect), and send only the missing ones"
-                ),
+                format!("{reopen}: open that file, check which commands are in it (export_markdown, inspect), and send only the missing ones"),
             )
             .with("applied", "unknown"),
             (None, Some(run)) => {
@@ -769,7 +768,12 @@ impl Engine {
             .session
             .docs()
             .iter()
-            .map(|d| DocMark { document: handle(d.id.0), path: d.path.clone(), saves: self.saves.get(&d.id.0).copied().unwrap_or(0), bytes: d.bytes.clone() })
+            .map(|d| DocMark {
+                document: handle(d.id.0),
+                path: d.path.clone(),
+                saves: self.saves.get(&d.id.0).copied().unwrap_or(0),
+                bytes: d.bytes.clone(),
+            })
             .collect()
     }
 

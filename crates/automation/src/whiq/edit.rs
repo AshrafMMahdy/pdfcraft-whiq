@@ -136,20 +136,28 @@ pub fn read_commands() -> Vec<String> {
 
 /// A command as given: `{command, params}` (anything else refused in words).
 fn command_of(i: usize, c: &Value) -> Res<(String, Map<String, Value>)> {
-    let shape = || WhiqError::invalid(format!("commands[{i}] is not a command"), "each command is {command: name, params: {…}}; list_commands names them");
+    let shape =
+        || WhiqError::invalid(format!("commands[{i}] is not a command"), "each command is {command: name, params: {…}}; list_commands names them");
     let o = c.as_object().ok_or_else(shape)?;
     let name = match o.get("command") {
         Some(Value::String(n)) if !n.trim().is_empty() => n.clone(),
-        Some(v) if !v.is_string() => return Err(WhiqError::invalid(format!("`command` takes a text, and {v} was sent"), "name the command (list_commands)")),
+        Some(v) if !v.is_string() => {
+            return Err(WhiqError::invalid(format!("`command` takes a text, and {v} was sent"), "name the command (list_commands)"));
+        }
         _ => return Err(shape()),
     };
     if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "command" | "params")) {
-        return Err(WhiqError::invalid(format!("`{k}` is not part of a command (only command and params)"), "put the command's arguments in `params`"));
+        return Err(WhiqError::invalid(
+            format!("`{k}` is not part of a command (only command and params)"),
+            "put the command's arguments in `params`",
+        ));
     }
     let params = match o.get("params") {
         None | Some(Value::Null) => Map::new(),
         Some(Value::Object(p)) => p.clone(),
-        Some(v) => return Err(WhiqError::invalid(format!("`params` takes an object, and {v} was sent"), "send the command's parameters as {name: value}")),
+        Some(v) => {
+            return Err(WhiqError::invalid(format!("`params` takes an object, and {v} was sent"), "send the command's parameters as {name: value}"));
+        }
     };
     Ok((name, params))
 }
@@ -169,7 +177,11 @@ pub fn execute(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> 
         let mut oa = params;
         oa.insert("document".into(), json!(handle(id)));
         let mut v = e.ocr(&oa, ctx)?.value;
-        save_after(e, id, a, ctx, &mut v)?;
+        // the text ocr added stays as it does when ocr is stopped: only the save is to do again
+        save_after(e, id, a, ctx, &mut v).map_err(|err| {
+            let reason = format!("the text was added (it is kept, not saved) but the save failed: {}", err.reason);
+            WhiqError { reason, next_step: format!("{}; then save with save (ocr need not run again)", err.next_step), ..err }.with("applied", true)
+        })?;
         return Ok(v.into());
     }
     e.batch = e.auto.session.batch_checkpoint(DocId(id)).map(|c| (id, c));
@@ -182,13 +194,46 @@ pub fn execute(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> 
             return Err(err.with("rolled_back", rolled));
         }
     };
-    e.batch = None;
     let mut v = if v.is_object() { v } else { json!({"result": v}) };
     if let Some(o) = v.as_object_mut() {
         o.entry("document").or_insert(json!(handle(id)));
     }
-    save_after(e, id, a, ctx, &mut v)?;
+    if let Err(err) = save_after(e, id, a, ctx, &mut v) {
+        let rolled = restore(e);
+        return Err(save_failed(err, rolled));
+    }
+    e.batch = None;
     Ok(v.into())
+}
+
+/// A save_to that failed (or a stop before it) after the commands ran: the call is undone whole, as any other failure of it, so
+/// sending it again does not apply its commands twice (item 29.9, blind review).
+fn save_failed(err: WhiqError, rolled: bool) -> WhiqError {
+    let undone = if rolled { "; nothing of this call was applied (the document is as it was before it)" } else { "" };
+    let reason = format!("the save failed: {}{undone}", err.reason);
+    WhiqError { reason, next_step: format!("{}; then send the call again", err.next_step), ..err }.with("rolled_back", rolled)
+}
+
+/// An ocr in a batch that was stopped or failed: the batch puts the document back, so nothing of what it read stays — its own
+/// answer ("the text added stays", continue_with) would say the opposite (item 29.9, blind review).
+fn ocr_undone(i: usize, err: &WhiqError) -> WhiqError {
+    let page = err.details.get("page_error").cloned();
+    let text = |p: &Value, k: &str| p.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    let (reason, next) = match &page {
+        Some(p) if err.code != code::CANCELLED => (
+            format!("command {i} (ocr) failed: {}; the document is as it was before this call", text(p, "reason")),
+            format!("{}; then send the call again", text(p, "next_step")),
+        ),
+        _ => (
+            format!("command {i} (ocr) was stopped; the document is as it was before this call"),
+            "send the call again, or run ocr alone with execute (stopped, it keeps the pages it read)".to_string(),
+        ),
+    };
+    let out = WhiqError::new(err.code, reason, next);
+    match page {
+        Some(p) => out.with("page_error", p),
+        None => out,
+    }
 }
 
 /// `save_to`: the document saved there once the commands are done (one call for an edit and its save, as edit's save_to was).
@@ -250,6 +295,9 @@ pub fn batch(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
             }
             Err(err) => {
                 let rolled = restore(e);
+                if rolled && command_of(i, c).is_ok_and(|(raw, _)| op_alias(&squash(&raw)) == "ocr") {
+                    return Err(ocr_undone(i, &err).with("failed_at", i).with("results", json!(results)).with("rolled_back", rolled));
+                }
                 let reason = format!(
                     "command {i} ({label}) failed: {}{}",
                     err.reason,
@@ -262,10 +310,13 @@ pub fn batch(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
         }
         ctx.step((i + 1) as u64);
     }
+    let mut v = json!({"document": handle(id), "applied": applied, "failed": failed, "results": results});
+    if let Err(err) = save_after(e, id, a, ctx, &mut v) {
+        let rolled = restore(e);
+        return Err(save_failed(err, rolled));
+    }
     // Done: nothing to put back any more.
     e.batch = None;
-    let mut v = json!({"document": handle(id), "applied": applied, "failed": failed, "results": results});
-    save_after(e, id, a, ctx, &mut v)?;
     let s = e.summary(id);
     v["pages"] = s.get("pages").cloned().unwrap_or(Value::Null);
     v["dirty"] = s.get("dirty").cloned().unwrap_or(Value::Null);
@@ -311,7 +362,23 @@ fn run_op(e: &mut Engine, id: u64, raw: &str, params: Map<String, Value>, ctx: &
     }
     // An automation tool a named command runs is that command: one name for one action (item 29.9).
     if let Some((cmd, ..)) = NAMED.iter().find(|(_, t, _)| *t == name) {
-        return Err(WhiqError::invalid(format!("`{name}` is the command `{cmd}`"), format!("run {cmd} (list_commands with name: \"{cmd}\" gives its parameters)")));
+        return Err(WhiqError::invalid(
+            format!("`{name}` is the command `{cmd}`"),
+            format!("run {cmd} (list_commands with name: \"{cmd}\" gives its parameters)"),
+        ));
+    }
+    // The tools open, save and close a document (and count its saves: documents_touched); a desktop command id is a second name for
+    // a command that has its own (item 29.9, blind review).
+    let own = match name.as_str() {
+        "doc_open" => Some("the tool open"),
+        "doc_save" => Some("the tool save (or save_to on execute and batch)"),
+        "doc_close" => Some("the tool close"),
+        "command_run" => Some("execute with the command's own name (list_commands names them)"),
+        "command_batch" => Some("batch with the commands' own names (list_commands names them)"),
+        _ => None,
+    };
+    if let Some(use_instead) = own {
+        return Err(WhiqError::new(code::UNSUPPORTED, format!("`{name}` is not run as a command here"), format!("use {use_instead}")));
     }
     let count = e.doc(id)?.info.pages.len();
     let mut args: Map<String, Value> = params.into_iter().filter(|(k, _)| k.as_str() != "caller").collect();
@@ -409,7 +476,7 @@ fn run_tool(e: &mut Engine, id: u64, tool: &str, mut args: Map<String, Value>, c
     let Some(def) = crate::tools::find(tool) else {
         let mut names: Vec<&str> = NAMED.iter().map(|(n, ..)| *n).collect();
         names.extend(crate::tools::tools().iter().map(|d| d.name));
-        return Err(WhiqError::new(code::NOT_FOUND, format!("no operation named {tool:?}"), "list_operations shows every operation")
+        return Err(WhiqError::new(code::NOT_FOUND, format!("unknown command `{tool}`"), "list_commands names every command")
             .with("closest", json!(closest(tool, names, 5))));
     };
     let props = def.input_schema.get("properties").and_then(Value::as_object).cloned();

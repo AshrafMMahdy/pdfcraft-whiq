@@ -122,6 +122,9 @@ pub fn classify(msg: &str, tool: &str) -> WhiqError {
             "use a path inside the read root (files to read) or the write root (files to write); a relative path resolves inside them",
         );
     }
+    if has("which this server does not do") {
+        return WhiqError::new(code::UNSUPPORTED, msg, "leave the document's scripts as they are; there is no other way to do this here");
+    }
     if has("wrong password") || has("incorrect password") || has("password is not correct") {
         return WhiqError::new(code::WRONG_PASSWORD, msg, "pass the document's correct password in `password`");
     }
@@ -138,7 +141,7 @@ pub fn classify(msg: &str, tool: &str) -> WhiqError {
         return WhiqError::new(code::NOT_FOUND, msg, "check the name: list the folder or use the path the platform gave you");
     }
     if has("out of range") || has("must be between") || has("the document has") && has("page") {
-        return WhiqError::new(code::OUT_OF_RANGE, msg, "use page numbers from 1 to the document's page count (read or document_info says it)");
+        return WhiqError::new(code::OUT_OF_RANGE, msg, "use page numbers from 1 to the document's page count (inspect says it)");
     }
     if has("models are not installed") || has("recognition models") {
         return WhiqError::new(
@@ -148,12 +151,9 @@ pub fn classify(msg: &str, tool: &str) -> WhiqError {
         );
     }
     if has("unsaved changes") {
-        return WhiqError::new(code::FAILED, msg, "save the document with save_document, or pass discard: true to drop the changes");
+        return WhiqError::new(code::FAILED, msg, "save the document with save, or close it with discard: true to drop the changes");
     }
-    WhiqError::failed(
-        msg,
-        format!("read the reason, fix the arguments of {tool} and call it again; list_commands gives every command's parameters"),
-    )
+    WhiqError::failed(msg, format!("read the reason, fix the arguments of {tool} and call it again; list_commands gives every command's parameters"))
 }
 
 /// Lower-case, `-` and spaces as `_`, camelCase split: `renderPreview` → `render_preview`.
@@ -663,7 +663,8 @@ mod tests {
         assert_eq!(warnings.len(), 1);
         let e = check_arguments("render_preview", &schema, &out).unwrap_err();
         assert!(e.contains("`dpi` must be of type number (got the text \"150\": send it without quotes)"), "{e}");
-        let bounded = json!({"properties":{"dpi":{"type":"number","minimum":9,"maximum":1200},"pages":{"type":"integer","minimum":1}},"required":["pages"]});
+        let bounded =
+            json!({"properties":{"dpi":{"type":"number","minimum":9,"maximum":1200},"pages":{"type":"integer","minimum":1}},"required":["pages"]});
         let ok = |a: Value| check_arguments("t", &bounded, a.as_object().unwrap());
         assert!(ok(json!({"pages": 1, "dpi": 5000})).unwrap_err().contains("must be 1200 or less"));
         assert!(ok(json!({"pages": 0})).unwrap_err().contains("must be 1 or more"));

@@ -29,6 +29,7 @@ mod measure;
 mod printing;
 mod reading;
 mod redact;
+mod scripts;
 mod signing;
 mod text_cache;
 mod tools;
@@ -90,6 +91,8 @@ pub struct Automation {
     /// Documents that lost a listing to the cap. A page of one with no listing is refused rather
     /// than read as "a number is a position", which the page may no longer match.
     evicted: HashSet<DocId>,
+    /// Off ([`Automation::without_scripts`]): no tool runs or writes a PDF's JavaScript ([`scripts`]).
+    scripts: bool,
 }
 
 impl Default for Automation {
@@ -108,7 +111,16 @@ impl Automation {
             texts: TextCache::default(),
             listed: HashMap::new(),
             evicted: HashSet::new(),
+            scripts: true,
         }
+    }
+
+    /// No tool runs a PDF's JavaScript on request or writes one (the agent's server, WHIQ item 29.9); the document's own scripts
+    /// still run as they do in Acrobat (form calculations).
+    #[must_use]
+    pub fn without_scripts(mut self) -> Self {
+        self.scripts = false;
+        self
     }
 
     /// Confine every path the tools read or write to `root` (relative paths resolve inside it).

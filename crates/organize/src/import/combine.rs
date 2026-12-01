@@ -184,7 +184,10 @@ impl Combiner {
         let imported = import_pages_mapped(&mut self.out, src, &pages, at, self.field_conflicts)?;
         self.renamed_fields.extend(imported.renamed_fields);
         if let Some(first) = imported.pages.first() {
+            // some pages only: the bookmarks of the pages left out go too, as Extract leaves them (WHIQ item 29.9: they were kept
+            // with no page to go to)
             let outline = source_outline(src, imported.page_map);
+            let outline = if every_page(&pages, n) { outline } else { kept_bookmarks(outline) };
             self.marks.push(Mark { title: title.to_string(), page: *first, outline });
         }
         collect_attachments(&mut self.out, src, &mut self.attachments)?;
@@ -279,7 +282,10 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
         copies.push(imported.pages.clone());
         renamed_fields.extend(imported.renamed_fields);
         if let Some(first) = imported.pages.first() {
-            marks.push(Mark { title: file.title.to_string(), page: *first, outline: source_outline(file.src, imported.page_map) });
+            // (some pages only: the bookmarks of the pages left out go too, as in Combiner::add)
+            let outline = source_outline(file.src, imported.page_map);
+            let outline = if every_page(&file.pages, crate::page_count(file.src)?) { outline } else { kept_bookmarks(outline) };
+            marks.push(Mark { title: file.title.to_string(), page: *first, outline });
         }
         collect_attachments(&mut out, file.src, &mut attachments)?;
         let declared = crate::pdfx::PrintStandard::of(file.src);
@@ -304,4 +310,10 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
     add_outline(&mut out, &marks)?;
     set_attachments(&mut out, attachments)?;
     Ok(CombineOutcome { doc: out, renamed_fields })
+}
+
+/// Whether `pages` (0-based, any order, repeats allowed) holds every page of a document of `n`.
+fn every_page(pages: &[usize], n: usize) -> bool {
+    let set: std::collections::HashSet<usize> = pages.iter().copied().collect();
+    (0..n).all(|i| set.contains(&i))
 }

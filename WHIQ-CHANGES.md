@@ -299,3 +299,24 @@ given, 3 control) and `evict`, the platform's. No old name answers (owner, 2026-
 - Tests: `apps/pdfcraft-cli/tests/whiq` updated to the new tools, with the vocabulary, the command shapes, one name per action,
   combine as convert (pages, bookmarks), and documents_touched.
 
+- **No route runs or writes a PDF's JavaScript** (review of item 29.9): the platform's guard read the names and keys it was shown,
+  and the engine reads them its own way (`jsRun`, a trailing `"command "` key, `command_run {id: "tools.js_console"}` all ran
+  js_run). The agent's server now refuses it where every tool call is dispatched (`Automation::without_scripts`, set by the WHIQ
+  engine): js_run, js_set_document_script, js_enabled, form_set_script, a JavaScript action item, a run_javascript step (custom or in
+  a built-in action), and a javascript: target however it is spelt (tabs, line breaks, leading blanks, any case). The document's own
+  scripts still run as Acrobat runs them. Answer: `unsupported`.
+- **One door each**: `execute` refuses doc_open, doc_save and doc_close (the tools open, save, close — and the save count) and the
+  desktop's command ids (command_run, command_batch: a second name for commands that have their own).
+- **A failed save_to undoes the call**: the commands and their save are one call; when the save fails (or a stop comes before it)
+  the document is put back, so the call can be sent again without applying its commands twice. An ocr run alone keeps its text (as
+  when it is stopped) and says only the save is to do again.
+- **An ocr stopped in a batch** says what happened: the batch put the document back, so nothing read stays (it said "the text added
+  stays" and named the pages to continue with).
+- `execute` and `batch` are writing tools, not destructive ones (a search through them is a read in the platform's Plan mode); a
+  call with `save_to` is a write (`reads_when` names `save_to: [null]`).
+- A combined file's bookmark is its name without the extension (".pdf" was added); a file combined with `pages` loses the bookmarks
+  of the pages left out, as Extract does (they were kept with no page to go to).
+- Messages name the tools and commands as they are now (unknown command → list_commands; out of range → inspect; unsaved → save or
+  close with discard; a failed command by its command name, not the automation tool's).
+- Tests: `no_route_runs_or_writes_a_pdfs_javascript`, `a_failed_save_to_leaves_nothing_of_the_call`,
+  `an_ocr_stopped_in_a_batch_says_nothing_was_kept`, organize's `combining_some_pages_drops_the_bookmarks_of_the_pages_left_out`.

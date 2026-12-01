@@ -1401,7 +1401,7 @@ pub fn convert(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> 
                 Part::File(path) => read_file(&label, &path, session).map_err(Pull::Whiq)?,
             };
             // the bookmark of each file is its name without the extension
-            let title = format!("{}.pdf", Path::new(&label).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| label.clone()));
+            let title = Path::new(&label).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| label.clone());
             Ok((title, b, range))
         });
         match session.combine_each(pulled) {

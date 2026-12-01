@@ -21,6 +21,7 @@ impl Automation {
             return Err(ToolError::InvalidArgs("arguments must be a JSON object".into()));
         }
         let def = tools::find(name).ok_or_else(|| ToolError::UnknownTool(name.into()))?;
+        super::scripts::check(self.scripts, name, args)?;
         tools::check_args(def, args)?;
         let a = Args(args);
         let out = match name {
