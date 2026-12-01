@@ -813,9 +813,10 @@ fn fifty_operations_in_one_batch_and_all_or_nothing() {
     ops.push(json!({"command": "annotate", "params": {"type": "rectangle", "page": 5, "rect": [100, 300, 300, 400], "contents": "area"}}));
     ops.push(json!({"command": "link", "params": {"page": 1, "rect": [72, 72, 200, 90], "url": "https://example.com"}}));
     assert_eq!(ops.len(), 50);
-    let r = s.ok("batch", json!({"document": d["document"], "commands": ops}));
+    let r = s.ok("batch", json!({"document": d["document"], "commands": ops, "save_to": "batch.pdf"}));
     assert_eq!(r["applied"], json!(50), "{r}");
-    s.ok("save", json!({"document": d["document"], "path": "batch.pdf"}));
+    assert!(r["saved"]["path"].as_str().is_some_and(|p| p.ends_with("batch.pdf")), "{r}");
+    assert_eq!(r["documents_touched"]["saved"][0]["document"], d["document"], "{r}");
     assert_eq!(r["pages"], json!(12));
     assert!(s.out().join("extracted.pdf").exists());
     assert!(s.out().join("batch.pdf").exists());

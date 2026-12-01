@@ -118,12 +118,14 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "execute",
             "Run a command",
-            "Run one command on a document: {command, params}. The commands: rotate {pages, degrees}, delete_pages {pages}, move_pages {pages, to}, extract_pages {pages, path} (a new PDF; delete: true also removes them), split {every | before | bookmarks | max_mb, out_dir}, insert_blank {at?, width?, height?}, insert_file {file, at?, pages?}, replace_pages {pages, file, from_pages?}, duplicate_pages {pages, at?}, reverse_pages {pages?}, crop {pages?, margins | rect, box?}, fill_form {values: {field: value}}, add_field, delete_field, annotate {type: note|highlight|underline|strikeout|squiggly|rectangle|oval|line|arrow|textbox|stamp|…, page, rect | at | find (every match), contents, color}, delete_comment, redact {find | words | rect + page | pattern, apply?: true}, watermark {text | file, pages?, opacity, rotation, …}, header_footer {header_left…footer_right, pages?}, add_text {page, text, at | rect, size, bold, color, align}, add_image {page, file, rect?}, set_metadata {title?, author?, subject?, keywords?}, bookmark {title, page}, delete_bookmark, label_pages {from, to, style, prefix}, link, flatten {comments?, fields?}, protect {open_password?, permissions_password?, …}, unprotect, attach {file}, undo, search {query, limit?, start_page?, skip?} (every match with its page and rectangles in points from the top-left of the displayed page, as render draws it; pass next.start_page and next.skip back for the rest), ocr {pages?, dpi?, skip_text_pages?} (adds an invisible text layer to scanned pages, page by page: stopped, it keeps the pages read and names the rest in continue_with) — and every other PdfCraft command list_commands names. Input files are named by `file` / `files`; files written go in the write root (an existing one renamed OLD_ first unless overwrite). A command that fails leaves nothing of itself. Answers the command's result with its `document`.",
+            "Run one command on a document: {command, params}. The commands: rotate {pages, degrees}, delete_pages {pages}, move_pages {pages, to}, extract_pages {pages, path} (a new PDF; delete: true also removes them), split {every | before | bookmarks | max_mb, out_dir}, insert_blank {at?, width?, height?}, insert_file {file, at?, pages?}, replace_pages {pages, file, from_pages?}, duplicate_pages {pages, at?}, reverse_pages {pages?}, crop {pages?, margins | rect, box?}, fill_form {values: {field: value}}, add_field, delete_field, annotate {type: note|highlight|underline|strikeout|squiggly|rectangle|oval|line|arrow|textbox|stamp|…, page, rect | at | find (every match), contents, color}, delete_comment, redact {find | words | rect + page | pattern, apply?: true}, watermark {text | file, pages?, opacity, rotation, …}, header_footer {header_left…footer_right, pages?}, add_text {page, text, at | rect, size, bold, color, align}, add_image {page, file, rect?}, set_metadata {title?, author?, subject?, keywords?}, bookmark {title, page}, delete_bookmark, label_pages {from, to, style, prefix}, link, flatten {comments?, fields?}, protect {open_password?, permissions_password?, …}, unprotect, attach {file}, undo, search {query, limit?, start_page?, skip?} (every match with its page and rectangles in points from the top-left of the displayed page, as render draws it; pass next.start_page and next.skip back for the rest), ocr {pages?, dpi?, skip_text_pages?} (adds an invisible text layer to scanned pages, page by page: stopped, it keeps the pages read and names the rest in continue_with) — and every other PdfCraft command list_commands names. Input files are named by `file` / `files`; files written go in the write root (an existing one renamed OLD_ first unless overwrite). A command that fails leaves nothing of itself. save_to saves the document there once it is done (as save does). Answers the command's result with its `document` (and `saved`).",
             obj(
                 json!({
                     "document": document(),
                     "command": {"type":"string","description":"The command (list_commands names them)."},
-                    "params": {"type":"object","description":"The command's parameters."}
+                    "params": {"type":"object","description":"The command's parameters."},
+                    "save_to": out_path("Save the document here once the command is done"),
+                    "overwrite": {"type":"boolean"}
                 }),
                 &["command"],
             ),
@@ -133,12 +135,14 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "batch",
             "Run several commands",
-            "Run many commands on one document in one call, in order: commands = [{command, params}, …], each as execute takes it. All or nothing: when one fails the document is as it was before the call (rolled_back) and the answer names it (failed_at); keepGoing: true applies what it can and reports each failure. A stop (cancel) puts the document back as it was before the call. Answers {document, applied, failed, results: [{index, command, status, result | error}], pages, dirty}.",
+            "Run many commands on one document in one call, in order: commands = [{command, params}, …], each as execute takes it. All or nothing: when one fails the document is as it was before the call (rolled_back) and the answer names it (failed_at); keepGoing: true applies what it can and reports each failure. A stop (cancel) puts the document back as it was before the call. save_to saves the document there once the commands are done (as save does). Answers {document, applied, failed, results: [{index, command, status, result | error}], pages, dirty, saved?}.",
             obj(
                 json!({
                     "document": document(),
                     "commands": {"type":"array","minItems":1,"items":{"type":"object"},"description":"The commands, in order: {command, params}."},
-                    "keepGoing": {"type":"boolean","description":"Apply the commands that work and report the failures (default false: all or nothing)."}
+                    "keepGoing": {"type":"boolean","description":"Apply the commands that work and report the failures (default false: all or nothing)."},
+                    "save_to": out_path("Save the document here once the commands are done"),
+                    "overwrite": {"type":"boolean"}
                 }),
                 &["commands"],
             ),

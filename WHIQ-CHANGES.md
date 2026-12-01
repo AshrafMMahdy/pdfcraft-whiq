@@ -293,8 +293,9 @@ given, 3 control) and `evict`, the platform's. No old name answers (owner, 2026-
   before and after the call; a batch put back holds an equal copy of the file, and equal content is no change.
 - `execute` and `batch` carry `_meta["whiq/reads_when"]` (the commands that only read: search and the automation tools that only
   read), as GridCraft's do, for the platform's Plan mode.
-- **Decided here:** `save_to` (on edit and ocr) is gone: `save` is the one save (S5), one call after the batch. The instructions carry
-  the shared facts (S4): handles, roots, OLD_ copies, jobs, the command door and its common commands, the answer rule.
+- `save_to` (edit's and ocr's) is on `execute` and `batch`: the document saved once the commands are done, in the same call (an edit
+  and its save stay one call, as they were). The instructions carry the shared facts (S4): handles, roots, OLD_ copies, jobs, the
+  command door and its common commands, the answer rule.
 - Tests: `apps/pdfcraft-cli/tests/whiq` updated to the new tools, with the vocabulary, the command shapes, one name per action,
   combine as convert (pages, bookmarks), and documents_touched.
 

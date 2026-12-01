@@ -168,7 +168,9 @@ pub fn execute(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> 
     if op_alias(&squash(&raw)) == "ocr" {
         let mut oa = params;
         oa.insert("document".into(), json!(handle(id)));
-        return e.ocr(&oa, ctx);
+        let mut v = e.ocr(&oa, ctx)?.value;
+        save_after(e, id, a, ctx, &mut v)?;
+        return Ok(v.into());
     }
     e.batch = e.auto.session.batch_checkpoint(DocId(id)).map(|c| (id, c));
     ctx.stage("running the command", 1);
@@ -185,7 +187,24 @@ pub fn execute(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> 
     if let Some(o) = v.as_object_mut() {
         o.entry("document").or_insert(json!(handle(id)));
     }
+    save_after(e, id, a, ctx, &mut v)?;
     Ok(v.into())
+}
+
+/// `save_to`: the document saved there once the commands are done (one call for an edit and its save, as edit's save_to was).
+fn save_after(e: &mut Engine, id: u64, a: &Map<String, Value>, ctx: &Ctx, v: &mut Value) -> Res<()> {
+    if let Some(p) = a.get("save_to").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+        let mut sa = Map::new();
+        sa.insert("document".into(), json!(handle(id)));
+        sa.insert("path".into(), json!(p));
+        sa.insert("overwrite".into(), a.get("overwrite").cloned().unwrap_or(json!(false)));
+        let saved = e.call("save", &sa, ctx)?;
+        if !v.is_object() {
+            *v = json!({"result": v.take()});
+        }
+        v["saved"] = saved.value;
+    }
+    Ok(())
 }
 
 /// `batch`: many commands on one document, all or nothing unless keepGoing.
@@ -245,8 +264,9 @@ pub fn batch(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
     }
     // Done: nothing to put back any more.
     e.batch = None;
-    let s = e.summary(id);
     let mut v = json!({"document": handle(id), "applied": applied, "failed": failed, "results": results});
+    save_after(e, id, a, ctx, &mut v)?;
+    let s = e.summary(id);
     v["pages"] = s.get("pages").cloned().unwrap_or(Value::Null);
     v["dirty"] = s.get("dirty").cloned().unwrap_or(Value::Null);
     v["summary"] = s;
