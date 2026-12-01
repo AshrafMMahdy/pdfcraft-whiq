@@ -272,3 +272,29 @@ protocol error within the rule; op values, an empty query and wrong list items r
 said; no continue_from on search and the control tools), the read and preview windows paging within the rule, the common arguments;
 `contract.rs` `names_are_forgiven` (spelling read, type refused, bounds).
 
+## Item 29.9: the vocabulary the craft engines share (owner, 2026-12-01)
+
+The owner's tests, as item 29.8 applied them to GridCraft, WordCraft and DeckCraft (S1–S10, D1 A). 19 tools → 14 (11 an agent is
+given, 3 control) and `evict`, the platform's. No old name answers (owner, 2026-11-14): a call by one is an unknown tool.
+
+| Now | Was |
+|---|---|
+| `list_commands`, `execute`, `batch` | list_operations, edit — `execute` runs one command `{command, params}`, `batch` runs `commands: [...]` of them, all or nothing unless `keepGoing` (edit's `keep_going`). A command is a named one (rotate, delete_pages, redact, annotate, fill_form…, with what each adds: redact applies, annotate by `find` marks every page the text is on, insert_file at the end, extract_pages to `path`, split into the write root, set_metadata of several fields), `search` (the search tool: text_find with its own paging by `next`), `ocr` (the ocr tool: page by page, run alone it keeps the pages read when stopped; in a batch a stop puts the document back), or any other automation tool by its name. An automation tool a named command runs is that command (`page_rotate` is refused, naming `rotate`): one name for one action; `highlight` is `annotate {type: highlight}` |
+| `new`, `open`, `save`, `close` | new_document, open_document, save_document (PDF only: another extension is refused, naming the commands that write other formats), close_document |
+| `inspect` | document_info; with `kind`, list_content's lists |
+| `export_markdown` | read |
+| `render` | render_preview (the platform's preview renders with it too) |
+| `convert` | convert and combine: PDFs among the inputs as they are, `pages` chooses each input's pages (in step with `inputs`; a list of another length is refused), a bookmark per file, files read one at a time as the combine pulls them |
+| `server_status`, `job_status`, `cancel` | list_jobs removed (S1: job_status without job_id lists the jobs) |
+| `evict` | `_meta["whiq/audience"] = "platform"` (S2) |
+
+- **`documents_touched`** (S9): every answer, an error's too, says which documents the call opened (with its file), closed, saved
+  (by `save`) and changed, and `active` when the document a call without `document` acts on moved. Worked out from the working file
+  before and after the call; a batch put back holds an equal copy of the file, and equal content is no change.
+- `execute` and `batch` carry `_meta["whiq/reads_when"]` (the commands that only read: search and the automation tools that only
+  read), as GridCraft's do, for the platform's Plan mode.
+- **Decided here:** `save_to` (on edit and ocr) is gone: `save` is the one save (S5), one call after the batch. The instructions carry
+  the shared facts (S4): handles, roots, OLD_ copies, jobs, the command door and its common commands, the answer rule.
+- Tests: `apps/pdfcraft-cli/tests/whiq` updated to the new tools, with the vocabulary, the command shapes, one name per action,
+  combine as convert (pages, bookmarks), and documents_touched.
+

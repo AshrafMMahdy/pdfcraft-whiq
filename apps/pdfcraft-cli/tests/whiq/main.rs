@@ -221,29 +221,15 @@ fn tools_are_listed_with_annotations_and_file_arguments() {
     let r = s.request("tools/list", json!({}));
     let tools = r["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    for want in [
-        "server_status",
-        "job_status",
-        "list_jobs",
-        "cancel",
-        "evict",
-        "open_document",
-        "new_document",
-        "save_document",
-        "close_document",
-        "document_info",
-        "read",
-        "search",
-        "list_content",
-        "render_preview",
-        "edit",
-        "list_operations",
-        "convert",
-        "combine",
-        "ocr",
-    ] {
-        assert!(names.contains(&want), "{want} missing from {names:?}");
-    }
+    // (item 29.9) the vocabulary the craft engines share
+    assert_eq!(
+        names,
+        ["server_status", "job_status", "cancel", "evict", "list_commands", "execute", "batch", "new", "open", "save", "close", "inspect", "export_markdown", "render", "convert"]
+    );
+    assert_eq!(tools.iter().find(|t| t["name"] == "evict").unwrap()["_meta"]["whiq/audience"], "platform");
+    assert!(tools.iter().filter(|t| t["name"] != "evict").all(|t| t["_meta"]["whiq/audience"].is_null()));
+    let ex = tools.iter().find(|t| t["name"] == "execute").unwrap();
+    assert!(ex["_meta"]["whiq/reads_when"]["command"].as_array().unwrap().iter().any(|c| c == "search"), "{ex}");
     for t in tools {
         assert!(t["annotations"]["readOnlyHint"].is_boolean() && t["annotations"]["destructiveHint"].is_boolean(), "{t}");
         assert_eq!(t["annotations"]["openWorldHint"], json!(false));
@@ -252,15 +238,21 @@ fn tools_are_listed_with_annotations_and_file_arguments() {
         }
         // WHIQ item 26: continue_from on a reading tool only (a tool that changes the document is never called again for the rest), and no
         // max_bytes anywhere (one answer size, the platform's)
-        // (search continues by its own `next`, and the control tools' answers are short: neither takes continue_from)
-        let own = ["search", "list_jobs", "job_status", "cancel", "server_status"].contains(&t["name"].as_str().unwrap_or(""));
+        // (the control tools' answers are short: they take no continue_from)
+        let own = ["job_status", "cancel", "server_status"].contains(&t["name"].as_str().unwrap_or(""));
         assert_eq!(t["inputSchema"]["properties"]["continue_from"].is_object(), t["annotations"]["readOnlyHint"] == true && !own, "{}", t["name"]);
         assert!(t["inputSchema"]["properties"].get("max_bytes").is_none(), "{} takes max_bytes", t["name"]);
     }
-    let open = tools.iter().find(|t| t["name"] == "open_document").unwrap();
+    let open = tools.iter().find(|t| t["name"] == "open").unwrap();
     assert_eq!(open["_meta"]["whiq/files"], json!({"read": ["path"], "opens": true}));
-    let edit = tools.iter().find(|t| t["name"] == "edit").unwrap();
-    assert_eq!(edit["_meta"]["whiq/files"]["read"], json!(["ops[].file", "ops[].files[]"]));
+    let batch = tools.iter().find(|t| t["name"] == "batch").unwrap();
+    assert_eq!(batch["_meta"]["whiq/files"]["read"], json!(["commands[].params.file", "commands[].params.files[]"]));
+    assert_eq!(ex["_meta"]["whiq/files"]["read"], json!(["params.file", "params.files[]"]));
+    // no old name answers (owner 2026-11-14)
+    for old in ["open_document", "read", "edit", "list_operations", "combine", "list_jobs", "render_preview", "search", "ocr", "list_content"] {
+        let r = s.request("tools/call", json!({"name": old, "arguments": {}}));
+        assert_eq!(r["result"]["structuredContent"]["error"]["code"], "not_found", "{old}: {r}");
+    }
     let st = s.ok("server_status", json!({}));
     assert_eq!(st["limits"]["old_copies"], json!(true));
     assert_eq!(st["limits"]["busy_after_ms"], json!(300));
@@ -274,29 +266,29 @@ fn tools_are_listed_with_annotations_and_file_arguments() {
 #[test]
 fn errors_name_a_code_and_a_next_step() {
     let mut s = Server::start(&[]);
-    let e = s.err("rendr_preveiw", json!({}));
+    let e = s.err("export_markdwn", json!({}));
     assert_eq!(e["code"], "not_found");
-    assert!(e["closest"].as_array().unwrap().iter().any(|c| c == "render_preview"), "{e}");
-    assert_eq!(s.err("read", json!({}))["code"], "no_document");
-    let e = s.err("open_document", json!({"path": "nope.pdf"}));
+    assert!(e["closest"].as_array().unwrap().iter().any(|c| c == "export_markdown"), "{e}");
+    assert_eq!(s.err("export_markdown", json!({}))["code"], "no_document");
+    let e = s.err("open", json!({"path": "nope.pdf"}));
     assert_eq!(e["code"], "not_found");
-    let e = s.err("open_document", json!({"path": "/etc/hostname"}));
+    let e = s.err("open", json!({"path": "/etc/hostname"}));
     assert_eq!(e["code"], "outside_root", "{e}");
     make_report(&mut s);
-    let e = s.err("read", json!({"pages": "40"}));
+    let e = s.err("export_markdown", json!({"pages": "40"}));
     assert_eq!(e["code"], "out_of_range");
-    let e = s.err("read", json!({"pages": "x-y"}));
+    let e = s.err("export_markdown", json!({"pages": "x-y"}));
     assert_eq!(e["code"], "invalid_argument");
-    let e = s.err("edit", json!({"ops": [{"op": "rotaet", "pages": 1, "degrees": 90}]}));
+    let e = s.err("batch", json!({"commands": [{"command": "rotaet", "params": {"pages": 1, "degrees": 90}}]}));
     assert_eq!(e["code"], "not_found");
     assert!(e["closest"].as_array().unwrap().iter().any(|c| c == "rotate"), "{e}");
     let e = s.err("job_status", json!({"job_id": "job-999"}));
     assert_eq!(e["code"], "not_found");
     // Forgiving names: camelCase tool, argument synonyms, an enum value in another case, an alias; a number as text is refused in words
     // (WHIQ item 26, rule 1: it was read as the number)
-    let r = s.ok("renderPreview", json!({"page": "1", "Format": "PNG", "dpi": 40}));
+    let r = s.ok("Render", json!({"page": "1", "Format": "PNG", "dpi": 40}));
     assert_eq!(r["format"], "png");
-    let e = s.err("renderPreview", json!({"page": "1", "dpi": "40"}));
+    let e = s.err("Render", json!({"page": "1", "dpi": "40"}));
     assert_eq!(e["code"], "invalid_argument");
     assert!(e["reason"].as_str().unwrap().contains("send it without quotes"), "{e}");
     let r = s.ok("status", json!({"bogus": 1}));
@@ -311,13 +303,13 @@ fn markdown_html_images_and_text_become_pdfs() {
     let r = make_report(&mut s);
     assert_eq!(r["pages"], json!(1), "{r}");
     assert!(s.out().join("report.pdf").exists());
-    let text = s.ok("read", json!({"document": r["document"]}));
+    let text = s.ok("export_markdown", json!({"document": r["document"]}));
     let t = text["pages"][0]["text"].as_str().unwrap();
     assert!(t.contains("# Site Progress Report"), "{t}");
     assert!(t.contains("| 1.2 | Column formwork | m2 | 752 |"), "{t}");
     assert_eq!(text["metadata"]["title"], "Site Progress Report");
     // The link is a real link annotation.
-    let links = s.ok("list_content", json!({"kind": "links"}));
+    let links = s.ok("inspect", json!({"kind": "links"}));
     assert!(links.to_string().contains("example.com/site"), "{links}");
 
     let html = "<html><head><title>Inspection</title></head><body><h1>Inspection Log</h1><p>All <b>clear</b>.</p>\
@@ -326,20 +318,20 @@ fn markdown_html_images_and_text_become_pdfs() {
     let h = s.ok("convert", json!({"html": html, "path": "log.pdf", "page_size": "Letter"}));
     assert_eq!(h["pages"], json!(2), "{h}");
     assert_eq!(h["title"], "Inspection");
-    let read = s.ok("read", json!({"document": h["document"], "pages": "1-2"}));
+    let read = s.ok("export_markdown", json!({"document": h["document"], "pages": "1-2"}));
     let t0 = read["pages"][0]["text"].as_str().unwrap();
     assert!(t0.contains("Zone") && t0.contains("| A | Pass |") && t0.contains("| C | Pass |"), "{read}");
     assert!(read["pages"][1]["text"].as_str().unwrap().contains("Annex"), "{read}");
     // An HTML file and a Markdown file as inputs, with a picture beside the Markdown.
     std::fs::write(s.inp().join("notes.html"), html).unwrap();
-    let png = s.ok("render_preview", json!({"document": r["document"], "format": "png", "dpi": 30, "out_dir": "shots"}));
+    let png = s.ok("render", json!({"document": r["document"], "format": "png", "dpi": 30, "out_dir": "shots"}));
     let shot = PathBuf::from(png["pages"][0]["path"].as_str().unwrap());
     std::fs::copy(&shot, s.inp().join("pic.png")).unwrap();
     std::fs::write(s.inp().join("doc.md"), "# With a picture\n\n![site photo](pic.png)\n\nAfter the picture.\n").unwrap();
     std::fs::write(s.inp().join("plain.txt"), "Plain text file\nline two\n").unwrap();
     let all = s.ok("convert", json!({"inputs": [s.inp().join("doc.md"), s.inp().join("notes.html"), s.inp().join("pic.png"), s.inp().join("plain.txt")], "path": "bundle.pdf"}));
     assert_eq!(all["pages"], json!(5), "{all}");
-    let imgs = s.ok("list_content", json!({"document": all["document"], "kind": "images", "pages": "1"}));
+    let imgs = s.ok("inspect", json!({"document": all["document"], "kind": "images", "pages": "1"}));
     assert_eq!(imgs["images"].as_array().unwrap().len(), 1, "{imgs}");
     // Image → PDF alone.
     let one = s.ok("convert", json!({"inputs": ["pic.png"], "path": "pic.pdf"}));
@@ -359,7 +351,7 @@ fn arabic_text_is_drawn_with_the_embedded_face() {
         json!({"markdown": "# تقرير الموقع\n\nتم صب الخرسانة للطابق الثالث.\n\n| البند | الكمية |\n|---|---|\n| خرسانة | 523 |\n", "path": "ar.pdf"}),
     );
     assert!(r["notes"].as_array().unwrap().is_empty(), "{r}");
-    let t = s.ok("read", json!({"document": r["document"], "format": "text"}));
+    let t = s.ok("export_markdown", json!({"document": r["document"], "format": "text"}));
     let text = t["pages"][0]["text"].as_str().unwrap();
     assert!(text.contains("الخرسانة"), "{text}");
 }
@@ -369,27 +361,27 @@ fn arabic_text_is_drawn_with_the_embedded_face() {
 #[test]
 fn two_columns_are_read_column_by_column() {
     let mut s = Server::start(&[]);
-    let d = s.ok("new_document", json!({"size": "A4"}));
+    let d = s.ok("new", json!({"size": "A4"}));
     let left = "Left column opening paragraph about concrete works and the pour sequence of the slab.";
     let left2 = "Left column closing paragraph on curing times and inspections.";
     let right = "Right column opening paragraph about steel reinforcement deliveries.";
     let right2 = "Right column closing paragraph on the crane schedule.";
     s.ok(
-        "edit",
-        json!({"document": d["document"], "ops": [
-            {"op": "add_text", "page": 1, "text": left, "rect": [50, 80, 280, 140], "size": 11},
-            {"op": "add_text", "page": 1, "text": right, "rect": [315, 84, 545, 144], "size": 11},
-            {"op": "add_text", "page": 1, "text": left2, "rect": [50, 200, 280, 260], "size": 11},
-            {"op": "add_text", "page": 1, "text": right2, "rect": [315, 204, 545, 264], "size": 11},
+        "batch",
+        json!({"document": d["document"], "commands": [
+            {"command": "add_text", "params": {"page": 1, "text": left, "rect": [50, 80, 280, 140], "size": 11}},
+            {"command": "add_text", "params": {"page": 1, "text": right, "rect": [315, 84, 545, 144], "size": 11}},
+            {"command": "add_text", "params": {"page": 1, "text": left2, "rect": [50, 200, 280, 260], "size": 11}},
+            {"command": "add_text", "params": {"page": 1, "text": right2, "rect": [315, 204, 545, 264], "size": 11}},
         ]}),
     );
-    let r = s.ok("read", json!({"format": "text"}));
+    let r = s.ok("export_markdown", json!({"format": "text"}));
     let t = r["pages"][0]["text"].as_str().unwrap().replace('\n', " ");
     let pos = |needle: &str| t.find(needle).unwrap_or_else(|| panic!("{needle} missing in {t}"));
     assert!(pos("Left column opening") < pos("Left column closing"), "{t}");
     assert!(pos("Left column closing") < pos("Right column opening"), "{t}");
     assert!(pos("Right column opening") < pos("Right column closing"), "{t}");
-    let md = s.ok("read", json!({}));
+    let md = s.ok("export_markdown", json!({}));
     let m = md["pages"][0]["text"].as_str().unwrap().replace('\n', " ");
     let p = |needle: &str| m.find(needle).unwrap_or_else(|| panic!("{needle} missing in {m}"));
     assert!(p("Left column closing") < p("Right column opening"), "markdown order: {m}");
@@ -410,7 +402,7 @@ fn read_answers_in_windows_with_continue_from() {
         if !from.is_null() {
             args["continue_from"] = from.clone();
         }
-        let a = s.ok("read", args);
+        let a = s.ok("export_markdown", args);
         calls += 1;
         assert!(serde_json::to_string(&a).unwrap().encode_utf16().count() <= 131_072, "an answer within the rule");
         assert_eq!(a["page_count"], json!(n));
@@ -439,7 +431,7 @@ fn a_cancelled_read_keeps_the_pages_read_and_continues_from_the_next() {
     let pages = |a: &Value| a["pages"].as_array().unwrap().iter().map(|p| p["page"].as_u64().unwrap()).collect::<Vec<_>>();
 
     // Cancelled after 8 pages: the cancel is seen at the next window's start.
-    let a = s.ok("read", json!({"document": doc, "__stop_after_pages": 8}));
+    let a = s.ok("export_markdown", json!({"document": doc, "__stop_after_pages": 8}));
     assert_eq!(pages(&a), (1..=8).collect::<Vec<u64>>(), "{a}");
     assert!(a["pages"][7]["text"].as_str().unwrap().contains("The body of chapter 8."), "{a}");
     assert_eq!(a["stopped"], json!("cancelled"), "{a}");
@@ -450,7 +442,7 @@ fn a_cancelled_read_keeps_the_pages_read_and_continues_from_the_next() {
     // Cancelled after 2 more pages, inside a window, asked as a job: a job is done and its result
     // is the pages read with continue_from (what the platform's reader reads); a job that ends
     // before the server answers comes back as that result directly.
-    let r = s.request("tools/call", json!({"name": "read", "arguments": {"document": doc, "continue_from": 8, "__stop_after_pages": 2, "async": true}}));
+    let r = s.request("tools/call", json!({"name": "export_markdown", "arguments": {"document": doc, "continue_from": 8, "__stop_after_pages": 2, "async": true}}));
     let a = match r["result"]["structuredContent"]["job_id"].as_str() {
         Some(job) => {
             let job = job.to_string();
@@ -475,7 +467,7 @@ fn a_cancelled_read_keeps_the_pages_read_and_continues_from_the_next() {
     assert_eq!(a["next_page"], json!(11), "{a}");
 
     // The next call reads the rest.
-    let a = s.ok("read", json!({"document": doc, "continue_from": 10}));
+    let a = s.ok("export_markdown", json!({"document": doc, "continue_from": 10}));
     assert_eq!(pages(&a), [11, 12], "{a}");
     assert!(a.get("continue_from").is_none() && a.get("stopped").is_none(), "{a}");
 }
@@ -489,24 +481,24 @@ fn a_read_that_fails_after_some_pages_keeps_them() {
     let doc = s.ok("convert", json!({"markdown": md, "path": "chapters.pdf"}))["document"].clone();
     let pages = |a: &Value| a["pages"].as_array().unwrap().iter().map(|p| p["page"].as_u64().unwrap()).collect::<Vec<_>>();
 
-    let a = s.ok("read", json!({"document": doc, "__fail_after_pages": 3}));
+    let a = s.ok("export_markdown", json!({"document": doc, "__fail_after_pages": 3}));
     assert_eq!(pages(&a), [1, 2, 3], "{a}");
     assert!(a["pages"][2]["text"].as_str().unwrap().contains("The body of chapter 3."), "{a}");
     assert_eq!(a["stopped"], json!("failed"), "{a}");
     assert_eq!(a["stop_error"]["code"], json!("failed"), "{a}");
-    assert_eq!(a["stop_error"]["reason"], json!("test hook: a failure in read"), "{a}");
+    assert_eq!(a["stop_error"]["reason"], json!("test hook: a failure in export_markdown"), "{a}");
     assert_eq!(a["continue_from"], json!(3), "{a}");
     assert_eq!(a["next_page"], json!(4), "{a}");
     let next = a["next_step"].as_str().unwrap();
-    assert!(next.starts_with("pages 1-3 were read and are kept here; test hook: a failure in read; fix it or call read again"), "{a}");
+    assert!(next.starts_with("pages 1-3 were read and are kept here; test hook: a failure in export_markdown; fix it or call export_markdown again"), "{a}");
     assert!(next.contains("continue_from: 3"), "{a}");
 
     // The next call continues from it.
-    let a = s.ok("read", json!({"document": doc, "continue_from": 3}));
+    let a = s.ok("export_markdown", json!({"document": doc, "continue_from": 3}));
     assert_eq!(pages(&a), (4..=12).collect::<Vec<u64>>(), "{a}");
 
     // Nothing read yet: the call fails as before.
-    let e = s.err("read", json!({"document": doc, "__fail_after_pages": 0}));
+    let e = s.err("export_markdown", json!({"document": doc, "__fail_after_pages": 0}));
     assert_eq!(e["code"], "failed", "{e}");
 }
 
@@ -521,7 +513,7 @@ fn a_read_that_panics_after_some_pages_keeps_them() {
     let doc = s.ok("convert", json!({"markdown": md, "path": "chapters.pdf"}))["document"].clone();
     let pages = |a: &Value| a["pages"].as_array().unwrap().iter().map(|p| p["page"].as_u64().unwrap()).collect::<Vec<_>>();
 
-    let a = s.ok("read", json!({"document": doc, "__panic_after_pages": 9}));
+    let a = s.ok("export_markdown", json!({"document": doc, "__panic_after_pages": 9}));
     assert_eq!(pages(&a), (1..=9).collect::<Vec<u64>>(), "{a}");
     assert_eq!(a["stopped"], json!("panic"), "{a}");
     assert_eq!(a["stop_error"]["code"], json!("internal"), "{a}");
@@ -529,17 +521,17 @@ fn a_read_that_panics_after_some_pages_keeps_them() {
     assert_eq!(a["continue_from"], json!(9), "{a}");
     assert_eq!(a["next_page"], json!(10), "{a}");
     let next = a["next_step"].as_str().unwrap();
-    assert!(next.starts_with("pages 1-9 were read and are kept here; read failed inside the engine"), "{a}");
-    assert!(next.contains(&format!("{} was closed so the next read starts clean: call read with path", doc.as_str().unwrap())), "{a}");
+    assert!(next.starts_with("pages 1-9 were read and are kept here; export_markdown failed inside the engine"), "{a}");
+    assert!(next.contains(&format!("{} was closed so the next read starts clean: call export_markdown with path", doc.as_str().unwrap())), "{a}");
     assert!(next.contains("continue_from: 9"), "{a}");
     assert_eq!(a["evicted"]["evicted"][0]["document"], doc, "{a}");
     let file = a["evicted"]["evicted"][0]["original_path"].as_str().unwrap().to_string();
 
     // The document was released: its handle answers evicted; the file reopened by path gives
     // the rest, read from a clean open.
-    let e = s.err("read", json!({"document": doc, "continue_from": 9}));
+    let e = s.err("export_markdown", json!({"document": doc, "continue_from": 9}));
     assert_eq!(e["code"], "evicted", "{e}");
-    let a = s.ok("read", json!({"path": file, "continue_from": 9}));
+    let a = s.ok("export_markdown", json!({"path": file, "continue_from": 9}));
     assert_ne!(a["document"], doc, "{a}");
     assert_eq!(pages(&a), [10, 11, 12], "{a}");
     for (k, p) in a["pages"].as_array().unwrap().iter().enumerate() {
@@ -547,7 +539,7 @@ fn a_read_that_panics_after_some_pages_keeps_them() {
     }
     assert!(a.get("stopped").is_none() && a.get("continue_from").is_none(), "{a}");
 
-    let e = s.err("read", json!({"document": a["document"], "__panic_after_pages": 0}));
+    let e = s.err("export_markdown", json!({"document": a["document"], "__panic_after_pages": 0}));
     assert_eq!(e["code"], "internal", "{e}");
 }
 
@@ -565,7 +557,7 @@ fn a_page_cut_by_the_byte_budget_is_not_ocrd_twice() {
     let md = ["Alpha", "Bravo", "Charlie"].iter().map(|n| body(n)).collect::<Vec<_>>().join("\\pagebreak\n\n");
     let r = s.ok("convert", json!({"markdown": md, "path": "src.pdf", "font_size": 14}));
     assert_eq!(r["pages"], json!(3), "{r}");
-    let shot = s.ok("render_preview", json!({"document": r["document"], "pages": "1-3", "format": "png", "dpi": 150, "out_dir": "scan"}));
+    let shot = s.ok("render", json!({"document": r["document"], "pages": "1-3", "format": "png", "dpi": 150, "out_dir": "scan"}));
     let mut inputs = Vec::new();
     for (i, p) in shot["pages"].as_array().unwrap().iter().enumerate() {
         let name = format!("scan-{}.png", i + 1);
@@ -578,7 +570,7 @@ fn a_page_cut_by_the_byte_budget_is_not_ocrd_twice() {
 
     // (item 26: one answer size, the platform's — the three pages fit one answer, each OCR'd once; a page that did not fit was kept for
     // the next call and answered from what was read, which no small page shows any more)
-    let a = s.ok("read", args(0));
+    let a = s.ok("export_markdown", args(0));
     assert_eq!(pages(&a), [1, 2, 3], "{a}");
     assert_eq!(a["ocr_pages"], json!([1, 2, 3]), "{a}");
     assert_eq!(a["__ocr_runs"], json!(3), "{a}");
@@ -593,11 +585,11 @@ fn scanned_pages_are_read_by_ocr_and_ocr_makes_them_searchable() {
     }
     let mut s = Server::start(&[]);
     let r = s.ok("convert", json!({"markdown": "# Concrete Pour Record\n\nThe slab on level three was poured on Monday morning.\n\nInspection passed without remarks.\n", "path": "src.pdf", "font_size": 16}));
-    let shot = s.ok("render_preview", json!({"document": r["document"], "format": "png", "dpi": 200, "out_dir": "scan"}));
+    let shot = s.ok("render", json!({"document": r["document"], "format": "png", "dpi": 200, "out_dir": "scan"}));
     let png = PathBuf::from(shot["pages"][0]["path"].as_str().unwrap());
     std::fs::copy(&png, s.inp().join("scan.png")).unwrap();
     let scan = s.ok("convert", json!({"inputs": ["scan.png"], "path": "scan.pdf"}));
-    let read = s.ok("read", json!({"document": scan["document"], "format": "text"}));
+    let read = s.ok("export_markdown", json!({"document": scan["document"], "format": "text"}));
     assert_eq!(read["ocr_pages"], json!([1]), "{read}");
     let text = read["pages"][0]["text"].as_str().unwrap().to_lowercase();
     let words = [
@@ -623,12 +615,15 @@ fn scanned_pages_are_read_by_ocr_and_ocr_makes_them_searchable() {
     eprintln!("OCR word accuracy {hits}/{}: {text}", words.len());
     assert!(hits * 100 >= words.len() * 85, "OCR read {hits} of {} words: {text}", words.len());
     // ocr off: no text, said so.
-    let off = s.ok("read", json!({"document": scan["document"], "ocr": "off"}));
+    let off = s.ok("export_markdown", json!({"document": scan["document"], "ocr": "off"}));
     assert_eq!(off["pages"][0]["no_text_layer"], json!(true));
-    // The ocr tool writes a searchable PDF.
-    let o = s.ok("ocr", json!({"document": scan["document"], "save_to": "scan-searchable.pdf"}));
-    assert!(o["saved"]["path"].as_str().unwrap().ends_with("scan-searchable.pdf"), "{o}");
-    let found = s.ok("search", json!({"path": s.out().join("scan-searchable.pdf"), "query": "inspection passed"}));
+    // The command ocr makes it searchable; save writes the searchable PDF.
+    let o = s.ok("execute", json!({"document": scan["document"], "command": "ocr"}));
+    assert!(o["words"].as_u64().unwrap() > 0, "{o}");
+    let saved = s.ok("save", json!({"document": scan["document"], "path": "scan-searchable.pdf"}));
+    assert!(saved["path"].as_str().unwrap().ends_with("scan-searchable.pdf"), "{saved}");
+    let back = s.ok("open", json!({"path": s.out().join("scan-searchable.pdf")}));
+    let found = s.ok("execute", json!({"document": back["document"], "command": "search", "params": {"query": "inspection passed"}}));
     assert_eq!(found["count"], json!(1), "{found}");
 }
 
@@ -659,11 +654,11 @@ fn arabic_scans_are_read_in_typed_order_and_ocr_makes_them_searchable() {
     let md =
         "# تقرير الموقع اليومي\n\nتم صب الخرسانة للطابق الثالث بمقاومة C30 بعد فحص الشدات.\n\nبلغت نسبة الإنجاز 47 بالمائة حسب البرنامج الزمني.\n";
     let r = s.ok("convert", json!({"markdown": md, "path": "src.pdf", "font_size": 16}));
-    let shot = s.ok("render_preview", json!({"document": r["document"], "format": "png", "dpi": 200, "out_dir": "scan"}));
+    let shot = s.ok("render", json!({"document": r["document"], "format": "png", "dpi": 200, "out_dir": "scan"}));
     let png = PathBuf::from(shot["pages"][0]["path"].as_str().unwrap());
     std::fs::copy(&png, s.inp().join("scan.png")).unwrap();
     let scan = s.ok("convert", json!({"inputs": ["scan.png"], "path": "scan.pdf"}));
-    let read = s.ok("read", json!({"document": scan["document"], "format": "text"}));
+    let read = s.ok("export_markdown", json!({"document": scan["document"], "format": "text"}));
     assert_eq!(read["ocr_pages"], json!([1]), "{read}");
     let text = read["pages"][0]["text"].as_str().unwrap();
     let words = [
@@ -696,11 +691,13 @@ fn arabic_scans_are_read_in_typed_order_and_ocr_makes_them_searchable() {
     assert!(pos("تقرير") < pos("اليومي") && pos("بمقاومة") < pos("C30") && pos("C30") < pos("فحص"), "{text}");
     assert!(pos("نسبة") < pos("47") && pos("47") < pos("البرنامج"), "{text}");
     // The searchable PDF holds the Arabic in its text layer, in typed order.
-    let o = s.ok("ocr", json!({"document": scan["document"], "save_to": "scan-searchable.pdf"}));
+    let o = s.ok("execute", json!({"document": scan["document"], "command": "ocr"}));
     assert!(o["words"].as_u64().unwrap() >= 15, "{o}");
-    let found = s.ok("search", json!({"path": s.out().join("scan-searchable.pdf"), "query": "الخرسانة"}));
+    s.ok("save", json!({"document": scan["document"], "path": "scan-searchable.pdf"}));
+    let reopened = s.ok("open", json!({"path": s.out().join("scan-searchable.pdf")}));
+    let found = s.ok("execute", json!({"document": reopened["document"], "command": "search", "params": {"query": "الخرسانة"}}));
     assert_eq!(found["count"], json!(1), "{found}");
-    let back = s.ok("read", json!({"path": s.out().join("scan-searchable.pdf"), "format": "text", "ocr": "off"}));
+    let back = s.ok("export_markdown", json!({"path": s.out().join("scan-searchable.pdf"), "format": "text", "ocr": "off"}));
     let layer = back["pages"][0]["text"].as_str().unwrap();
     assert!(layer.contains("الخرسانة") && layer.contains("C30"), "{layer}");
     let at = |w: &str| layer.find(w).unwrap_or_else(|| panic!("{w} missing in {layer}"));
@@ -713,27 +710,27 @@ fn arabic_scans_are_read_in_typed_order_and_ocr_makes_them_searchable() {
 fn search_finds_positions_and_redact_removes_the_matches() {
     let mut s = Server::start(&[]);
     make_report(&mut s);
-    let f = s.ok("search", json!({"query": "formwork"}));
+    let f = s.ok("execute", json!({"command": "search", "params": {"query": "formwork"}}));
     assert_eq!(f["count"], json!(2), "{f}");
     let m = &f["matches"][0];
     assert_eq!(m["page"], json!(1));
     assert!(m.to_string().contains("rect"), "{m}");
-    s.ok("edit", json!({"ops": [{"op": "redact", "find": "formwork"}]}));
-    let after = s.ok("search", json!({"query": "formwork"}));
+    s.ok("batch", json!({"commands": [{"command": "redact", "params": {"find": "formwork"}}]}));
+    let after = s.ok("execute", json!({"command": "search", "params": {"query": "formwork"}}));
     assert_eq!(after["count"], json!(0), "{after}");
-    let saved = s.ok("save_document", json!({"path": "redacted.pdf"}));
+    let saved = s.ok("save", json!({"path": "redacted.pdf"}));
     let raw = std::fs::read(saved["path"].as_str().unwrap()).unwrap();
-    let reopened = s.ok("read", json!({"path": s.out().join("redacted.pdf"), "format": "text"}));
+    let reopened = s.ok("export_markdown", json!({"path": s.out().join("redacted.pdf"), "format": "text"}));
     assert!(!reopened["pages"][0]["text"].as_str().unwrap().to_lowercase().contains("formwork"));
     assert!(!raw.is_empty());
 }
 
 #[test]
-fn render_preview_gives_vector_svg_with_a_selectable_text_layer_and_pngs() {
+fn render_gives_vector_svg_with_a_selectable_text_layer_and_pngs() {
     let mut s = Server::start(&[]);
     let md: String = (1..=6).map(|i| format!("# Page {i}\n\nBody text on page {i}.\n\n\\pagebreak\n\n")).collect();
     let r = s.ok("convert", json!({"markdown": md, "path": "six.pdf"}));
-    let p = s.ok("render_preview", json!({"document": r["document"], "pages": "2-4"}));
+    let p = s.ok("render", json!({"document": r["document"], "pages": "2-4"}));
     assert_eq!(p["format"], "svg");
     let pages = p["pages"].as_array().unwrap();
     assert_eq!(pages.len(), 3);
@@ -744,10 +741,10 @@ fn render_preview_gives_vector_svg_with_a_selectable_text_layer_and_pngs() {
     assert!(!svg.contains("<image"), "text pages are vector, not a picture");
     assert_eq!(pages[0]["page"], json!(2));
     // continue_from reads on from a page (item 26: one answer size; the call's max_bytes is no argument any more)
-    let rest = s.ok("render_preview", json!({"pages": "all", "continue_from": 1}));
+    let rest = s.ok("render", json!({"pages": "all", "continue_from": 1}));
     assert_eq!(rest["pages"][0]["page"], json!(2), "{rest}");
     // PNG as image blocks.
-    let raw = s.raw("render_preview", json!({"pages": "1", "format": "png", "dpi": 50}));
+    let raw = s.raw("render", json!({"pages": "1", "format": "png", "dpi": 50}));
     assert_eq!(raw["content"][1]["type"], "image");
     assert_eq!(raw["content"][1]["mimeType"], "image/png");
 }
@@ -756,32 +753,32 @@ fn render_preview_gives_vector_svg_with_a_selectable_text_layer_and_pngs() {
 fn list_content_reads_comments_fields_bookmarks_images_links_and_pages() {
     let mut s = Server::start(&[]);
     let r = make_report(&mut s);
-    let png = s.ok("render_preview", json!({"format": "png", "dpi": 20, "out_dir": "p"}));
+    let png = s.ok("render", json!({"format": "png", "dpi": 20, "out_dir": "p"}));
     std::fs::copy(png["pages"][0]["path"].as_str().unwrap(), s.inp().join("logo.png")).unwrap();
     s.ok(
-        "edit",
-        json!({"document": r["document"], "ops": [
-            {"op": "annotate", "type": "note", "page": 1, "at": [500, 60], "contents": "Check this table"},
-            {"op": "highlight", "find": "Slab concrete"},
-            {"op": "add_field", "page": 1, "type": "text", "rect": [400, 700, 550, 720], "name": "inspector"},
-            {"op": "bookmark", "title": "Quantities", "page": 1},
-            {"op": "add_image", "page": 1, "file": "logo.png", "rect": [450, 740, 520, 780]},
+        "batch",
+        json!({"document": r["document"], "commands": [
+            {"command": "annotate", "params": {"type": "note", "page": 1, "at": [500, 60], "contents": "Check this table"}},
+            {"command": "annotate", "params": {"type": "highlight", "find": "Slab concrete"}},
+            {"command": "add_field", "params": {"page": 1, "type": "text", "rect": [400, 700, 550, 720], "name": "inspector"}},
+            {"command": "bookmark", "params": {"title": "Quantities", "page": 1}},
+            {"command": "add_image", "params": {"page": 1, "file": "logo.png", "rect": [450, 740, 520, 780]}},
         ]}),
     );
-    let c = s.ok("list_content", json!({"kind": "comments"}));
+    let c = s.ok("inspect", json!({"kind": "comments"}));
     let cs = c.to_string();
     assert!(cs.contains("Check this table") && cs.contains("Test Author"), "{c}");
-    let f = s.ok("list_content", json!({"kind": "fields"}));
+    let f = s.ok("inspect", json!({"kind": "fields"}));
     assert!(f.to_string().contains("inspector"), "{f}");
-    let b = s.ok("list_content", json!({"kind": "bookmarks"}));
+    let b = s.ok("inspect", json!({"kind": "bookmarks"}));
     assert!(b.to_string().contains("Quantities"), "{b}");
-    let i = s.ok("list_content", json!({"kind": "images"}));
+    let i = s.ok("inspect", json!({"kind": "images"}));
     assert_eq!(i["images"].as_array().unwrap().len(), 1, "{i}");
-    let l = s.ok("list_content", json!({"kind": "links"}));
+    let l = s.ok("inspect", json!({"kind": "links"}));
     assert!(l.to_string().contains("example.com"), "{l}");
-    let p = s.ok("list_content", json!({"kind": "pages"}));
+    let p = s.ok("inspect", json!({"kind": "pages"}));
     assert_eq!(p["pages"].as_array().unwrap().len(), 1, "{p}");
-    let info = s.ok("document_info", json!({}));
+    let info = s.ok("inspect", json!({}));
     assert_eq!(info["document"]["pages"], json!(1));
 }
 
@@ -790,62 +787,63 @@ fn list_content_reads_comments_fields_bookmarks_images_links_and_pages() {
 #[test]
 fn fifty_operations_in_one_batch_and_all_or_nothing() {
     let mut s = Server::start(&[]);
-    let d = s.ok("new_document", json!({"pages": 10}));
+    let d = s.ok("new", json!({"pages": 10}));
     let mut ops = Vec::new();
     for p in 1..=10 {
-        ops.push(json!({"op": "add_text", "page": p, "text": format!("Page {p} heading"), "at": [72, 72], "size": 18, "bold": true}));
-        ops.push(json!({"op": "annotate", "type": "note", "page": p, "at": [500, 40], "contents": format!("note {p}")}));
-        ops.push(json!({"op": "bookmark", "title": format!("Section {p}"), "page": p}));
+        ops.push(json!({"command": "add_text", "params": {"page": p, "text": format!("Page {p} heading"), "at": [72, 72], "size": 18, "bold": true}}));
+        ops.push(json!({"command": "annotate", "params": {"type": "note", "page": p, "at": [500, 40], "contents": format!("note {p}")}}));
+        ops.push(json!({"command": "bookmark", "params": {"title": format!("Section {p}"), "page": p}}));
     }
     for p in [2, 4, 6, 8, 10] {
-        ops.push(json!({"op": "rotate", "pages": p, "degrees": 90}));
+        ops.push(json!({"command": "rotate", "params": {"pages": p, "degrees": 90}}));
     }
-    ops.push(json!({"op": "watermark", "text": "DRAFT", "opacity": 0.2}));
-    ops.push(json!({"op": "header_footer", "footer_center": "Page <<1>> of <<n>>"}));
-    ops.push(json!({"op": "set_metadata", "title": "Batch built", "author": "Site team", "keywords": ["pour", "slab"]}));
-    ops.push(json!({"op": "insert_blank"}));
-    ops.push(json!({"op": "duplicate_pages", "pages": "1"}));
-    ops.push(json!({"op": "move_pages", "pages": "12", "to": 1}));
-    ops.push(json!({"op": "label_pages", "from": 1, "to": 1, "style": "lower-roman"}));
-    ops.push(json!({"op": "crop", "pages": "3", "margins": [10, 10, 10, 10]}));
-    ops.push(json!({"op": "highlight", "find": "Page 3 heading"}));
-    ops.push(json!({"op": "add_field", "page": 2, "type": "checkbox", "rect": [72, 200, 90, 218], "name": "approved"}));
-    ops.push(json!({"op": "fill_form", "values": {"approved": true}}));
-    ops.push(json!({"op": "extract_pages", "pages": "2-3", "path": "extracted.pdf"}));
-    ops.push(json!({"op": "page_number", "from": 2, "to": 12, "style": "decimal"}));
-    ops.push(json!({"op": "annotate", "type": "rectangle", "page": 5, "rect": [100, 300, 300, 400], "contents": "area"}));
-    ops.push(json!({"op": "link", "page": 1, "rect": [72, 72, 200, 90], "url": "https://example.com"}));
+    ops.push(json!({"command": "watermark", "params": {"text": "DRAFT", "opacity": 0.2}}));
+    ops.push(json!({"command": "header_footer", "params": {"footer_center": "Page <<1>> of <<n>>"}}));
+    ops.push(json!({"command": "set_metadata", "params": {"title": "Batch built", "author": "Site team", "keywords": ["pour", "slab"]}}));
+    ops.push(json!({"command": "insert_blank"}));
+    ops.push(json!({"command": "duplicate_pages", "params": {"pages": "1"}}));
+    ops.push(json!({"command": "move_pages", "params": {"pages": "12", "to": 1}}));
+    ops.push(json!({"command": "label_pages", "params": {"from": 1, "to": 1, "style": "lower-roman"}}));
+    ops.push(json!({"command": "crop", "params": {"pages": "3", "margins": [10, 10, 10, 10]}}));
+    ops.push(json!({"command": "annotate", "params": {"type": "highlight", "find": "Page 3 heading"}}));
+    ops.push(json!({"command": "add_field", "params": {"page": 2, "type": "checkbox", "rect": [72, 200, 90, 218], "name": "approved"}}));
+    ops.push(json!({"command": "fill_form", "params": {"values": {"approved": true}}}));
+    ops.push(json!({"command": "extract_pages", "params": {"pages": "2-3", "path": "extracted.pdf"}}));
+    ops.push(json!({"command": "label_pages", "params": {"from": 2, "to": 12, "style": "decimal"}}));
+    ops.push(json!({"command": "annotate", "params": {"type": "rectangle", "page": 5, "rect": [100, 300, 300, 400], "contents": "area"}}));
+    ops.push(json!({"command": "link", "params": {"page": 1, "rect": [72, 72, 200, 90], "url": "https://example.com"}}));
     assert_eq!(ops.len(), 50);
-    let r = s.ok("edit", json!({"document": d["document"], "ops": ops, "save_to": "batch.pdf"}));
+    let r = s.ok("batch", json!({"document": d["document"], "commands": ops}));
     assert_eq!(r["applied"], json!(50), "{r}");
+    s.ok("save", json!({"document": d["document"], "path": "batch.pdf"}));
     assert_eq!(r["pages"], json!(12));
     assert!(s.out().join("extracted.pdf").exists());
     assert!(s.out().join("batch.pdf").exists());
-    let meta = s.ok("read", json!({"path": s.out().join("batch.pdf"), "pages": "1"}));
+    let meta = s.ok("export_markdown", json!({"path": s.out().join("batch.pdf"), "pages": "1"}));
     assert_eq!(meta["metadata"]["title"], "Batch built");
     assert_eq!(meta["metadata"]["author"], "Site team");
 
-    // One op fails: nothing of the batch stays.
-    let before = s.ok("list_content", json!({"document": r["document"], "kind": "comments"}));
+    // One command fails: nothing of the batch stays.
+    let before = s.ok("inspect", json!({"document": r["document"], "kind": "comments"}));
     let e = s.err(
-        "edit",
-        json!({"document": r["document"], "ops": [
-            {"op": "delete_pages", "pages": "1-3"},
-            {"op": "annotate", "type": "note", "page": 1, "at": [10, 10], "contents": "x"},
-            {"op": "rotate", "pages": "1", "degrees": 45},
+        "batch",
+        json!({"document": r["document"], "commands": [
+            {"command": "delete_pages", "params": {"pages": "1-3"}},
+            {"command": "annotate", "params": {"type": "note", "page": 1, "at": [10, 10], "contents": "x"}},
+            {"command": "rotate", "params": {"pages": "1", "degrees": 45}},
         ]}),
     );
     assert_eq!(e["failed_at"], json!(2), "{e}");
     assert_eq!(e["rolled_back"], json!(true));
-    let after = s.ok("document_info", json!({"document": r["document"]}));
+    let after = s.ok("inspect", json!({"document": r["document"]}));
     assert_eq!(after["document"]["pages"], json!(12));
-    assert_eq!(s.ok("list_content", json!({"document": r["document"], "kind": "comments"}))["comments"], before["comments"]);
-    // keep_going applies what works.
+    assert_eq!(s.ok("inspect", json!({"document": r["document"], "kind": "comments"}))["comments"], before["comments"]);
+    // keepGoing applies what works.
     let k = s.ok(
-        "edit",
-        json!({"document": r["document"], "keep_going": true, "ops": [
-            {"op": "rotate", "pages": "1", "degrees": 45},
-            {"op": "delete_pages", "pages": "12"},
+        "batch",
+        json!({"document": r["document"], "keepGoing": true, "commands": [
+            {"command": "rotate", "params": {"pages": "1", "degrees": 45}},
+            {"command": "delete_pages", "params": {"pages": "12"}},
         ]}),
     );
     assert_eq!(k["applied"], json!(1));
@@ -856,32 +854,32 @@ fn fifty_operations_in_one_batch_and_all_or_nothing() {
 #[test]
 fn delete_pages_comments_fields_and_bookmarks() {
     let mut s = Server::start(&[]);
-    let d = s.ok("new_document", json!({"pages": 3}));
+    let d = s.ok("new", json!({"pages": 3}));
     s.ok(
-        "edit",
-        json!({"document": d["document"], "ops": [
-            {"op": "annotate", "type": "note", "page": 1, "at": [100, 100], "contents": "remove me"},
-            {"op": "add_field", "page": 1, "type": "text", "rect": [100, 200, 300, 220], "name": "gone"},
-            {"op": "bookmark", "title": "Old", "page": 2},
+        "batch",
+        json!({"document": d["document"], "commands": [
+            {"command": "annotate", "params": {"type": "note", "page": 1, "at": [100, 100], "contents": "remove me"}},
+            {"command": "add_field", "params": {"page": 1, "type": "text", "rect": [100, 200, 300, 220], "name": "gone"}},
+            {"command": "bookmark", "params": {"title": "Old", "page": 2}},
         ]}),
     );
-    let c = s.ok("list_content", json!({"kind": "comments"}));
+    let c = s.ok("inspect", json!({"kind": "comments"}));
     let id = c["comments"][0]["id"].clone();
-    let mut del = json!({"op": "delete_comment"});
+    let mut del = json!({"command": "delete_comment", "params": {}});
     if id.is_string() {
-        del["id"] = id;
+        del["params"]["id"] = id;
     } else {
-        del["page"] = json!(1);
-        del["index"] = json!(1);
+        del["params"]["page"] = json!(1);
+        del["params"]["index"] = json!(1);
     }
     s.ok(
-        "edit",
-        json!({"ops": [del, {"op": "delete_field", "field": "gone"}, {"op": "delete_bookmark", "path": [1]}, {"op": "delete_pages", "pages": "3"}]}),
+        "batch",
+        json!({"commands": [del, {"command": "delete_field", "params": {"field": "gone"}}, {"command": "delete_bookmark", "params": {"path": [1]}}, {"command": "delete_pages", "params": {"pages": "3"}}]}),
     );
-    assert_eq!(s.ok("list_content", json!({"kind": "comments"}))["comments"], json!([]));
-    assert!(!s.ok("list_content", json!({"kind": "fields"})).to_string().contains("gone"));
-    assert!(!s.ok("list_content", json!({"kind": "bookmarks"})).to_string().contains("Old"));
-    assert_eq!(s.ok("document_info", json!({}))["document"]["pages"], json!(2));
+    assert_eq!(s.ok("inspect", json!({"kind": "comments"}))["comments"], json!([]));
+    assert!(!s.ok("inspect", json!({"kind": "fields"})).to_string().contains("gone"));
+    assert!(!s.ok("inspect", json!({"kind": "bookmarks"})).to_string().contains("Old"));
+    assert_eq!(s.ok("inspect", json!({}))["document"]["pages"], json!(2));
 }
 
 #[test]
@@ -892,36 +890,56 @@ fn combine_split_extract_and_old_copies() {
         s.ok("convert", json!({"markdown": md, "path": format!("f{i}.pdf")}));
         std::fs::copy(s.out().join(format!("f{i}.pdf")), s.inp().join(format!("f{i}.pdf"))).unwrap();
     }
-    let c = s.ok("combine", json!({"inputs": ["f1.pdf", "f2.pdf"], "path": "both.pdf"}));
+    // (item 29.9) combine is convert: PDFs in order, a bookmark per file, each input's pages chosen
+    let c = s.ok("convert", json!({"inputs": ["f1.pdf", "f2.pdf"], "path": "both.pdf"}));
     assert_eq!(c["pages"], json!(5), "{c}");
-    let sp = s.ok("edit", json!({"document": c["document"], "ops": [{"op": "split", "every": 2, "out_dir": "parts"}]}));
+    let some = s.ok("convert", json!({"inputs": ["f1.pdf", "f2.pdf"], "pages": ["2", null], "path": "some.pdf"}));
+    assert_eq!(some["pages"], json!(4), "{some}");
+    let b = s.ok("inspect", json!({"document": some["document"], "kind": "bookmarks"}));
+    assert_eq!(b["bookmarks"].as_array().map(Vec::len), Some(2), "{b}");
+    let e = s.err("convert", json!({"inputs": ["f1.pdf", "f2.pdf"], "pages": ["2"], "path": "bad.pdf"}));
+    assert!(e["reason"].as_str().unwrap().contains("pages has 1 entries for 2 inputs"), "{e}");
+    let mixed = s.ok("convert", json!({"markdown": "# Cover", "inputs": ["f2.pdf"], "pages": ["1-2"], "path": "mixed.pdf"}));
+    assert_eq!(mixed["pages"], json!(3), "{mixed}");
+    let sp = s.ok("batch", json!({"document": c["document"], "commands": [{"command": "split", "params": {"every": 2, "out_dir": "parts"}}]}));
     assert_eq!(std::fs::read_dir(s.out().join("parts")).unwrap().count(), 3, "{sp}");
     // An existing file is renamed OLD_ before it is replaced (the customer's file is never lost).
     std::fs::write(s.out().join("keep.pdf"), b"original").unwrap();
-    let saved = s.ok("save_document", json!({"path": "keep.pdf"}));
+    let saved = s.ok("save", json!({"path": "keep.pdf"}));
     assert!(saved["previous_files_renamed"].is_array(), "{saved}");
     assert_eq!(std::fs::read(s.out().join("OLD_keep.pdf")).unwrap(), b"original");
     // …but not with --automation-no-old-copies (the platform keeps the OLD_ copies).
     let mut t = Server::start(&["--automation-no-old-copies"]);
     std::fs::write(t.out().join("keep.pdf"), b"original").unwrap();
-    t.ok("new_document", json!({}));
-    t.ok("save_document", json!({"path": "keep.pdf"}));
+    t.ok("new", json!({}));
+    t.ok("save", json!({"path": "keep.pdf"}));
     assert!(!t.out().join("OLD_keep.pdf").exists());
     assert_eq!(t.ok("server_status", json!({}))["limits"]["old_copies"], json!(false));
 }
 
 #[test]
-fn list_operations_names_every_operation_with_its_schema() {
+fn list_commands_names_every_command_with_its_schema() {
     let mut s = Server::start(&[]);
-    let all = s.ok("list_operations", json!({}));
-    let named: Vec<&str> = all["named"].as_array().unwrap().iter().map(|o| o["op"].as_str().unwrap()).collect();
-    for want in
-        ["rotate", "delete_pages", "extract_pages", "split", "fill_form", "annotate", "redact", "watermark", "add_text", "add_image", "insert_file"]
-    {
-        assert!(named.contains(&want), "{want}");
+    let all = s.ok("list_commands", json!({}));
+    let names: Vec<&str> = all["commands"].as_array().unwrap().iter().map(|o| o["command"].as_str().unwrap()).collect();
+    for want in [
+        "rotate", "delete_pages", "extract_pages", "split", "fill_form", "annotate", "redact", "watermark", "add_text", "add_image", "insert_file", "search", "ocr",
+    ] {
+        assert!(names.contains(&want), "{want}");
     }
-    let one = s.ok("list_operations", json!({"name": "watermark"}));
-    assert!(one["input_schema"]["properties"]["opacity"].is_object(), "{one}");
+    // one name for one action: the automation tool a named command runs is not a second command
+    for gone in ["page_rotate", "comment_add", "text_find", "ocr_recognize", "highlight"] {
+        assert!(!names.contains(&gone), "{gone}");
+    }
+    let one = s.ok("list_commands", json!({"name": "watermark"}));
+    assert!(one["params"]["properties"]["opacity"].is_object(), "{one}");
+    let d = s.ok("new", json!({}));
+    let e = s.err("execute", json!({"document": d["document"], "command": "page_rotate", "params": {"degrees": 90}}));
+    assert!(e["reason"].as_str().unwrap().contains("`page_rotate` is the command `rotate`"), "{e}");
+    let e = s.err("batch", json!({"commands": [{"op": "rotate", "degrees": 90}]}));
+    assert!(e["reason"].as_str().unwrap().contains("not a command"), "{e}");
+    let e = s.err("batch", json!({"commands": [{"command": "rotate", "degrees": 90}]}));
+    assert!(e["reason"].as_str().unwrap().contains("`degrees` is not part of a command"), "{e}");
 }
 
 // ---- jobs, busy, cancel, eviction, recovery ---------------------------------------------------
@@ -933,7 +951,7 @@ fn a_long_call_becomes_a_job_a_second_is_busy_and_cancel_stops_it() {
     let sc = &r["result"]["structuredContent"];
     assert_eq!(sc["status"], "running", "{r}");
     let job = sc["job_id"].as_str().unwrap().to_string();
-    let busy = s.request("tools/call", json!({"name": "new_document", "arguments": {}}));
+    let busy = s.request("tools/call", json!({"name": "new", "arguments": {}}));
     let e = &busy["result"]["structuredContent"]["error"];
     assert_eq!(e["code"], "busy", "{busy}");
     assert!(e["retry_after_ms"].as_u64().unwrap() > 0);
@@ -970,14 +988,14 @@ fn a_long_call_becomes_a_job_a_second_is_busy_and_cancel_stops_it() {
 fn evict_auto_saves_and_a_released_document_names_its_file() {
     let mut s = Server::start(&[]);
     let r = make_report(&mut s);
-    s.ok("edit", json!({"ops": [{"op": "add_text", "page": 1, "text": "Unsaved line", "at": [72, 700]}]}));
+    s.ok("batch", json!({"commands": [{"command": "add_text", "params": {"page": 1, "text": "Unsaved line", "at": [72, 700]}}]}));
     let ev = s.ok("evict", json!({}));
     let rec = ev["evicted"][0]["recovered_path"].as_str().unwrap().to_string();
     assert!(rec.contains(".recovered-") && Path::new(&rec).exists(), "{ev}");
-    let e = s.err("read", json!({"document": r["document"]}));
+    let e = s.err("export_markdown", json!({"document": r["document"]}));
     assert_eq!(e["code"], "evicted");
     assert_eq!(e["recovered_path"], json!(rec));
-    let back = s.ok("read", json!({"path": rec, "format": "text"}));
+    let back = s.ok("export_markdown", json!({"path": rec, "format": "text"}));
     assert!(back["pages"][0]["text"].as_str().unwrap().contains("Unsaved line"));
 }
 
@@ -985,7 +1003,7 @@ fn evict_auto_saves_and_a_released_document_names_its_file() {
 fn hang_up_saves_unsaved_work_and_the_next_process_reports_it() {
     let mut s = Server::start(&[]);
     make_report(&mut s);
-    s.ok("edit", json!({"ops": [{"op": "add_text", "page": 1, "text": "Typed before the hang-up", "at": [72, 700]}]}));
+    s.ok("batch", json!({"commands": [{"command": "add_text", "params": {"page": 1, "text": "Typed before the hang-up", "at": [72, 700]}}]}));
     s.close_stdin();
     s.wait_exit();
     let found: Vec<_> = std::fs::read_dir(s.out()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".recovered-")).collect();
@@ -1016,14 +1034,14 @@ fn hang_up_saves_unsaved_work_and_the_next_process_reports_it() {
 fn checkpoints_write_the_recovered_file_while_editing() {
     let mut s = Server::start(&["--checkpoint-edits", "2"]);
     make_report(&mut s);
-    s.ok("edit", json!({"ops": [{"op": "add_text", "page": 1, "text": "one", "at": [72, 700]}]}));
-    s.ok("edit", json!({"ops": [{"op": "add_text", "page": 1, "text": "two", "at": [72, 720]}]}));
+    s.ok("batch", json!({"commands": [{"command": "add_text", "params": {"page": 1, "text": "one", "at": [72, 700]}}]}));
+    s.ok("batch", json!({"commands": [{"command": "add_text", "params": {"page": 1, "text": "two", "at": [72, 720]}}]}));
     let st = s.ok("server_status", json!({}));
     let files = st["checkpoints"]["files"].as_array().unwrap();
     assert_eq!(files.len(), 1, "{st}");
     assert!(Path::new(files[0]["path"].as_str().unwrap()).exists());
     // Saved: the checkpoint goes.
-    s.ok("save_document", json!({"path": "report-final.pdf"}));
+    s.ok("save", json!({"path": "report-final.pdf"}));
     let st = s.ok("server_status", json!({}));
     assert_eq!(st["checkpoints"]["files"], json!([]));
 }
@@ -1057,7 +1075,7 @@ fn wait_recovered(s: &Server, ms: u64) -> Option<PathBuf> {
 
 /// A text-layer read of a PDF, OCR off.
 fn page_texts(s: &mut Server, path: &Path) -> Vec<String> {
-    let r = s.ok("read", json!({"path": path, "format": "text", "ocr": "off"}));
+    let r = s.ok("export_markdown", json!({"path": path, "format": "text", "ocr": "off"}));
     r["pages"].as_array().unwrap().iter().map(|p| p["text"].as_str().unwrap_or_default().trim().to_string()).collect()
 }
 
@@ -1066,12 +1084,12 @@ fn a_panic_mid_edit_puts_the_document_back_and_releases_only_it() {
     let mut s = Server::start_env(&[], &HOOKS);
     let r = make_report(&mut s);
     let doc = r["document"].clone();
-    s.ok("edit", json!({"document": doc, "ops": [{"op": "add_text", "page": 1, "text": "Typed before the call", "at": [72, 700]}]}));
-    let other = s.ok("new_document", json!({"name": "other.pdf"}))["document"].clone();
-    s.ok("edit", json!({"document": other, "ops": [{"op": "add_text", "page": 1, "text": "Work in the other document", "at": [72, 700]}]}));
+    s.ok("batch", json!({"document": doc, "commands": [{"command": "add_text", "params": {"page": 1, "text": "Typed before the call", "at": [72, 700]}}]}));
+    let other = s.ok("new", json!({"name": "other.pdf"}))["document"].clone();
+    s.ok("batch", json!({"document": other, "commands": [{"command": "add_text", "params": {"page": 1, "text": "Work in the other document", "at": [72, 700]}}]}));
     let e = s.err(
-        "edit",
-        json!({"document": doc, "ops": [{"op": "add_text", "page": 1, "text": "Half of the batch", "at": [72, 650]}, {"op": "__panic"}]}),
+        "batch",
+        json!({"document": doc, "commands": [{"command": "add_text", "params": {"page": 1, "text": "Half of the batch", "at": [72, 650]}}, {"command": "__panic"}]}),
     );
     assert_eq!(e["code"], "internal", "{e}");
     assert_eq!(e["applied"], json!(false), "{e}");
@@ -1084,12 +1102,12 @@ fn a_panic_mid_edit_puts_the_document_back_and_releases_only_it() {
     let text = page_texts(&mut s, &rec).join(" ");
     assert!(text.contains("Typed before the call") && !text.contains("Half of the batch"), "{text}");
     // The other document is still open with its unsaved work.
-    let o = s.ok("read", json!({"document": other, "format": "text", "ocr": "off"}));
+    let o = s.ok("export_markdown", json!({"document": other, "format": "text", "ocr": "off"}));
     assert!(o["pages"][0]["text"].as_str().unwrap().contains("Work in the other document"), "{o}");
     // Retrying once on the reopened file applies the batch once.
-    let back = s.ok("open_document", json!({"path": rec}))["document"].clone();
-    s.ok("edit", json!({"document": back, "ops": [{"op": "add_text", "page": 1, "text": "Half of the batch", "at": [72, 650]}]}));
-    let t = s.ok("read", json!({"document": back, "format": "text", "ocr": "off"}))["pages"][0]["text"].as_str().unwrap().to_string();
+    let back = s.ok("open", json!({"path": rec}))["document"].clone();
+    s.ok("batch", json!({"document": back, "commands": [{"command": "add_text", "params": {"page": 1, "text": "Half of the batch", "at": [72, 650]}}]}));
+    let t = s.ok("export_markdown", json!({"document": back, "format": "text", "ocr": "off"}))["pages"][0]["text"].as_str().unwrap().to_string();
     assert_eq!(t.matches("Half of the batch").count(), 1, "{t}");
 }
 
@@ -1097,7 +1115,7 @@ fn a_panic_mid_edit_puts_the_document_back_and_releases_only_it() {
 fn the_checkpoint_timer_saves_while_a_long_call_runs() {
     let mut s = Server::start_env(&["--checkpoint-secs", "1"], &HOOKS);
     make_report(&mut s);
-    s.ok("edit", json!({"ops": [{"op": "add_text", "page": 1, "text": "Typed before the long call", "at": [72, 700]}]}));
+    s.ok("batch", json!({"commands": [{"command": "add_text", "params": {"page": 1, "text": "Typed before the long call", "at": [72, 700]}}]}));
     let r = s.request("tools/call", json!({"name": "__sleep", "arguments": {"ms": 6000, "async": true}}));
     let job = r["result"]["structuredContent"]["job_id"].as_str().unwrap().to_string();
     let rec = wait_recovered(&s, 4000).expect("a checkpoint while the call runs");
@@ -1121,7 +1139,7 @@ fn the_checkpoint_timer_saves_while_a_long_call_runs() {
 fn sigterm_during_a_long_call_saves_unsaved_work_at_once() {
     let mut s = Server::start_env(&[], &HOOKS);
     make_report(&mut s);
-    s.ok("edit", json!({"ops": [{"op": "add_text", "page": 1, "text": "Typed before SIGTERM", "at": [72, 700]}]}));
+    s.ok("batch", json!({"commands": [{"command": "add_text", "params": {"page": 1, "text": "Typed before SIGTERM", "at": [72, 700]}}]}));
     s.request("tools/call", json!({"name": "__sleep", "arguments": {"ms": 60000, "async": true}}));
     let pid = s.child.id().to_string();
     assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
@@ -1147,7 +1165,7 @@ fn sigterm_during_a_long_call_saves_unsaved_work_at_once() {
 fn hang_up_during_a_long_call_saves_at_once_and_again_when_it_ends() {
     let mut s = Server::start_env(&[], &HOOKS);
     make_report(&mut s);
-    s.ok("edit", json!({"ops": [{"op": "add_text", "page": 1, "text": "Typed before the hang-up", "at": [72, 700]}]}));
+    s.ok("batch", json!({"commands": [{"command": "add_text", "params": {"page": 1, "text": "Typed before the hang-up", "at": [72, 700]}}]}));
     let id = s.next;
     s.next += 1;
     s.send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "__sleep", "arguments": {"ms": 6000}}}));
@@ -1177,7 +1195,7 @@ fn ocr_keeps_each_page_as_it_is_read_through_cancel_and_panic() {
     let md = "# Alpha Concrete Record\n\nThe slab on level one was poured on Monday.\n\n\\pagebreak\n\n# Bravo Formwork Record\n\nThe columns on level two were struck on Tuesday.\n\n\\pagebreak\n\n# Charlie Steel Record\n\nThe bars on level three were fixed on Wednesday.\n";
     let r = s.ok("convert", json!({"markdown": md, "path": "src.pdf", "font_size": 16}));
     assert_eq!(r["pages"], json!(3), "{r}");
-    let shot = s.ok("render_preview", json!({"document": r["document"], "pages": "1-3", "format": "png", "dpi": 150, "out_dir": "scan"}));
+    let shot = s.ok("render", json!({"document": r["document"], "pages": "1-3", "format": "png", "dpi": 150, "out_dir": "scan"}));
     let mut inputs = Vec::new();
     for (i, p) in shot["pages"].as_array().unwrap().iter().enumerate() {
         let name = format!("scan-{}.png", i + 1);
@@ -1187,13 +1205,13 @@ fn ocr_keeps_each_page_as_it_is_read_through_cancel_and_panic() {
     let scan = s.ok("convert", json!({"inputs": inputs, "path": "scan.pdf"}));
     let doc = scan["document"].clone();
     let has_text = |s: &mut Server, doc: &Value| -> Vec<bool> {
-        let r = s.ok("read", json!({"document": doc, "format": "text", "ocr": "off"}));
+        let r = s.ok("export_markdown", json!({"document": doc, "format": "text", "ocr": "off"}));
         r["pages"].as_array().unwrap().iter().map(|p| !p["text"].as_str().unwrap_or_default().trim().is_empty()).collect()
     };
     assert_eq!(has_text(&mut s, &doc), [false, false, false]);
 
     // Cancelled after the first page: page 1 keeps its text, pages 2-3 are named as left.
-    let e = s.err("ocr", json!({"document": doc, "__stop_after_pages": 1}));
+    let e = s.err("execute", json!({"document": doc, "command": "ocr", "params": {"__stop_after_pages": 1}}));
     assert_eq!(e["code"], "cancelled", "{e}");
     assert_eq!(e["pages_done"], json!([1]), "{e}");
     assert_eq!(e["pages_remaining"], json!([2, 3]), "{e}");
@@ -1202,7 +1220,7 @@ fn ocr_keeps_each_page_as_it_is_read_through_cancel_and_panic() {
     assert_eq!(has_text(&mut s, &doc), [true, false, false]);
 
     // The rest, as a job: progress counts the pages.
-    let r = s.request("tools/call", json!({"name": "ocr", "arguments": {"document": doc, "pages": "2-3", "async": true}}));
+    let r = s.request("tools/call", json!({"name": "execute", "arguments": {"document": doc, "command": "ocr", "params": {"pages": "2-3"}, "async": true}}));
     let job = r["result"]["structuredContent"]["job_id"].as_str().unwrap().to_string();
     let done = loop {
         let j = s.ok("job_status", json!({"job_id": job}));
@@ -1217,11 +1235,11 @@ fn ocr_keeps_each_page_as_it_is_read_through_cancel_and_panic() {
     assert_eq!(done["result"]["pages"].as_array().unwrap().len(), 2, "{done}");
     assert_eq!(has_text(&mut s, &doc), [true, true, true]);
     // The whole recognition is one undo step per call: undo takes back pages 2-3 only.
-    s.ok("edit", json!({"document": doc, "ops": [{"op": "undo"}]}));
+    s.ok("batch", json!({"document": doc, "commands": [{"command": "undo"}]}));
     assert_eq!(has_text(&mut s, &doc), [true, false, false]);
 
     // A panic after page 2 of the rest: what was read is in the recovered file.
-    let e = s.err("ocr", json!({"document": doc, "pages": "2-3", "__panic_after_pages": 1}));
+    let e = s.err("execute", json!({"document": doc, "command": "ocr", "params": {"pages": "2-3", "__panic_after_pages": 1}}));
     assert_eq!(e["code"], "internal", "{e}");
     assert_eq!(e["pages_done"], json!([2]), "{e}");
     assert_eq!(e["pages_remaining"], json!([3]), "{e}");
@@ -1248,10 +1266,10 @@ fn a_600_page_file_is_read_and_previewed_in_windows_within_bounded_memory() {
         .collect();
     let r = s.ok("convert", json!({"markdown": md, "path": "big.pdf"}));
     assert_eq!(r["pages"], json!(600), "{r}");
-    s.ok("close_document", json!({"document": r["document"]}));
+    s.ok("close", json!({"document": r["document"]}));
     std::fs::copy(s.out().join("big.pdf"), s.inp().join("big.pdf")).unwrap();
     let rss_before = s.ok("server_status", json!({}))["memory"]["rss_bytes"].as_u64().unwrap();
-    let w = s.ok("read", json!({"path": "big.pdf", "pages": "300-305"}));
+    let w = s.ok("export_markdown", json!({"path": "big.pdf", "pages": "300-305"}));
     assert_eq!(w["page_count"], json!(600));
     assert_eq!(w["pages"].as_array().unwrap().len(), 6);
     assert!(w["pages"][0]["text"].as_str().unwrap().contains("Clause 300"), "{}", w["pages"][0]);
@@ -1260,7 +1278,7 @@ fn a_600_page_file_is_read_and_previewed_in_windows_within_bounded_memory() {
     let mut got = 0;
     let mut from = 0u64;
     loop {
-        let p = s.ok("render_preview", json!({"pages": "598-600", "continue_from": from}));
+        let p = s.ok("render", json!({"pages": "598-600", "continue_from": from}));
         got += p["pages"].as_array().unwrap().len();
         match p["continue_from"].as_u64() {
             Some(n) => from = n,
@@ -1268,7 +1286,7 @@ fn a_600_page_file_is_read_and_previewed_in_windows_within_bounded_memory() {
         }
     }
     assert_eq!(got, 3);
-    let f = s.ok("search", json!({"query": "Clause 599"}));
+    let f = s.ok("execute", json!({"command": "search", "params": {"query": "Clause 599"}}));
     assert_eq!(f["matches"][0]["page"], json!(599), "{f}");
     let rss = s.ok("server_status", json!({}))["memory"]["rss_bytes"].as_u64().unwrap();
     eprintln!("600 pages: rss {} MB before, {} MB after read/preview/search", rss_before >> 20, rss >> 20);
@@ -1279,9 +1297,9 @@ fn a_600_page_file_is_read_and_previewed_in_windows_within_bounded_memory() {
 fn pipelined_calls_run_in_the_order_they_were_sent_and_hang_up_serves_them() {
     let mut s = Server::start(&[]);
     let calls = [
-        json!({"name": "new_document", "arguments": {"pages": 2}}),
-        json!({"name": "edit", "arguments": {"ops": [{"op": "add_text", "page": 2, "text": "Sent second", "at": [72, 72]}]}}),
-        json!({"name": "read", "arguments": {"pages": "2", "format": "text"}}),
+        json!({"name": "new", "arguments": {"pages": 2}}),
+        json!({"name": "batch", "arguments": {"commands": [{"command": "add_text", "params": {"page": 2, "text": "Sent second", "at": [72, 72]}}]}}),
+        json!({"name": "export_markdown", "arguments": {"pages": "2", "format": "text"}}),
     ];
     let first = s.next;
     for (k, c) in calls.iter().enumerate() {
@@ -1298,16 +1316,16 @@ fn pipelined_calls_run_in_the_order_they_were_sent_and_hang_up_serves_them() {
 #[test]
 fn a_batch_longer_than_the_undo_history_still_rolls_back_whole() {
     let mut s = Server::start(&[]);
-    s.ok("new_document", json!({}));
+    s.ok("new", json!({}));
     let mut ops: Vec<Value> =
-        (0..120).map(|i| json!({"op": "add_text", "page": 1, "text": format!("line {i}"), "at": [72, 40 + (i % 60) * 12]})).collect();
-    ops.push(json!({"op": "rotate", "pages": "1", "degrees": 33}));
-    let e = s.err("edit", json!({"ops": ops}));
+        (0..120).map(|i| json!({"command": "add_text", "params": {"page": 1, "text": format!("line {i}"), "at": [72, 40 + (i % 60) * 12]}})).collect();
+    ops.push(json!({"command": "rotate", "params": {"pages": "1", "degrees": 33}}));
+    let e = s.err("batch", json!({"commands": ops}));
     assert_eq!(e["failed_at"], json!(120));
     assert_eq!(e["rolled_back"], json!(true));
-    let r = s.ok("read", json!({"format": "text", "ocr": "off"}));
+    let r = s.ok("export_markdown", json!({"format": "text", "ocr": "off"}));
     assert_eq!(r["pages"][0]["text"], json!(""), "{r}");
-    let st = s.ok("document_info", json!({}));
+    let st = s.ok("inspect", json!({}));
     // Nothing of the batch is left to undo either (a new document stays unsaved by design).
     assert_eq!(st["document"]["undo"], json!(null), "{st}");
 }
@@ -1318,18 +1336,18 @@ fn item26_wrong_input_refused_and_every_answer_within_the_rule() {
     let mut s = Server::start(&[]);
     let r = s.ok("convert", json!({"markdown": "# One\n\nBody.", "path": "one.pdf"}));
     let doc = r["document"].clone();
-    let raw = s.raw("render_preview", json!({"document": doc, "dpi": "150"}));
+    let raw = s.raw("render", json!({"document": doc, "dpi": "150"}));
     assert_eq!(raw["isError"], true, "{raw}");
     assert!(raw.to_string().contains("send it without quotes"), "{raw}");
-    let raw = s.raw("render_preview", json!({"document": doc, "dpi": 5000}));
+    let raw = s.raw("render", json!({"document": doc, "dpi": 5000}));
     assert!(raw.to_string().contains("must be 1200 or less"), "{raw}");
-    let raw = s.raw("new_document", json!({"pages": 0, "path": "z.pdf"}));
+    let raw = s.raw("new", json!({"pages": 0, "path": "z.pdf"}));
     assert!(raw.to_string().contains("`pages` 0 makes no document") || raw.to_string().contains("must be 1 or more"), "{raw}");
-    let raw = s.raw("search", json!({"document": doc, "query": "x".repeat(300_000)}));
+    let raw = s.raw("execute", json!({"document": doc, "command": "search", "params": {"query": "x".repeat(300_000)}}));
     assert!(raw["structuredContent"].to_string().encode_utf16().count() <= 131_072, "an answer echoing a huge argument is within the rule");
 }
 
-/// WHIQ item 26, from the blind review: search continues by its own `next` after a cut with nothing lost; the text block and a
+/// WHIQ item 26, from the blind review: the command search continues by its own `next` after a cut with nothing lost; the text block and a
 /// protocol error are held to the rule; an op's value out of range and a schema's minLength / item type are refused; a folder
 /// output keeps OLD_ copies; a file this server wrote is replaced and said; the control tools take no continue_from.
 #[test]
@@ -1338,9 +1356,9 @@ fn item26_review_search_text_block_ops_folders_and_control_tools() {
     let md: String = (0..3000).map(|i| format!("Clause {i:04} applies here.\n\n")).collect();
     let doc = s.ok("convert", json!({"markdown": md, "path": "clauses.pdf"}))["document"].clone();
     let mut seen = std::collections::BTreeSet::new();
-    let mut args = json!({"document": doc, "query": "Clause", "limit": 3000});
+    let mut args = json!({"document": doc, "command": "search", "params": {"query": "Clause", "limit": 3000}});
     for _ in 0..100 {
-        let raw = s.raw("search", args.clone());
+        let raw = s.raw("execute", args.clone());
         let r = raw["structuredContent"].clone();
         assert!(r.to_string().encode_utf16().count() <= 131_072, "a search page is within the rule");
         assert!(r.get("continue_from").is_none(), "search continues by next: {}", r["next_step"]);
@@ -1349,8 +1367,8 @@ fn item26_review_search_text_block_ops_folders_and_control_tools() {
         }
         match r.get("next").filter(|n| !n.is_null()) {
             Some(n) => {
-                args["start_page"] = n["start_page"].clone();
-                args["skip"] = n["skip"].clone();
+                args["params"]["start_page"] = n["start_page"].clone();
+                args["params"]["skip"] = n["skip"].clone();
             }
             None => break,
         }
@@ -1366,30 +1384,57 @@ fn item26_review_search_text_block_ops_folders_and_control_tools() {
     let r = s.request(&"m".repeat(300_000), json!({}));
     assert!(r.to_string().encode_utf16().count() <= 131_072 + 512, "a protocol error is within the rule");
     // Out of range in an op, an empty query, a list of the wrong items: refused in words.
-    let e = s.err("edit", json!({"document": doc, "ops": [{"op": "link_add", "page": 1, "rect": [10, 10, 50, 50], "url": "https://example.com", "width": 9}]}));
+    let e = s.err("batch", json!({"document": doc, "commands": [{"command": "link", "params": {"page": 1, "rect": [10, 10, 50, 50], "url": "https://example.com", "width": 9}}]}));
     assert!(e.to_string().contains("width must be from 1 to 3"), "{e}");
-    let e = s.err("search", json!({"document": doc, "query": ""}));
-    assert!(e.to_string().contains("at least 1 character"), "{e}");
-    let e = s.err("combine", json!({"inputs": [1, 2], "path": "c.pdf"}));
+    let e = s.err("execute", json!({"document": doc, "command": "search", "params": {"query": ""}}));
+    assert!(e.to_string().contains("search needs `query`"), "{e}");
+    let e = s.err("convert", json!({"inputs": [1, 2], "path": "c.pdf"}));
     assert!(e.to_string().contains("inputs[0]"), "{e}");
     // A folder output keeps an existing file of the same name as OLD_ (it was replaced).
-    let sp = s.ok("edit", json!({"document": doc, "ops": [{"op": "split", "every": 30, "out_dir": "a"}]}));
+    let sp = s.ok("batch", json!({"document": doc, "commands": [{"command": "split", "params": {"every": 30, "out_dir": "a"}}]}));
     let first = std::fs::read_dir(s.out().join("a")).unwrap().flatten().map(|f| f.file_name()).next().unwrap();
     std::fs::create_dir_all(s.out().join("b")).unwrap();
     std::fs::write(s.out().join("b").join(&first), b"original").unwrap();
-    let sp2 = s.ok("edit", json!({"document": doc, "ops": [{"op": "split", "every": 30, "out_dir": "b"}]}));
+    let sp2 = s.ok("batch", json!({"document": doc, "commands": [{"command": "split", "params": {"every": 30, "out_dir": "b"}}]}));
     assert_eq!(std::fs::read(s.out().join("b").join(format!("OLD_{}", first.to_string_lossy()))).unwrap(), b"original", "{sp} {sp2}");
     assert!(!sp2.to_string().contains(".pdfcraft-writing-"), "the answer names the files where they are: {sp2}");
     // A page file this server wrote is written again in place, and the answer says so.
-    s.ok("render_preview", json!({"document": doc, "pages": "1", "out_dir": "pv"}));
-    let again = s.ok("render_preview", json!({"document": doc, "pages": "1", "out_dir": "pv"}));
+    s.ok("render", json!({"document": doc, "pages": "1", "out_dir": "pv"}));
+    let again = s.ok("render", json!({"document": doc, "pages": "1", "out_dir": "pv"}));
     assert!(again["files_replaced"].is_array(), "{again}");
     // The control tools and search take no continue_from.
     let tools = s.request("tools/list", json!({}));
     for t in tools.pointer("/result/tools").and_then(Value::as_array).unwrap() {
         let name = t["name"].as_str().unwrap();
-        if ["search", "list_jobs", "job_status", "cancel", "server_status"].contains(&name) {
+        if ["job_status", "cancel", "server_status"].contains(&name) {
             assert!(t["inputSchema"]["properties"].get("continue_from").is_none(), "{name} takes continue_from");
         }
     }
+}
+
+/// (item 29.9, S9) Every answer says what the call did to the open documents: opened (with its file), closed, saved, changed, and
+/// the active document when it moved; a read, a search and a failed batch touch nothing.
+#[test]
+fn every_answer_says_what_it_did_to_the_documents() {
+    let mut s = Server::start(&[]);
+    let d = s.ok("new", json!({"pages": 2}));
+    let h = d["document"].as_str().unwrap().to_string();
+    assert_eq!(d["documents_touched"], json!({"opened": [{"document": h, "path": null}], "active": h}), "{d}");
+    let r = s.ok("execute", json!({"command": "add_text", "params": {"page": 1, "text": "Hello", "at": [72, 72]}}));
+    assert_eq!(r["documents_touched"], json!({"changed": [h]}), "{r}");
+    assert!(s.ok("export_markdown", json!({"format": "text", "ocr": "off"})).get("documents_touched").is_none());
+    assert!(s.ok("execute", json!({"command": "search", "params": {"query": "Hello"}})).get("documents_touched").is_none());
+    let e = s.err("batch", json!({"commands": [{"command": "add_text", "params": {"page": 1, "text": "x", "at": [9, 9]}}, {"command": "rotate", "params": {"degrees": 45}}]}));
+    assert!(e.get("documents_touched").is_none(), "a batch put back touched nothing: {e}");
+    let sv = s.ok("save", json!({"path": "t.pdf"}));
+    let saved = &sv["documents_touched"]["saved"];
+    assert!(saved[0]["document"] == h.as_str() && saved[0]["path"].as_str().is_some_and(|p| p.ends_with("t.pdf")), "{sv}");
+    let c = s.ok("convert", json!({"markdown": "# Two", "path": "two.pdf"}));
+    let h2 = c["document"].as_str().unwrap().to_string();
+    let t = &c["documents_touched"];
+    assert!(t["opened"][0]["document"] == h2.as_str() && t["opened"][0]["path"].as_str().is_some_and(|p| p.ends_with("two.pdf")) && t["active"] == h2.as_str(), "{c}");
+    let cl = s.ok("close", json!({"document": h2}));
+    assert_eq!(cl["documents_touched"], json!({"closed": [h2], "active": h}), "{cl}");
+    let e = s.err("save", json!({"path": "t.docx"}));
+    assert!(e["reason"].as_str().unwrap().contains("save writes PDF"), "{e}");
 }

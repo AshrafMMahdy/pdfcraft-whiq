@@ -146,10 +146,60 @@ pub struct Engine {
     /// The documents open when the running call started, with their working files: a panic
     /// releases only those the call opened or changed.
     call_start: Vec<(u64, Arc<Vec<u8>>)>,
-    /// The running `edit`'s document as it was before the batch: put back if the call panics.
+    /// The running `execute` or `batch`'s document as it was before the call: put back if the call panics.
     pub(crate) batch: Option<(u64, pdfcraft_engine::BatchCheckpoint)>,
     /// The running `ocr`'s pages done and remaining.
     pub(crate) ocr_run: Option<OcrRun>,
+    /// How often `save` wrote each document (WHIQ item 29.9: `documents_touched.saved`).
+    saves: HashMap<u64, u64>,
+}
+
+/// One open document as it was at a point of a call (WHIQ item 29.9): what `documents_touched` is worked out from.
+pub struct DocMark {
+    pub document: String,
+    pub path: Option<String>,
+    pub saves: u64,
+    /// The working file (held, so a file changed and changed back is still a change: it is a new one).
+    pub bytes: Arc<Vec<u8>>,
+}
+
+/// What a call did to the open documents, from their marks before and after it: opened (with its file; none for a new one), closed,
+/// saved (written by `save`: it is on that file now) and changed; `active` when the document a call without `document` acts on is
+/// another than before, or was just opened. A supervisor reads it instead of guessing from the tool's name; nothing when the call
+/// touched nothing (as GridCraft, WordCraft and DeckCraft answer it).
+pub fn touched(before: &[DocMark], after: &[DocMark], active_before: Option<&str>, active_after: Option<&str>) -> Option<Value> {
+    let find = |l: &[DocMark], h: &str| l.iter().position(|d| d.document == h);
+    let (mut opened, mut closed, mut saved, mut changed) = (vec![], vec![], vec![], vec![]);
+    for d in after {
+        match find(before, &d.document).map(|i| &before[i]) {
+            None => opened.push(json!({"document": d.document, "path": d.path})),
+            Some(o) => {
+                if d.saves > o.saves {
+                    saved.push(json!({"document": d.document, "path": d.path}));
+                }
+                // (a batch put back holds an equal copy of the file, not the same one: equal content is no change)
+                if !Arc::ptr_eq(&d.bytes, &o.bytes) && d.bytes != o.bytes {
+                    changed.push(json!(d.document));
+                }
+            }
+        }
+    }
+    for d in before {
+        if find(after, &d.document).is_none() {
+            closed.push(json!(d.document));
+        }
+    }
+    let mut v = Map::new();
+    for (k, l) in [("opened", &opened), ("closed", &closed), ("saved", &saved), ("changed", &changed)] {
+        if !l.is_empty() {
+            v.insert(k.into(), Value::Array(l.clone()));
+        }
+    }
+    let just_opened = |a: &str| opened.iter().any(|o| o["document"] == a);
+    if let Some(a) = active_after.filter(|a| active_before != Some(*a) || just_opened(a)) {
+        v.insert("active".into(), json!(a));
+    }
+    (!v.is_empty()).then_some(Value::Object(v))
 }
 
 pub fn handle(id: u64) -> String {
@@ -199,6 +249,7 @@ impl Engine {
             call_start: Vec::new(),
             batch: None,
             ocr_run: None,
+            saves: HashMap::new(),
         };
         e.scan_recovered();
         e
@@ -254,13 +305,14 @@ impl Engine {
             ToolError::UnknownTool(t) => {
                 let names: Vec<&str> = crate::tools::tools().iter().map(|d| d.name).collect::<Vec<_>>();
                 let near = closest(&t, names.iter().copied(), 5);
-                WhiqError::new(code::NOT_FOUND, format!("no operation or tool named {t:?}"), "use list_operations to see every operation")
+                WhiqError::new(code::NOT_FOUND, format!("no command named {t:?}"), "list_commands names every command")
                     .with("closest", json!(near))
             }
-            ToolError::InvalidArgs(m) => WhiqError::invalid(
-                format!("{name}: {m}"),
-                format!("list_operations with name: \"{name}\" gives its arguments; fix them and call again"),
-            ),
+            ToolError::InvalidArgs(m) => {
+                // (the command an agent runs is named, not the automation tool behind it)
+                let name = super::edit::command_name(name);
+                WhiqError::invalid(format!("{name}: {m}"), format!("list_commands with name: \"{name}\" gives its parameters; fix them and call again"))
+            }
             ToolError::Failed(m) => classify(&m, name),
         }
     }
@@ -277,7 +329,7 @@ impl Engine {
 
     pub fn doc(&self, id: u64) -> Res<&pdfcraft_engine::Document> {
         self.auto.session.get(pdfcraft_engine::DocId(id)).ok_or_else(|| {
-            WhiqError::new(code::NOT_FOUND, format!("no open document {}", handle(id)), "open it with open_document")
+            WhiqError::new(code::NOT_FOUND, format!("no open document {}", handle(id)), "open it with open")
                 .with("open_documents", self.handles_value())
         })
     }
@@ -319,7 +371,7 @@ impl Engine {
         Err(WhiqError::new(
             code::NO_DOCUMENT,
             if ids.is_empty() { "no document is open".to_string() } else { "several documents are open and none was named".to_string() },
-            "open one with open_document (or pass path), or name it with document",
+            "open one with open (or pass path), or name it with document",
         )
         .with("open_documents", self.handles_value()))
     }
@@ -328,17 +380,17 @@ impl Engine {
         if let Some(ev) = self.evicted.iter().find(|e| e.handle == h) {
             return self.evicted_error(ev);
         }
-        WhiqError::new(code::NOT_FOUND, format!("no open document {h}"), "use one of open_documents, or open the file again with open_document")
+        WhiqError::new(code::NOT_FOUND, format!("no open document {h}"), "use one of open_documents, or open the file again with open")
             .with("open_documents", self.handles_value())
     }
 
     fn evicted_error(&self, ev: &Evicted) -> WhiqError {
         let next = match &ev.recovered_path {
             Some(r) => format!(
-                "its unsaved work was auto-saved: open_document with path {r} (or the original {}) and carry on",
+                "its unsaved work was auto-saved: open with path {r} (or the original {}) and carry on",
                 ev.original_path.as_deref().unwrap_or("file")
             ),
-            None => format!("it had no unsaved work: open_document with path {} again", ev.original_path.as_deref().unwrap_or(&ev.name)),
+            None => format!("it had no unsaved work: open with path {} again", ev.original_path.as_deref().unwrap_or(&ev.name)),
         };
         WhiqError::new(code::EVICTED, format!("{} ({}) was released by the server ({})", ev.handle, ev.name, ev.reason), next)
             .with("recovered_path", json!(ev.recovered_path))
@@ -398,7 +450,7 @@ impl Engine {
         let id = v
             .get("doc")
             .and_then(Value::as_u64)
-            .ok_or_else(|| WhiqError::new(code::INTERNAL, "the document did not open", "call open_document again"))?;
+            .ok_or_else(|| WhiqError::new(code::INTERNAL, "the document did not open", "call open again"))?;
         self.evicted.retain(|e| e.original_path.as_deref() != Some(shown.as_str()) && e.recovered_path.as_deref() != Some(shown.as_str()));
         self.active = Some(id);
         Ok(id)
@@ -669,7 +721,7 @@ impl Engine {
             (Some((id, true)), _) => WhiqError::new(
                 code::INTERNAL,
                 format!("{name} failed inside the engine: {msg}. Nothing of the call was applied: {} was put back as it was before it", handle(id)),
-                format!("{reopen}: open_document with that file and send the call again (once)"),
+                format!("{reopen}: open that file and send the call again (once)"),
             )
             .with("applied", false),
             (Some((id, false)), _) => WhiqError::new(
@@ -679,7 +731,7 @@ impl Engine {
                     handle(id)
                 ),
                 format!(
-                    "{reopen}: open_document with that file, check which operations are in it (read, list_content), and send only the missing ones"
+                    "{reopen}: open that file, check which commands are in it (export_markdown, inspect), and send only the missing ones"
                 ),
             )
             .with("applied", "unknown"),
@@ -687,7 +739,7 @@ impl Engine {
                 let mut e = WhiqError::new(
                     code::INTERNAL,
                     format!("{name} failed inside the engine: {msg}. {}", ocr_kept(&run)),
-                    format!("{reopen}: open_document with that file and {}", ocr_rest(&run)),
+                    format!("{reopen}: open that file and {}", ocr_rest(&run)),
                 );
                 e.details = ocr_details(&run);
                 e
@@ -695,7 +747,7 @@ impl Engine {
             (None, None) => WhiqError::new(
                 code::INTERNAL,
                 format!("{name} failed inside the engine: {msg}"),
-                format!("{reopen}; call again once (open_document first if it was released)"),
+                format!("{reopen}; call again once (open first if it was released)"),
             ),
         };
         e.with("evicted", released)
@@ -711,6 +763,21 @@ impl Engine {
         Ok(o)
     }
 
+    /// The open documents now, each with its file, its save count and its working file (WHIQ item 29.9).
+    pub fn marks(&self) -> Vec<DocMark> {
+        self.auto
+            .session
+            .docs()
+            .iter()
+            .map(|d| DocMark { document: handle(d.id.0), path: d.path.clone(), saves: self.saves.get(&d.id.0).copied().unwrap_or(0), bytes: d.bytes.clone() })
+            .collect()
+    }
+
+    /// The document a call without `document` acts on: the active one, else the only one open.
+    pub fn active_handle(&self) -> Option<String> {
+        self.active.filter(|id| self.doc_exists(*id)).or_else(|| if let [only] = self.open_ids().as_slice() { Some(*only) } else { None }).map(handle)
+    }
+
     // ---- the tools ---------------------------------------------------------------------
 
     pub fn call(&mut self, name: &str, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
@@ -718,15 +785,15 @@ impl Engine {
         self.caller =
             a.get("caller").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_string).or_else(|| self.settings.author.clone());
         let r = match name {
-            "open_document" => {
+            "open" => {
                 let p = a.get("path").and_then(Value::as_str).ok_or_else(|| WhiqError::invalid("path is required", "pass the PDF's path"))?;
                 ctx.stage("opening", 1);
                 let id = self.open_path(p, a.get("password").and_then(Value::as_str))?;
                 Ok(self.summary(id).into())
             }
-            "new_document" => self.new_document(a),
-            "save_document" => self.save_document(a),
-            "close_document" => {
+            "new" => self.new_document(a),
+            "save" => self.save_document(a),
+            "close" => {
                 let id = self.target(a, None)?;
                 let discard = a.get("discard").and_then(Value::as_bool).unwrap_or(false);
                 let d = self.doc(id)?;
@@ -734,18 +801,20 @@ impl Engine {
                     return Err(WhiqError::new(
                         code::FAILED,
                         format!("{} has unsaved changes", handle(id)),
-                        "save it with save_document, or pass discard: true to drop the changes",
+                        "save it first, or pass discard: true to drop the changes",
                     )
                     .with("document", handle(id)));
                 }
                 self.tool("doc_close", json!({"doc": id, "discard_changes": true}))?;
                 self.recovery.forget(id, true);
+                self.saves.remove(&id);
                 if self.active == Some(id) {
                     self.active = None;
                 }
                 Ok(json!({"closed": handle(id), "discarded": discard, "open_documents": self.handles_value()}).into())
             }
-            "document_info" => {
+            "inspect" if a.get("kind").is_some_and(|k| !k.is_null()) => self.list_content(a, ctx),
+            "inspect" => {
                 let id = self.target(a, Some("path"))?;
                 let mut v = self.tool("doc_info", json!({"doc": id}))?;
                 if let Some(o) = v.as_object_mut() {
@@ -753,29 +822,12 @@ impl Engine {
                 }
                 Ok(v.into())
             }
-            "search" => {
-                let id = self.target(a, Some("path"))?;
-                let mut args = json!({"doc": id, "query": a.get("query").cloned().unwrap_or(Value::Null)});
-                for k in ["limit", "start_page", "skip"] {
-                    if let Some(v) = a.get(k) {
-                        args[k] = v.clone();
-                    }
-                }
-                ctx.stage("searching", 1);
-                let mut v = self.tool("text_find", args)?;
-                if let Some(o) = v.as_object_mut() {
-                    o.insert("document".into(), json!(handle(id)));
-                }
-                Ok(v.into())
-            }
-            "list_content" => self.list_content(a, ctx),
-            "read" => super::read::read(self, a, ctx),
-            "render_preview" => super::preview::render_preview(self, a, ctx),
-            "edit" => super::edit::edit(self, a, ctx),
-            "list_operations" => Ok(super::edit::list_operations(a).into()),
+            "export_markdown" => super::read::read(self, a, ctx),
+            "render" => super::preview::render_preview(self, a, ctx),
+            "execute" => super::edit::execute(self, a, ctx),
+            "batch" => super::edit::batch(self, a, ctx),
+            "list_commands" => Ok(super::edit::list_commands(a).into()),
             "convert" => super::convert::convert(self, a, ctx),
-            "combine" => self.combine(a),
-            "ocr" => self.ocr(a, ctx),
             "evict" => Ok(self.evict_all("evict").into()),
             "__sleep" if self.settings.test_hooks => {
                 let ms = a.get("ms").and_then(Value::as_u64).unwrap_or(1000);
@@ -798,12 +850,12 @@ impl Engine {
         // (item 26, C18: pages 0 is refused; it made one page without a word)
         let n = a.get("pages").and_then(Value::as_u64).unwrap_or(1);
         if n == 0 {
-            return Err(WhiqError::new(code::INVALID_ARGUMENT, "`pages` 0 makes no document: give 1 or more", "e.g. new_document {pages: 1}"));
+            return Err(WhiqError::new(code::INVALID_ARGUMENT, "`pages` 0 makes no document: give 1 or more", "e.g. new {pages: 1}"));
         }
         let n = usize::try_from(n).map_err(|_| WhiqError::invalid("pages is too large", "ask for fewer pages"))?;
-        let bytes = self.auto.session.create_blank(w, h, n).map_err(|e| classify(&e.to_string(), "new_document"))?;
+        let bytes = self.auto.session.create_blank(w, h, n).map_err(|e| classify(&e.to_string(), "new"))?;
         let name = a.get("name").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).unwrap_or("untitled.pdf").to_string();
-        let id = self.auto.session.open_new(name, bytes).map_err(|e| classify(&e.to_string(), "new_document"))?;
+        let id = self.auto.session.open_new(name, bytes).map_err(|e| classify(&e.to_string(), "new"))?;
         self.active = Some(id.0);
         Ok(self.summary(id.0).into())
     }
@@ -821,6 +873,14 @@ impl Engine {
             (None, None) => Some(self.doc(id)?.name.clone()),
         };
         if let Some(p) = path {
+            // (item 29.9) save writes PDF: another format is a command of its own (list_commands), never a PDF under another name
+            let ext = Path::new(&p).extension().map(|x| x.to_string_lossy().to_ascii_lowercase());
+            if ext.as_deref().is_some_and(|x| x != "pdf") {
+                return Err(WhiqError::invalid(
+                    format!("save writes PDF, not .{}", ext.unwrap_or_default()),
+                    "give a .pdf path; list_commands {query: \"export\"} names the commands that write other formats",
+                ));
+            }
             let same = self.doc(id)?.path.as_deref().is_some_and(|own| Path::new(own) == self.read_path(&p) || own == p);
             let (target, r) = if same { (PathBuf::from(&p), Vec::new()) } else { self.resolve_output(&p, overwrite)? };
             renamed = r;
@@ -830,6 +890,7 @@ impl Engine {
             args["full"] = json!(full);
         }
         let mut v = self.tool("doc_save", args)?;
+        *self.saves.entry(id).or_insert(0) += 1;
         if let Some(p) = v.get("path").and_then(Value::as_str) {
             let p = PathBuf::from(p);
             self.wrote(&p);
@@ -842,38 +903,6 @@ impl Engine {
             }
         }
         Ok(v.into())
-    }
-
-    fn combine(&mut self, a: &Map<String, Value>) -> Res<Reply> {
-        let inputs: Vec<String> =
-            a.get("inputs").and_then(Value::as_array).map(|v| v.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
-        if inputs.is_empty() {
-            return Err(WhiqError::invalid("inputs is empty", "list the files to combine, in order"));
-        }
-        let mut paths = Vec::new();
-        for p in &inputs {
-            paths.push(self.resolve_input(p)?.to_string_lossy().into_owned());
-        }
-        let out = a.get("path").and_then(Value::as_str).ok_or_else(|| WhiqError::invalid("path is required", "name the combined PDF"))?;
-        let (target, renamed) = self.resolve_output(out, a.get("overwrite").and_then(Value::as_bool).unwrap_or(false))?;
-        let mut args = json!({"paths": paths, "mode": "combine", "out": target.to_string_lossy(), "open": true});
-        if let Some(p) = a.get("pages").filter(|v| v.is_array()) {
-            args["pages"] = p.clone();
-        }
-        let mut v = self.tool("doc_create_multiple", args)?;
-        self.wrote(&target);
-        let opened = v.get("doc").and_then(Value::as_u64).or_else(|| v.get("document").and_then(|d| d.get("doc")).and_then(Value::as_u64));
-        let bytes = self.auto.resolve(&target.to_string_lossy(), false).ok().and_then(|t| std::fs::metadata(t).ok()).map_or(0, |m| m.len());
-        let mut out = json!({"path": target.to_string_lossy(), "bytes": bytes, "sources": inputs, "detail": v.take()});
-        if let Some(id) = opened.or_else(|| self.find_by_path(&target)) {
-            self.active = Some(id);
-            out["document"] = json!(handle(id));
-            out["pages"] = json!(self.doc(id).map(|d| d.info.pages.len()).unwrap_or(0));
-        }
-        if !renamed.is_empty() {
-            out["previous_files_renamed"] = json!(renamed);
-        }
-        Ok(out.into())
     }
 
     fn list_content(&mut self, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
@@ -940,15 +969,10 @@ impl Engine {
         Ok(out.into())
     }
 
-    pub fn find_by_path(&self, p: &Path) -> Option<u64> {
-        let s = p.to_string_lossy();
-        self.auto.session.docs().iter().rev().find(|d| d.path.as_deref() == Some(&*s)).map(|d| d.id.0)
-    }
-
     /// `ocr`: page by page. Each page's text is added as soon as it is read (and published, so
     /// a checkpoint, SIGTERM or hang-up keeps it), progress counts the pages, and a cancel or a
     /// failure keeps the pages done and names the ones left.
-    fn ocr(&mut self, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
+    pub(crate) fn ocr(&mut self, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
         let id = self.target(a, Some("path"))?;
         let count = self.doc(id)?.info.pages.len();
         let pages = super::contract::parse_pages(a.get("pages").unwrap_or(&Value::Null), count)?;
@@ -971,7 +995,7 @@ impl Engine {
             .auto
             .session
             .ocr_job(pdfcraft_engine::DocId(id), &pages, settings)
-            .ok_or_else(|| WhiqError::new(code::NOT_FOUND, format!("no open document {}", handle(id)), "open it with open_document"))?;
+            .ok_or_else(|| WhiqError::new(code::NOT_FOUND, format!("no open document {}", handle(id)), "open it with open"))?;
         let hook = |k: &str| if self.settings.test_hooks { a.get(k).and_then(Value::as_u64) } else { None };
         let (stop_after, panic_after) = (hook("__stop_after_pages"), hook("__panic_after_pages"));
         let total = job.pages.len();
@@ -1007,21 +1031,12 @@ impl Engine {
             let mut e = WhiqError::new(
                 code::CANCELLED,
                 format!("the call was cancelled. {}", ocr_kept(&run)),
-                format!("the text added stays in {} (save_document keeps it); to go on, {}", handle(id), ocr_rest(&run)),
+                format!("the text added stays in {} (save keeps it); to go on, {}", handle(id), ocr_rest(&run)),
             );
             e.details = ocr_details(&run);
             return Err(e);
         }
         let mut v = json!({"words": run.words, "pages": run.results});
-        if let Some(out) = a.get("save_to").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-            let saved = self.save_document(
-                &json!({"document": handle(id), "path": out, "overwrite": a.get("overwrite").cloned().unwrap_or(json!(false))})
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default(),
-            )?;
-            v["saved"] = saved.value;
-        }
         if let Some(o) = v.as_object_mut() {
             o.insert("document".into(), self.summary(id));
         }
@@ -1093,7 +1108,7 @@ fn ocr_rest(run: &OcrRun) -> String {
     if run.remaining.is_empty() {
         return "every page was read".into();
     }
-    format!("call ocr with pages: \"{}\" to read only the pages left", ocr_left(run))
+    format!("run the command ocr with pages: \"{}\" to read only the pages left", ocr_left(run))
 }
 
 /// The pages done and left, for the error object.

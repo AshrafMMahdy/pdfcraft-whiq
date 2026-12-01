@@ -1295,9 +1295,25 @@ pub fn convert(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> 
     if let Some(html) = a.get("html").and_then(Value::as_str) {
         sources.push(("html".into(), Source::Html(html.to_string(), None)));
     }
+    // (item 29.9: combine moved in) `pages` chooses each input's pages, in step with inputs
+    let inputs_n = a.get("inputs").and_then(Value::as_array).map_or(0, Vec::len);
+    let ranges: Vec<Option<String>> = match a.get("pages") {
+        None | Some(Value::Null) => vec![None; inputs_n],
+        Some(Value::Array(r)) if r.len() == inputs_n => r.iter().map(|x| x.as_str().map(str::to_string).filter(|x| !x.trim().is_empty())).collect(),
+        Some(Value::Array(r)) => {
+            return Err(WhiqError::invalid(
+                format!("pages has {} entries for {inputs_n} inputs", r.len()),
+                "give one entry per input, in step with inputs (null for all of its pages)",
+            ));
+        }
+        Some(other) => return Err(WhiqError::invalid(format!("pages must be a list, not {other}"), "e.g. pages: [\"1-3\", null]")),
+    };
+    let text_sources = sources.len();
     if let Some(inputs) = a.get("inputs").and_then(Value::as_array) {
         for v in inputs {
-            let Some(p) = v.as_str() else { continue };
+            let Some(p) = v.as_str() else {
+                return Err(WhiqError::invalid(format!("inputs holds {v}, not a file name"), "list the files by name"));
+            };
             let path = e.resolve_input(p)?;
             let ext = path.extension().map(|x| x.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
             let dir = path.parent().map(Path::to_path_buf);
@@ -1320,18 +1336,25 @@ pub fn convert(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> 
     let (target, renamed) = e.resolve_output(out, a.get("overwrite").and_then(Value::as_bool).unwrap_or(false))?;
     let default_title = target.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Document".into());
     let mut title = a.get("title").and_then(Value::as_str).map(str::to_string);
-    let mut parts: Vec<(String, Arc<Vec<u8>>)> = Vec::new();
+    // Text sources are typeset here; files are read one at a time as the combine pulls them (as combine did: one source held at a
+    // time, so their number is not limited).
+    enum Part {
+        Made(Arc<Vec<u8>>),
+        File(std::path::PathBuf),
+    }
+    let mut parts: Vec<(String, Part, Option<String>)> = Vec::new();
     let mut notes = Vec::new();
-    for (label, src) in sources {
+    for (k, (label, src)) in sources.into_iter().enumerate() {
         ctx.check()?;
-        let bytes = match src {
+        let range = k.checked_sub(text_sources).and_then(|i| ranges.get(i).cloned().flatten());
+        let part = match src {
             Source::Markdown(md, dir) => {
                 let blocks = markdown_blocks(&md);
                 let t = title.clone().unwrap_or_else(|| first_heading(&blocks).unwrap_or_else(|| default_title.clone()));
                 title.get_or_insert(t.clone());
                 let (b, n) = typeset(e, &blocks, l, &t, dir.as_deref(), ctx)?;
                 notes.extend(n);
-                b
+                Part::Made(b)
             }
             Source::Html(html, dir) => {
                 let (blocks, html_title) = html_blocks(&html);
@@ -1339,27 +1362,54 @@ pub fn convert(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> 
                 title.get_or_insert(t.clone());
                 let (b, n) = typeset(e, &blocks, l, &t, dir.as_deref(), ctx)?;
                 notes.extend(n);
-                b
+                Part::Made(b)
             }
-            Source::File(path) => {
-                let raw = std::fs::read(&path).map_err(|err| classify(&format!("{}: {err}", path.display()), "convert"))?;
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let (_, b) = e.auto.session.convert_to_pdf(&name, &Arc::new(raw)).map_err(|err| classify(&format!("{label}: {err}"), "convert"))?;
-                b
-            }
+            Source::File(path) => Part::File(path),
         };
-        parts.push((label, bytes));
+        parts.push((label, part, range));
     }
-    let bytes = if parts.len() == 1 {
-        parts.pop().map(|p| p.1).unwrap_or_default()
+    let labels: Vec<String> = parts.iter().map(|p| p.0.clone()).collect();
+    let read_file = |label: &str, path: &Path, session: &pdfcraft_engine::Session| -> Res<Arc<Vec<u8>>> {
+        let raw = std::fs::read(path).map_err(|err| classify(&format!("{}: {err}", path.display()), "convert"))?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        session.convert_to_pdf(&name, &Arc::new(raw)).map(|(_, b)| b).map_err(|err| classify(&format!("{label}: {err}"), "convert"))
+    };
+    let bytes = if parts.len() == 1 && parts[0].2.is_none() {
+        match parts.pop().map(|p| p.1) {
+            Some(Part::Made(b)) => b,
+            Some(Part::File(path)) => read_file(&labels[0], &path, &e.auto.session)?,
+            None => Arc::default(),
+        }
     } else {
-        let labels: Vec<String> = parts.iter().map(|p| p.0.clone()).collect();
-        let named: Vec<(String, Arc<Vec<u8>>)> = parts
-            .into_iter()
-            .map(|(l, b)| (format!("{}.pdf", Path::new(&l).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(l)), b))
-            .collect();
-        let _ = labels;
-        e.auto.session.combine(&named).map_err(|err| classify(&err.to_string(), "convert"))?
+        enum Pull {
+            Edit(pdfcraft_engine::EditError),
+            Whiq(WhiqError),
+        }
+        impl From<pdfcraft_engine::EditError> for Pull {
+            fn from(e: pdfcraft_engine::EditError) -> Self {
+                Pull::Edit(e)
+            }
+        }
+        let session = &e.auto.session;
+        let total = parts.len() as u64;
+        ctx.stage_counting("combining", total, "files");
+        let pulled = parts.into_iter().enumerate().map(|(k, (label, part, range))| -> Result<pdfcraft_engine::CombineSource, Pull> {
+            ctx.check().map_err(Pull::Whiq)?;
+            ctx.step(k as u64);
+            let b = match part {
+                Part::Made(b) => b,
+                Part::File(path) => read_file(&label, &path, session).map_err(Pull::Whiq)?,
+            };
+            // the bookmark of each file is its name without the extension
+            let title = format!("{}.pdf", Path::new(&label).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| label.clone()));
+            Ok((title, b, range))
+        });
+        match session.combine_each(pulled) {
+            Ok(Some(b)) => b,
+            Ok(None) => return Err(WhiqError::invalid("nothing to convert", "give inputs (files), markdown or html")),
+            Err(Pull::Whiq(w)) => return Err(w),
+            Err(Pull::Edit(err)) => return Err(classify(&err.to_string(), "convert")),
+        }
     };
     crate::paths::write_atomic(&target, &bytes).map_err(|err| classify(&err.to_string(), "convert"))?;
     e.wrote(&target);
@@ -1370,8 +1420,8 @@ pub fn convert(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> 
         let _ = e.tool("doc_set_info", json!({"doc": id, "key": "Title", "value": t}));
     }
     let pages = e.doc(id).map(|d| d.info.pages.len()).unwrap_or(0);
-    let mut v =
-        json!({"path": target.to_string_lossy(), "bytes": bytes.len(), "pages": pages, "document": handle(id), "title": title, "notes": notes});
+    let mut v = json!({"path": target.to_string_lossy(), "bytes": bytes.len(), "pages": pages, "document": handle(id), "title": title, "notes": notes,
+        "sources": labels});
     if !renamed.is_empty() {
         v["previous_files_renamed"] = json!(renamed);
     }

@@ -1,4 +1,4 @@
-//! `render_preview`: a window of pages for the platform's preview pane — vector SVG with an
+//! `render`: a window of pages (the platform's preview pane renders with it too) — vector SVG with an
 //! invisible selectable text layer (default), or PNG. Only the pages asked for are drawn.
 
 use std::sync::Arc;
@@ -42,7 +42,7 @@ pub fn render_preview(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<
     let out_dir = match a.get("out_dir").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
         Some(d) => {
             let (dir, _) = e.resolve_output(d, true)?;
-            std::fs::create_dir_all(&dir).map_err(|err| classify(&format!("{}: {err}", dir.display()), "render_preview"))?;
+            std::fs::create_dir_all(&dir).map_err(|err| classify(&format!("{}: {err}", dir.display()), "render"))?;
             Some(dir)
         }
         None => None,
@@ -61,7 +61,7 @@ pub fn render_preview(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<
         let (w, h, rot) = sizes.get(p).copied().unwrap_or((0.0, 0.0, 0));
         let mut entry = json!({"page": p + 1, "width": w, "height": h, "rotation": rot});
         let (bytes, ext): (Vec<u8>, &str) = if png {
-            let r = e.auto.renderer(DocId(id)).map_err(|err| classify(&err.to_string(), "render_preview"))?;
+            let r = e.auto.renderer(DocId(id)).map_err(|err| classify(&err.to_string(), "render"))?;
             let shot = r.render(RenderRequest { page: p, scale: (dpi / 72.0) as f32, ..Default::default() });
             if let Some(err) = shot.error {
                 entry["error"] = json!(err);
@@ -69,7 +69,7 @@ pub fn render_preview(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<
                 done += 1;
                 continue;
             }
-            let data = crate::encode_png(shot.width, shot.height, &shot.rgba).map_err(|err| classify(&err.to_string(), "render_preview"))?;
+            let data = crate::encode_png(shot.width, shot.height, &shot.rgba).map_err(|err| classify(&err.to_string(), "render"))?;
             entry["pixels"] = json!([shot.width, shot.height]);
             // (item 26, fault I2: the dpi drawn is said — the renderer holds a page to 8,192 px a side and 64 MP, so a large page is drawn
             // at less than asked; the asked dpi was reported)
@@ -117,7 +117,7 @@ pub fn render_preview(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<
                 // (item 26, fault I4: a page file over an existing one keeps the OLD_ copy, as every other write; it was replaced)
                 let (file, kept) = e.resolve_output(&dir.join(format!("{stem}_p{:04}.{ext}", p + 1)).to_string_lossy(), overwrite)?;
                 renamed.extend(kept);
-                crate::paths::write_atomic(&file, &bytes).map_err(|err| classify(&err.to_string(), "render_preview"))?;
+                crate::paths::write_atomic(&file, &bytes).map_err(|err| classify(&err.to_string(), "render"))?;
                 e.wrote(&file);
                 entry["path"] = json!(file.to_string_lossy());
                 entry["bytes"] = json!(bytes.len());
@@ -145,7 +145,7 @@ pub fn render_preview(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<
         v["next_page"] = json!(selection.get(next).map(|p| p + 1));
         v["total"] = json!(selection.len());
         v["next_step"] = json!(format!(
-            "{} of {} pages fit in this answer; call render_preview again with the same arguments and continue_from: {next}",
+            "{} of {} pages fit in this answer; call render again with the same arguments and continue_from: {next}",
             next,
             selection.len()
         ));

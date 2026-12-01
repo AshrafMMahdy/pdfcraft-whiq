@@ -152,7 +152,7 @@ pub fn classify(msg: &str, tool: &str) -> WhiqError {
     }
     WhiqError::failed(
         msg,
-        format!("read the reason, fix the arguments of {tool} and call it again; list_operations shows every operation's arguments"),
+        format!("read the reason, fix the arguments of {tool} and call it again; list_commands gives every command's parameters"),
     )
 }
 
@@ -218,22 +218,21 @@ pub fn closest<'a>(wanted: &str, candidates: impl IntoIterator<Item = &'a str>, 
 
 /// Short aliases every craft engine answers to.
 pub fn tool_alias(name: &str) -> Option<&'static str> {
+    // (item 29.9) synonyms only: a removed tool's name is no alias (owner 2026-11-14)
     Some(match name {
         "status" => "server_status",
-        "jobs" => "list_jobs",
         "job" => "job_status",
         "stop" => "cancel",
-        "open" | "open_pdf" | "doc_open" => "open_document",
-        "save" | "save_pdf" | "doc_save" => "save_document",
-        "close" | "close_pdf" | "doc_close" => "close_document",
-        "new" | "new_pdf" | "create" => "new_document",
-        "info" | "metadata" | "doc_info" => "document_info",
-        "preview" | "render" | "render_page" | "render_pages" => "render_preview",
-        "extract_text" | "read_text" | "text" => "read",
-        "batch" | "edit_batch" | "edits" => "edit",
-        "operations" | "ops" => "list_operations",
-        "recognize" | "recognize_text" => "ocr",
-        "merge" => "combine",
+        "open_pdf" | "doc_open" => "open",
+        "save_pdf" | "doc_save" => "save",
+        "close_pdf" | "doc_close" => "close",
+        "new_pdf" | "create" => "new",
+        "info" | "metadata" | "doc_info" => "inspect",
+        "preview" | "render_page" | "render_pages" => "render",
+        "extract_text" | "read_text" => "export_markdown",
+        "edit_batch" => "batch",
+        "command" | "run" | "run_command" => "execute",
+        "merge" => "convert",
         _ => return None,
     })
 }
@@ -256,9 +255,9 @@ const SYNONYMS: &[(&str, &str)] = &[
     ("page", "pages"),
     ("page_range", "pages"),
     ("range", "pages"),
-    ("operations", "ops"),
-    ("steps", "ops"),
-    ("edits", "ops"),
+    ("operations", "commands"),
+    ("steps", "commands"),
+    ("edits", "commands"),
     ("sources", "inputs"),
     ("files", "inputs"),
     ("paths", "inputs"),

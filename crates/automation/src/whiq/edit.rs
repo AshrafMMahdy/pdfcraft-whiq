@@ -1,10 +1,10 @@
-//! `edit`: many operations on one document in one call, all or nothing (or keep_going), and
-//! `list_operations`, the catalogue of what an operation can be.
+//! The command door (WHIQ item 29.9): `execute` runs one command on a document, `batch` many, all or nothing (or keepGoing), and
+//! `list_commands` lists them.
 //!
-//! An operation is a named one (`rotate`, `redact`, `fill_form`…, mapped to the automation tool
-//! that does it) or any automation tool by its own name, with that tool's arguments. The
-//! document is given once for the batch. Input files are named `file` (or `files`), so the
-//! platform knows which arguments to stage; output files and folders resolve in the write root.
+//! A command is a named one (`rotate`, `redact`, `fill_form`…, mapped to the automation tool that does it, with what it adds), `search`
+//! and `ocr`, or any other automation tool by its own name, with that tool's arguments. An automation tool a named command runs is
+//! that command (one name for one action). Input files are named `file` (or `files`), so the platform knows which arguments to
+//! stage; output files and folders resolve in the write root.
 
 use serde_json::{Map, Value, json};
 
@@ -37,8 +37,7 @@ const NAMED: &[(&str, &str, &str)] = &[
         "comment_add",
         "Add a comment: type (note, highlight, underline, strikeout, squiggly, rectangle, oval, line, arrow, textbox, stamp, cloud, callout, ink…), page, rect | at | find, contents, color.",
     ),
-    ("highlight", "comment_add", "Highlight text: find (every match) or quads, on page (optional), color."),
-    ("delete_comment", "comment_delete", "Delete a comment (id, or page and index from list_content kind comments)."),
+    ("delete_comment", "comment_delete", "Delete a comment (id, or page and index from inspect kind comments)."),
     ("redact", "redact_mark", "Redact: find | words | pattern | rect with page; apply (default true) removes the content for good."),
     ("watermark", "doc_watermark", "Watermark pages with text, or a picture from file; opacity, rotation, scale, behind."),
     ("header_footer", "doc_header_footer", "Header/footer text (header_left … footer_right, <<1>> page number tokens) on pages."),
@@ -52,7 +51,16 @@ const NAMED: &[(&str, &str, &str)] = &[
     ("flatten", "doc_flatten", "Merge comments and/or form fields into the page content."),
     ("protect", "doc_protect", "Encrypt: open_password and/or permissions_password with printing/changes/copy."),
     ("unprotect", "doc_unprotect", "Remove the document's security (needs the permissions password it was opened with)."),
-    ("ocr", "ocr_recognize", "Recognise text on pages (searchable invisible layer)."),
+    (
+        "ocr",
+        "ocr_recognize",
+        "Recognise the text of pages (default: every page without a text layer; skip_text_pages: false reads all; dpi) and add it as an invisible text layer over the page image, page by page: stopped, it keeps the pages read and names the rest (continue_with); in a batch a stop puts the document back.",
+    ),
+    (
+        "search",
+        "text_find",
+        "Find a phrase (case-insensitive, whitespace-normalised): every match in page order with its page and rectangles in points from the top-left of the displayed page, and the line it is on. query; limit (default 500); start_page and skip from next to continue.",
+    ),
     ("attach", "attachment_add", "Attach file to the document (name, description)."),
     ("undo", "edit_undo", "Undo the last change."),
 ];
@@ -75,6 +83,11 @@ const INPUT_PATH_TOOLS: &[&str] = &[
 
 /// Arguments that are 1-based page lists in the automation tools.
 const PAGE_LISTS: &[&str] = &["pages", "before", "from_pages"];
+
+/// The command that runs automation tool `tool` (its own name when no named command does).
+pub fn command_name(tool: &str) -> &str {
+    NAMED.iter().find(|(_, t, _)| *t == tool).map_or(tool, |(c, ..)| *c)
+}
 
 fn named(op: &str) -> Option<&'static str> {
     NAMED.iter().find(|(n, ..)| *n == op).map(|(_, t, _)| *t)
@@ -107,51 +120,122 @@ fn op_alias(op: &str) -> &str {
         "stamp_watermark" | "add_watermark" => "watermark",
         "encrypt" | "password" => "protect",
         "decrypt" => "unprotect",
-        "recognize" => "ocr",
+        "recognize" | "recognize_text" => "ocr",
+        "find" | "find_text" => "search",
         "attachment" => "attach",
         other => other,
     }
 }
 
-pub fn edit(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
+/// The commands that only read (the platform's Plan mode lets them through): `search` and the automation tools that only read.
+pub fn read_commands() -> Vec<String> {
+    let mut v = vec!["search".to_string()];
+    v.extend(crate::tools::tools().iter().filter(|d| d.read_only && !NAMED.iter().any(|(_, t, _)| *t == d.name)).map(|d| d.name.to_string()));
+    v
+}
+
+/// A command as given: `{command, params}` (anything else refused in words).
+fn command_of(i: usize, c: &Value) -> Res<(String, Map<String, Value>)> {
+    let shape = || WhiqError::invalid(format!("commands[{i}] is not a command"), "each command is {command: name, params: {…}}; list_commands names them");
+    let o = c.as_object().ok_or_else(shape)?;
+    let name = match o.get("command") {
+        Some(Value::String(n)) if !n.trim().is_empty() => n.clone(),
+        Some(v) if !v.is_string() => return Err(WhiqError::invalid(format!("`command` takes a text, and {v} was sent"), "name the command (list_commands)")),
+        _ => return Err(shape()),
+    };
+    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "command" | "params")) {
+        return Err(WhiqError::invalid(format!("`{k}` is not part of a command (only command and params)"), "put the command's arguments in `params`"));
+    }
+    let params = match o.get("params") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(p)) => p.clone(),
+        Some(v) => return Err(WhiqError::invalid(format!("`params` takes an object, and {v} was sent"), "send the command's parameters as {name: value}")),
+    };
+    Ok((name, params))
+}
+
+/// `execute`: one command. Its answer is the command's own, with the document it acted on. An `ocr` run alone keeps the pages it read
+/// when it is stopped (as the tool it was did); any other command that fails leaves nothing of itself.
+pub fn execute(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
+    let mut c = Map::new();
+    for k in ["command", "params"] {
+        if let Some(v) = a.get(k) {
+            c.insert(k.into(), v.clone());
+        }
+    }
+    let (raw, params) = command_of(0, &Value::Object(c))?;
     let id = e.target(a, None)?;
-    let ops = a.get("ops").and_then(Value::as_array).cloned().unwrap_or_default();
-    if ops.is_empty() {
+    if op_alias(&squash(&raw)) == "ocr" {
+        let mut oa = params;
+        oa.insert("document".into(), json!(handle(id)));
+        return e.ocr(&oa, ctx);
+    }
+    e.batch = e.auto.session.batch_checkpoint(DocId(id)).map(|c| (id, c));
+    ctx.stage("running the command", 1);
+    let outcome = ctx.check().and_then(|()| run_op(e, id, &raw, params, ctx));
+    let v = match outcome {
+        Ok(v) => v,
+        Err(err) => {
+            let rolled = restore(e);
+            return Err(err.with("rolled_back", rolled));
+        }
+    };
+    e.batch = None;
+    let mut v = if v.is_object() { v } else { json!({"result": v}) };
+    if let Some(o) = v.as_object_mut() {
+        o.entry("document").or_insert(json!(handle(id)));
+    }
+    Ok(v.into())
+}
+
+/// `batch`: many commands on one document, all or nothing unless keepGoing.
+pub fn batch(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
+    let id = e.target(a, None)?;
+    let commands = a.get("commands").and_then(Value::as_array).cloned().unwrap_or_default();
+    if commands.is_empty() {
         return Err(WhiqError::invalid(
-            "ops is empty",
-            "give ops: [{op: \"rotate\", pages: \"1-3\", degrees: 90}, …]; list_operations shows them all",
+            "commands is empty",
+            "give commands: [{command: \"rotate\", params: {pages: \"1-3\", degrees: 90}}, …]; list_commands names them",
         ));
     }
-    let keep_going = a.get("keep_going").and_then(Value::as_bool).unwrap_or(false);
+    let keep_going = a.get("keepGoing").and_then(Value::as_bool).unwrap_or(false);
     // Kept on the engine, not here, so a panic mid-batch puts the document back too.
     e.batch = e.auto.session.batch_checkpoint(DocId(id)).map(|c| (id, c));
-    ctx.stage("applying operations", ops.len() as u64);
+    ctx.stage("running the commands", commands.len() as u64);
     let mut results: Vec<Value> = Vec::new();
     let mut applied = 0usize;
     let mut failed = 0usize;
-    for (i, op) in ops.iter().enumerate() {
-        let name = op.get("op").and_then(Value::as_str).unwrap_or("").to_string();
+    for (i, c) in commands.iter().enumerate() {
+        let label = c.get("command").and_then(Value::as_str).unwrap_or("").to_string();
         if let Err(err) = ctx.check() {
             let rolled = restore(e);
             return Err(err.with("stopped_at", i).with("results", json!(results)).with("rolled_back", rolled));
         }
-        let outcome = match op.as_object() {
-            Some(o) => run_op(e, id, o, ctx),
-            None => Err(WhiqError::invalid(format!("ops[{i}] is not an object"), "each op is {op: name, …arguments}")),
-        };
+        let outcome = command_of(i, c).and_then(|(raw, params)| {
+            if op_alias(&squash(&raw)) == "ocr" {
+                let mut oa = params;
+                oa.insert("document".into(), json!(handle(id)));
+                e.ocr(&oa, ctx).map(|r| r.value)
+            } else {
+                run_op(e, id, &raw, params, ctx)
+            }
+        });
         match outcome {
             Ok(v) => {
                 applied += 1;
-                results.push(json!({"index": i, "op": name, "status": "applied", "result": v}));
+                results.push(json!({"index": i, "command": label, "status": "applied", "result": v}));
             }
-            Err(err) if keep_going => {
+            Err(err) if keep_going && err.code != code::CANCELLED => {
                 failed += 1;
-                results.push(json!({"index": i, "op": name, "status": "failed", "error": err.object()}));
+                results.push(json!({"index": i, "command": label, "status": "failed", "error": err.object()}));
             }
             Err(err) => {
                 let rolled = restore(e);
-                let reason =
-                    format!("op {i} ({name}) failed: {}{}", err.reason, if rolled { "; the document is as it was before this call" } else { "" });
+                let reason = format!(
+                    "command {i} ({label}) failed: {}{}",
+                    err.reason,
+                    if rolled { "; the document is as it was before this call" } else { "" }
+                );
                 let mut out = WhiqError::new(err.code, reason, err.next_step.clone());
                 out.details = err.details.clone();
                 return Err(out.with("failed_at", i).with("results", json!(results)).with("rolled_back", rolled));
@@ -159,18 +243,10 @@ pub fn edit(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
         }
         ctx.step((i + 1) as u64);
     }
-    let mut v = json!({"document": handle(id), "applied": applied, "failed": failed, "results": results});
-    if let Some(p) = a.get("save_to").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-        let mut sa = Map::new();
-        sa.insert("document".into(), json!(handle(id)));
-        sa.insert("path".into(), json!(p));
-        sa.insert("overwrite".into(), a.get("overwrite").cloned().unwrap_or(json!(false)));
-        let saved = e.call("save_document", &sa, ctx)?;
-        v["saved"] = saved.value;
-    }
-    // Done (and saved, if asked): nothing to put back any more.
+    // Done: nothing to put back any more.
     e.batch = None;
     let s = e.summary(id);
+    let mut v = json!({"document": handle(id), "applied": applied, "failed": failed, "results": results});
     v["pages"] = s.get("pages").cloned().unwrap_or(Value::Null);
     v["dirty"] = s.get("dirty").cloned().unwrap_or(Value::Null);
     v["summary"] = s;
@@ -207,19 +283,35 @@ fn fix_pages(args: &mut Map<String, Value>, count: usize, schema_props: Option<&
     Ok(())
 }
 
-fn run_op(e: &mut Engine, id: u64, op: &Map<String, Value>, ctx: &Ctx) -> Res<Value> {
-    let raw =
-        op.get("op").and_then(Value::as_str).ok_or_else(|| WhiqError::invalid("an op has no `op` name", "each op is {op: name, …arguments}"))?;
+fn run_op(e: &mut Engine, id: u64, raw: &str, params: Map<String, Value>, ctx: &Ctx) -> Res<Value> {
     let name = squash(raw);
     let name = op_alias(&name).to_string();
     if name == "__panic" && e.settings.test_hooks {
         super::engine::test_hook_panic("edit");
     }
+    // An automation tool a named command runs is that command: one name for one action (item 29.9).
+    if let Some((cmd, ..)) = NAMED.iter().find(|(_, t, _)| *t == name) {
+        return Err(WhiqError::invalid(format!("`{name}` is the command `{cmd}`"), format!("run {cmd} (list_commands with name: \"{cmd}\" gives its parameters)")));
+    }
     let count = e.doc(id)?.info.pages.len();
-    let mut args: Map<String, Value> =
-        op.iter().filter(|(k, _)| k.as_str() != "op" && k.as_str() != "caller").map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut args: Map<String, Value> = params.into_iter().filter(|(k, _)| k.as_str() != "caller").collect();
     match name.as_str() {
         "set_metadata" => return set_metadata(e, id, &args),
+        "search" => {
+            if args.get("query").and_then(Value::as_str).is_none_or(|q| q.is_empty()) {
+                return Err(WhiqError::invalid("search needs `query`", "e.g. {command: \"search\", params: {query: \"total\"}}"));
+            }
+            let mut t = json!({"doc": id});
+            for (k, v) in args {
+                t[k] = v;
+            }
+            ctx.stage("searching", 1);
+            let mut v = e.tool("text_find", t)?;
+            if let Some(o) = v.as_object_mut() {
+                o.insert("document".into(), json!(handle(id)));
+            }
+            return Ok(v);
+        }
         "redact" => {
             // AGREED LIMIT (owner, 2026-11-28): a redact op applies (removes the content) unless apply: false, said in the description — why: item 26 rule 4,
             // "Defaults - agreed" — the reference program's own default.
@@ -231,13 +323,10 @@ fn run_op(e: &mut Engine, id: u64, op: &Map<String, Value>, ctx: &Ctx) -> Res<Va
             }
             return Ok(marked);
         }
-        "highlight" => {
-            args.entry("type").or_insert(json!("highlight"));
-        }
         _ => {}
     }
     // A text markup found by `find` without a page: every page the text is on.
-    let markup = matches!(name.as_str(), "highlight" | "annotate" | "comment_add");
+    let markup = name == "annotate";
     if markup && !args.contains_key("page") && args.get("find").and_then(Value::as_str).is_some() {
         let find = args.get("find").cloned().unwrap_or(Value::Null);
         // AGREED LIMIT (owner, 2026-11-28): a markup by text marks the first 100,000 matches; the op's result says when there were more — why: item 26 rule 5 —
@@ -253,7 +342,7 @@ fn run_op(e: &mut Engine, id: u64, op: &Map<String, Value>, ctx: &Ctx) -> Res<Va
             return Err(WhiqError::new(
                 code::NOT_FOUND,
                 format!("the text {find} is not in the document"),
-                "search for it first (search) and pass the words exactly as they are on the page",
+                "find it first (the command search) and pass the words exactly as they are on the page",
             ));
         }
         let mut done = Vec::new();
@@ -439,27 +528,38 @@ fn set_metadata(e: &mut Engine, id: u64, args: &Map<String, Value>) -> Res<Value
     Ok(json!({"set": set}))
 }
 
-pub fn list_operations(a: &Map<String, Value>) -> Value {
+/// `list_commands`: the named commands (with the automation tool each runs), search and ocr, and every other automation tool that
+/// changes a document; `name` gives one command's full parameter schema.
+pub fn list_commands(a: &Map<String, Value>) -> Value {
     let all = crate::tools::tools();
+    let covered = |tool: &str| NAMED.iter().any(|(_, t, _)| *t == tool);
     if let Some(n) = a.get("name").and_then(Value::as_str) {
         let n = squash(n);
         let n = op_alias(&n);
+        if let Some((cmd, ..)) = NAMED.iter().find(|(_, t, _)| *t == n) {
+            return json!({"error": format!("`{n}` is the command `{cmd}`"), "next_step": format!("list_commands with name: \"{cmd}\"")});
+        }
         let tool = named(n).unwrap_or(n);
         if let Some(d) = all.iter().find(|d| d.name == tool) {
-            return json!({"op": n, "tool": d.name, "title": d.title, "description": d.description, "input_schema": d.input_schema, "read_only": d.read_only, "destructive": d.destructive,
-                          "note": "pass the arguments beside op; doc is filled in by edit; input files go in `file`"});
+            let mut v = json!({"command": n, "title": d.title, "description": NAMED.iter().find(|(c, ..)| *c == n).map_or(d.description, |(_, _, desc)| *desc),
+                               "params": d.input_schema, "read_only": d.read_only, "destructive": d.destructive,
+                               "note": "pass the parameters in params; the document is the call's; input files go in `file`"});
+            if n == "ocr" {
+                v["params"] = json!({"type": "object", "properties": {"pages": {"type": ["string", "integer", "array"]}, "dpi": {"type": "number", "minimum": 72, "maximum": 600}, "skip_text_pages": {"type": "boolean"}}});
+            }
+            return v;
         }
         let mut names: Vec<&str> = NAMED.iter().map(|(x, ..)| *x).collect();
-        names.extend(all.iter().map(|d| d.name));
-        return json!({"error": format!("no operation named {n:?}"), "closest": closest(n, names, 5)});
+        names.extend(all.iter().filter(|d| !covered(d.name)).map(|d| d.name));
+        return json!({"error": format!("no command named {n:?}"), "closest": closest(n, names, 5)});
     }
     let q = a.get("query").and_then(Value::as_str).map(str::to_lowercase);
     let hit = |name: &str, desc: &str| q.as_ref().is_none_or(|q| q.split_whitespace().all(|w| name.contains(w) || desc.to_lowercase().contains(w)));
-    let named_ops: Vec<Value> = NAMED.iter().filter(|(n, _, d)| hit(n, d)).map(|(n, t, d)| json!({"op": n, "tool": t, "description": d})).collect();
-    let tools: Vec<Value> = all
-        .iter()
-        .filter(|d| !d.read_only && hit(d.name, d.description))
-        .map(|d| json!({"op": d.name, "title": d.title, "description": d.description, "arguments": d.input_schema.get("properties").and_then(Value::as_object).map(|p| p.keys().filter(|k| *k != "doc").cloned().collect::<Vec<_>>()).unwrap_or_default()}))
-        .collect();
-    json!({"named": named_ops, "tools": tools, "next_step": "list_operations with name: <op> gives one operation's full input schema"})
+    let mut commands: Vec<Value> = NAMED.iter().filter(|(n, _, d)| hit(n, d)).map(|(n, _, d)| json!({"command": n, "description": d})).collect();
+    commands.extend(
+        all.iter()
+            .filter(|d| !d.read_only && !covered(d.name) && hit(d.name, d.description))
+            .map(|d| json!({"command": d.name, "description": d.description, "params": d.input_schema.get("properties").and_then(Value::as_object).map(|p| p.keys().filter(|k| *k != "doc").cloned().collect::<Vec<_>>()).unwrap_or_default()})),
+    );
+    json!({"commands": commands, "next_step": "list_commands with name: <command> gives its full parameter schema"})
 }

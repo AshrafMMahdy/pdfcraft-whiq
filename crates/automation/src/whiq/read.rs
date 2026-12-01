@@ -1,4 +1,4 @@
-//! `read`: pages as structured text, in windows, with OCR for pages that have no text layer.
+//! `export_markdown`: pages as structured text, in windows, with OCR for pages that have no text layer.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::Ordering;
@@ -69,7 +69,7 @@ pub fn read(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
         // Whether to go on to the next window (false: the byte budget is spent).
         let ran = std::panic::catch_unwind(AssertUnwindSafe(|| -> Res<bool> {
             ctx.check()?;
-            let texts = e.auto.page_texts(DocId(id), window).map_err(|err| super::contract::classify(&err.to_string(), "read"))?;
+            let texts = e.auto.page_texts(DocId(id), window).map_err(|err| super::contract::classify(&err.to_string(), "export_markdown"))?;
             let md = if markdown {
                 let (pages, _) = e.doc(id)?.export_pages_window(window, false);
                 pdfcraft_export::markdown_pages(&pages)
@@ -79,7 +79,7 @@ pub fn read(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
             for (k, &p) in window.iter().enumerate() {
                 ctx.check()?;
                 if fail_after == Some(done as u64) {
-                    return Err(WhiqError::failed("test hook: a failure in read", "call read again"));
+                    return Err(WhiqError::failed("test hook: a failure in export_markdown", "call export_markdown again"));
                 }
                 if panic_after == Some(done as u64) {
                     super::engine::test_hook_panic("read");
@@ -155,7 +155,7 @@ pub fn read(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
             Err(p) if done == 0 => std::panic::resume_unwind(p),
             Err(p) => {
                 let msg = p.downcast_ref::<&str>().map(ToString::to_string).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "panic".into());
-                stopped = Some(("panic", Some(WhiqError::new(code::INTERNAL, format!("read failed inside the engine: {msg}"), "call read again"))));
+                stopped = Some(("panic", Some(WhiqError::new(code::INTERNAL, format!("export_markdown failed inside the engine: {msg}"), "call export_markdown again"))));
             }
         }
         break;
@@ -173,17 +173,17 @@ pub fn read(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
         let file = gone["recovered_path"].as_str().or_else(|| gone["original_path"].as_str());
         err.next_step = if gone["kept_open"] == json!(true) {
             format!(
-                "{} could not be released ({}); call read again with the same arguments and continue_from: {next} for the rest",
+                "{} could not be released ({}); call export_markdown again with the same arguments and continue_from: {next} for the rest",
                 handle(id),
                 gone["error"]["reason"].as_str().unwrap_or("its unsaved changes could not be saved")
             )
         } else if let Some(file) = file {
             format!(
-                "{} was closed so the next read starts clean: call read with path: {file:?} (instead of the document), the same pages and other arguments, and continue_from: {next} for the rest",
+                "{} was closed so the next read starts clean: call export_markdown with path: {file:?} (instead of the document), the same pages and other arguments, and continue_from: {next} for the rest",
                 handle(id)
             )
         } else {
-            format!("{} was closed and has no file to reopen; open it again and call read with continue_from: {next} for the rest", handle(id))
+            format!("{} was closed and has no file to reopen; open it again and call export_markdown with continue_from: {next} for the rest", handle(id))
         };
         released = Some(r);
     }
@@ -210,7 +210,7 @@ pub fn read(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
         v["continue_from"] = json!(next);
         v["next_page"] = json!(selection.get(next).map(|p| p + 1));
         v["total"] = json!(selection.len());
-        let again = format!("call read again with the same arguments and continue_from: {next} for the rest");
+        let again = format!("call export_markdown again with the same arguments and continue_from: {next} for the rest");
         v["next_step"] = json!(format!("pages {} of {} asked for were read; {again}", next, selection.len()));
         if let Some((why, err)) = stopped {
             let read = page_spec(&one_based(selection.get(from..next).unwrap_or_default()));
@@ -257,12 +257,12 @@ pub fn ocr_page(e: &mut Engine, id: u64, p: usize, dpi: f64) -> Res<String> {
             _ => wanted,
         }
     };
-    let r = e.auto.renderer(DocId(id)).map_err(|err| super::contract::classify(&err.to_string(), "read"))?;
+    let r = e.auto.renderer(DocId(id)).map_err(|err| super::contract::classify(&err.to_string(), "export_markdown"))?;
     let shot = r.render(RenderRequest { page: p, scale, ..Default::default() });
     if let Some(err) = shot.error {
         return Err(WhiqError::failed(format!("page {} could not be rendered for OCR: {err}", p + 1), "read the other pages; this one is damaged"));
     }
-    let lines = ocr.recognize(&shot.rgba, shot.width, shot.height).map_err(|err| super::contract::classify(&err.to_string(), "read"))?;
+    let lines = ocr.recognize(&shot.rgba, shot.width, shot.height).map_err(|err| super::contract::classify(&err.to_string(), "export_markdown"))?;
     // Recognised lines come in the order they were found: put them in reading order (columns one
     // after another) with the same cut the text layer's reading uses. Pixel boxes are y down.
     let h = shot.height as f64;

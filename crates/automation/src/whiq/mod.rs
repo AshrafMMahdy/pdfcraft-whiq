@@ -4,7 +4,7 @@
 //!
 //! - One worker thread owns the [`Automation`] session and runs one call at a time; the stdio
 //!   loop reads requests on its own thread and never waits on it. `server_status`, `job_status`,
-//!   `list_jobs` and `cancel` are answered at once, even mid-call.
+//!   and `cancel` are answered at once, even mid-call.
 //! - A call arriving while another runs waits at most `--busy-after-ms` (300), then answers
 //!   `busy` with `retry_after_ms`, `running` and the running job's id.
 //! - A call still running after `--job-after-ms` (15000) answers `{job_id, status: "running"}` and
@@ -93,10 +93,20 @@ impl Default for Settings {
 
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "PdfCraft is the platform's PDF engine. read a PDF (structured text: headings, Markdown tables; OCR for scanned pages), \
-search it (text_find positions), list_content (comments, fields, bookmarks, images, links, attachments), render_preview pages (SVG with a selectable \
-text layer, or PNG), edit it in batches (pages, forms, comments, redaction, watermarks, text, images, metadata, bookmarks), convert images / HTML / \
-Markdown / text to PDF, combine PDFs and ocr a scan into a searchable PDF. Documents are named by handles (doc-N). Every error names a next step.";
+const INSTRUCTIONS: &str = "PdfCraft is the platform's PDF engine. The tools: open {path} / new / convert make a document active and \
+answer its `document` handle — pass it as `document` to act on that document while others are open (default: the active one); save \
+writes it as PDF (in place, or to a path the document is on after); close frees one. inspect gives its properties, or with kind the \
+full list of its comments, fields, bookmarks, images, links, attachments, fonts, layers or pages; export_markdown reads its text \
+(headings, Markdown tables; OCR for scanned pages); render draws pages (SVG with a selectable text layer, or PNG to look at); convert \
+makes one PDF from PDFs, images, HTML, Markdown and text. Every change is a command, run with execute or many in one call with batch \
+(all or nothing unless keepGoing): rotate, delete_pages, move_pages, extract_pages, split, insert_file, crop, fill_form, annotate, \
+redact, watermark, header_footer, add_text, add_image, set_metadata, bookmark, label_pages, flatten, protect, attach, undo, search \
+(positions of a phrase), ocr (a searchable text layer for scanned pages) — list_commands names them all with their parameters. Paths \
+are inside the read and write roots (relative names are looked up there); a write never replaces an existing file silently: it \
+becomes OLD_<name> (overwrite: true replaces it). Answers: a failure says what to do next (`next_step`); `busy` means retry after \
+`retry_after_ms`; a long call answers with a `job_id` to poll with job_status (cancel stops it); server_status always answers. A \
+long answer is paged (`continue_from`) or kept whole in a file it names. `documents_touched` in an answer says which documents the \
+call opened, closed, saved or changed.";
 
 struct Job {
     tool: String,
@@ -524,12 +534,6 @@ fn call(shared: &Arc<Shared>, tx: &mpsc::Sender<Work>, id: Value, raw: &str, arg
     lock(&shared.state).calls += 1;
     match name.as_str() {
         "server_status" => return shared.reply(&id, with_warnings(ok_result(&server_status(shared), &[]), &warnings)),
-        "list_jobs" => {
-            let st = lock(&shared.state);
-            let jobs: Vec<Value> = st.jobs.iter().map(|(k, j)| job_summary(*k, j)).collect();
-            drop(st);
-            return shared.reply(&id, ok_result(&json!({"jobs": jobs}), &[]));
-        }
         "job_status" => return shared.reply(&id, job_status(shared, args.get("job_id"))),
         "cancel" => return shared.reply(&id, cancel(shared, args.get("job_id"))),
         _ => {}
@@ -590,7 +594,7 @@ fn starts_as_job(settings: &Settings, name: &str, args: &Map<String, Value>) -> 
     if args.get("async").and_then(Value::as_bool) == Some(true) {
         return true;
     }
-    if matches!(name, "open_document" | "read" | "render_preview" | "ocr" | "document_info" | "search" | "list_content")
+    if matches!(name, "open" | "export_markdown" | "render" | "inspect")
         && let Some(full) = args.get("path").and_then(Value::as_str).and_then(|p| resolve_inside_roots(settings, p))
         && std::fs::metadata(&full).is_ok_and(|m| m.len() >= settings.open_job_bytes)
     {
@@ -752,7 +756,7 @@ fn job_status(shared: &Shared, id: Option<&Value>) -> Value {
     };
     let Some(n) = parse_job(v).filter(|n| st.jobs.contains_key(n)) else {
         let ids: Vec<String> = st.jobs.keys().map(|k| job_name(*k)).collect();
-        return WhiqError::new(code::NOT_FOUND, format!("no job {v} (a finished job is forgotten once 500 newer ones have run)"), "list_jobs names the jobs of this process")
+        return WhiqError::new(code::NOT_FOUND, format!("no job {v} (a finished job is forgotten once 500 newer ones have run)"), "job_status without job_id lists the jobs of this process")
             .with("closest", json!(ids.iter().rev().take(5).collect::<Vec<_>>()))
             .result(&[]);
     };
@@ -795,7 +799,7 @@ fn cancel(shared: &Shared, id: Option<&Value>) -> Value {
     let target = match id.filter(|v| !v.is_null()) {
         Some(v) => match parse_job(v).filter(|n| st.jobs.contains_key(n)) {
             Some(n) => Some(n),
-            None => return WhiqError::new(code::NOT_FOUND, format!("no job {v} (a finished job is forgotten once 500 newer ones have run)"), "list_jobs names the jobs of this process").result(&[]),
+            None => return WhiqError::new(code::NOT_FOUND, format!("no job {v} (a finished job is forgotten once 500 newer ones have run)"), "job_status without job_id lists the jobs of this process").result(&[]),
         },
         None => st.running,
     };
@@ -859,7 +863,7 @@ fn server_status(shared: &Shared) -> Value {
 }
 
 /// Tools that page their own answers (by pages); every other answer is trimmed here.
-const SELF_PAGED: &[&str] = &["read", "render_preview"];
+const SELF_PAGED: &[&str] = &["export_markdown", "render"];
 
 fn skip_from(mut v: Value, from: usize) -> Value {
     if from == 0 {
@@ -897,7 +901,7 @@ fn search_page(mut v: Value, args: &Map<String, Value>) -> Value {
         o.insert(
             "next_step".into(),
             json!(format!(
-                "the answer was cut at {kept} of the {total} matches found to stay within the answer rule: call search again with start_page: {last} and skip: {next_skip} (next) for the rest"
+                "the answer was cut at {kept} of the {total} matches found to stay within the answer rule: run search again with start_page: {last} and skip: {next_skip} (next) for the rest"
             )),
         );
     }
@@ -920,7 +924,15 @@ fn worker_loop(auto: Automation, settings: Arc<Settings>, shared: &Shared, rx: &
                 engine.replaced_unreported.clear();
                 // (item 26 rule 5: what an earlier piece of work hit is not this call's)
                 let _ = pdfcraft_geom::limits::take();
+                // (item 29.9, S9) what the call does to the open documents, from them before and after it
+                let (marks, active) = (engine.marks(), engine.active_handle());
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.call(&name, &args, &ctx)));
+                // (the marks hold the working files as they were: let them go before anything else)
+                let docs_touched = engine::touched(&marks, &engine.marks(), active.as_deref(), engine.active_handle().as_deref());
+                drop(marks);
+                // a search run by execute pages by its own `next`, as the search tool did (item 26 blind review)
+                let search = name == "execute" && args.get("command").and_then(Value::as_str).is_some_and(|c| squash(c) == "search" || squash(c) == "find" || squash(c) == "find_text");
+                let search_args = args.get("params").and_then(Value::as_object).cloned().unwrap_or_default();
                 // (item 26 rule 5: the bounds this call hit are said with its warnings, on an error too)
                 let mut warnings = warnings;
                 warnings.extend(pdfcraft_geom::limits::take());
@@ -952,8 +964,11 @@ fn worker_loop(auto: Automation, settings: Arc<Settings>, shared: &Shared, rx: &
                         }
                         // (item 26, rules 2 and 3: a reading tool pages by size; any other tool lists 25 of a long list with its total and
                         // the file, and is never called again for the rest)
-                        if name == "search" {
-                            value = search_page(trim_result(value, max, 0, &name), &args);
+                        if let (Some(t), Some(o)) = (docs_touched.clone(), value.as_object_mut()) {
+                            o.insert("documents_touched".into(), t);
+                        }
+                        if search {
+                            value = search_page(trim_result(value, max, 0, "search"), &search_args);
                         } else if reads && !SELF_PAGED.contains(&name.as_str()) {
                             value = trim_result(skip_from(value, from), max, from, &name);
                         } else if !reads {
@@ -961,7 +976,14 @@ fn worker_loop(auto: Automation, settings: Arc<Settings>, shared: &Shared, rx: &
                         }
                         ("done", ok_result(&value, &images))
                     }
-                    Ok(Err(e)) => (if e.code == code::CANCELLED { "cancelled" } else { "failed" }, e.result(&warnings)),
+                    // a failed call names what it did all the same (a batch with keepGoing past a failure, an ocr stopped part way)
+                    Ok(Err(e)) => {
+                        let e = match docs_touched.clone() {
+                            Some(t) => e.with("documents_touched", t),
+                            None => e,
+                        };
+                        (if e.code == code::CANCELLED { "cancelled" } else { "failed" }, e.result(&warnings))
+                    }
                     Err(p) => {
                         // A panic is a bug: the call fails, the batch it was applying is put back,
                         // the documents it opened or changed are auto-saved and released (only
