@@ -619,7 +619,16 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                                 .text_left
                                 .checked_sub(t.len())
                                 .ok_or_else(|| EditError::Invalid("the page's text is too large to read".into()))?;
-                            text.push_str(&t);
+                            // A glyph standing for several right-to-left letters (lam-alef, whose
+                            // ToUnicode is "لإ") is drawn as one, in typing order within itself,
+                            // while the run around it is in drawing order: put its letters into
+                            // drawing order too, so the line's recovery to typing order keeps them
+                            // (WHIQ item 30: "الإنجاز" read as "اإلنجاز").
+                            if t.chars().nth(1).is_some() && t.chars().any(crate::bidi::is_rtl) && !t.chars().any(|c| c.is_ascii_alphabetic()) {
+                                text.push_str(&crate::bidi::to_visual(&t));
+                            } else {
+                                text.push_str(&t);
+                            }
                         }
                         None => decodable = false,
                     }

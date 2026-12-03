@@ -366,13 +366,23 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         if !block.rows.is_empty() {
             block.editor_text.push('\n');
         }
-        for &index in row {
+        // Read (not edited), a right-to-left row reads from its right end: its lines, each in
+        // typing order already, go right to left (WHIQ item 30: an Arabic row split where the
+        // style or an ActualText run changes was read in pieces, reversed).
+        let rtl = !mixed && {
+            let (r, l) = row.iter().filter_map(|i| lines.get(*i)).flat_map(|l| l.text.chars()).filter(|c| c.is_alphabetic()).fold((0, 0), |(r, l), c| {
+                if crate::bidi::is_rtl(c) { (r + 1, l) } else { (r, l + 1) }
+            });
+            r > l
+        };
+        let ordered: Vec<usize> = if rtl { row.iter().rev().copied().collect() } else { row.clone() };
+        for &index in &ordered {
             let Some(line) = lines.get(index) else { continue };
             // Some producers position separate words without encoding a space.
             if let Some(prev) = block.lines.last().filter(|i| row.contains(i)).and_then(|i| lines.get(*i))
                 && !row_text.ends_with(char::is_whitespace)
                 && !line.text.starts_with(char::is_whitespace)
-                && line.frame_rect()[0] - prev.frame_rect()[2] > line.size * 0.12
+                && (if rtl { prev.frame_rect()[0] - line.frame_rect()[2] } else { line.frame_rect()[0] - prev.frame_rect()[2] }) > line.size * 0.12
             {
                 row_text.push(' ');
                 block.editor_text.push(' ');
@@ -391,6 +401,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 block.text.push(' ');
             }
         }
+        let row_text = if rtl && ordered.len() > 1 { crate::bidi::paired_brackets(&row_text) } else { row_text };
         block.text.push_str(row_text.trim_matches(paragraph_separator));
         block.rect = union(block.rect, rect);
         block.rows.push(row.clone());

@@ -106,7 +106,7 @@ fn resolve_font_in_res(doc: &Document, res: &Dict, font_name: &[u8]) -> Option<(
     // A direct Type 3 font is refused during discovery, so none reaches the scan.
     let font_ref = font_obj.as_ref()?;
     let dict = doc.resolve(font_obj).as_dict()?.clone();
-    (dict.name(b"Subtype") == Some(b"Type3")).then_some((FontKey::Ref(font_ref), dict))
+    (crate::subtype(doc, &dict).as_deref() == Some(b"Type3")).then_some((FontKey::Ref(font_ref), dict))
 }
 
 fn resolve_extgstate_font(doc: &Document, res: &Dict, gs_name: &[u8]) -> Option<(FontKey, Dict)> {
@@ -116,7 +116,7 @@ fn resolve_extgstate_font(doc: &Document, res: &Dict, gs_name: &[u8]) -> Option<
     let font_obj = font_entry.first()?;
     let font_ref = font_obj.as_ref()?;
     let dict = doc.resolve(font_obj).as_dict()?.clone();
-    (dict.name(b"Subtype") == Some(b"Type3")).then_some((FontKey::Ref(font_ref), dict))
+    (crate::subtype(doc, &dict).as_deref() == Some(b"Type3")).then_some((FontKey::Ref(font_ref), dict))
 }
 
 #[derive(Default)]
@@ -318,7 +318,7 @@ fn scan_xobject(
     let Some(r) = xo.get(name).and_then(Object::as_ref) else { return Ok(()) };
     let obj = ctx.doc.get(r);
     let Object::Stream(s) = &*obj else { return Ok(()) };
-    if s.dict.name(b"Subtype") != Some(b"Form") {
+    if crate::subtype(ctx.doc, &s.dict).as_deref() != Some(b"Form") {
         return Ok(());
     }
     let form_own_res = s.dict.get(b"Resources").and_then(|ro| ctx.doc.resolve(ro).as_dict().cloned());
@@ -380,7 +380,7 @@ pub(crate) fn prune_type3_from_resources(doc: &Document, res: &mut Dict, content
         if let Some(font_obj) = fonts.get(&name) {
             let resolved = doc.resolve(font_obj);
             if let Some(d) = resolved.as_dict()
-                && d.name(b"Subtype") == Some(b"Type3")
+                && crate::subtype(doc, d).as_deref() == Some(b"Type3")
                 && !drawn_font_names.contains(&name)
             {
                 fonts.remove(&name);
@@ -516,7 +516,7 @@ fn reachable_form_holders(doc: &Document, holders: &[(ObjRef, Vec<ObjRef>)]) -> 
             }
             let object = doc.get(reference);
             let Object::Stream(form) = &*object else { continue };
-            if form.dict.name(b"Subtype") != Some(b"Form") {
+            if crate::subtype(doc, &form.dict).as_deref() != Some(b"Form") {
                 continue;
             }
             if let Some(r) = form.dict.get(b"Resources").and_then(|ro| doc.resolve(ro).as_dict().cloned()) {
@@ -538,7 +538,7 @@ fn collect_type3_fonts(doc: &Document, res: &Dict, t3_fonts: &mut HashMap<FontKe
     };
     let mut consider = |font_obj: &Object| -> Result<(), CosError> {
         if let Some(dict) = doc.resolve(font_obj).as_dict().cloned()
-            && dict.name(b"Subtype") == Some(b"Type3")
+            && crate::subtype(doc, &dict).as_deref() == Some(b"Type3")
         {
             let font_ref = font_obj.as_ref().ok_or_else(direct)?;
             t3_fonts.entry(FontKey::Ref(font_ref)).or_insert(dict);

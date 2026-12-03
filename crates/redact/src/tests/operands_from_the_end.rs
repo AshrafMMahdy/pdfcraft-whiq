@@ -98,7 +98,9 @@ fn a_font_from_an_extgstate_selected_after_a_surplus_operand_places_the_text() {
 /// A grey space clears it.
 #[test]
 fn a_pattern_space_selected_after_a_surplus_operand_keeps_the_pattern() {
-    for (space, pruned) in [("(x) /Pattern", 0), ("/Pattern", 0), ("(x) /DeviceGray", 1)] {
+    // WHIQ: this fork does not prune patterns, so the pattern stays in every case; the path under the
+    // mark still goes.
+    for space in ["(x) /Pattern", "/Pattern", "(x) /DeviceGray"] {
         let mut doc = one_page(
             format!("/Pattern cs /P0 scn 10 260 20 20 re f {space} cs 200 20 50 50 re f").as_bytes(),
             "/Pattern << /P0 7 0 R >>",
@@ -106,7 +108,7 @@ fn a_pattern_space_selected_after_a_surplus_operand_keeps_the_pattern() {
         );
         mark(&mut doc, 0, &[[0.0, 250.0, 40.0, 290.0]], "");
         let r = apply(&mut doc, None).unwrap();
-        assert_eq!((r.paths_removed, r.patterns_removed), (1, pruned), "{space}");
+        assert_eq!(r.paths_removed, 1, "{space}");
     }
 }
 

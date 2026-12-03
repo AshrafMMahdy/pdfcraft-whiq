@@ -170,6 +170,20 @@ pub(crate) fn annots_of(doc: &Document, page: &Dict) -> Vec<Object> {
     page.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default()
 }
 
+/// An object's `/Subtype` as readers take it: a reference to a name is that name (upstream #5849,
+/// #6750). Read straight (`Dict::name`), a mark, annotation, form or font whose `/Subtype` is a
+/// reference was passed over: a mark not applied, a form not entered, while the page still drew it.
+pub(crate) fn subtype(doc: &Document, d: &Dict) -> Option<Vec<u8>> {
+    d.get(b"Subtype").and_then(|s| doc.resolve(s).as_name().map(<[u8]>::to_vec))
+}
+
+/// The pop-up `d` names (`/Popup`), when it is one: it goes with `d` (upstream #5849). Anything
+/// else it might name is left alone.
+fn named_popup(doc: &Document, d: &Dict) -> Option<ObjRef> {
+    let r = d.reference(b"Popup")?;
+    doc.get(r).as_dict().is_some_and(|p| subtype(doc, p).as_deref() == Some(b"Popup")).then_some(r)
+}
+
 /// Every annotation the pages list. Compared before and after a removal, what is no longer listed
 /// leaves the structure tree too ([`tags::drop_object_refs`]).
 pub(crate) fn listed_annotations(doc: &Document) -> HashSet<ObjRef> {
@@ -190,14 +204,14 @@ pub(crate) fn marks_checked(doc: &Document) -> (Vec<Mark>, Vec<usize>) {
             let Some(r) = a.as_ref() else {
                 // A mark written in place has no object to find, apply or remove: refuse it
                 // rather than apply the others as if it were not there.
-                if doc.resolve(&a).as_dict().is_some_and(|d| d.name(b"Subtype") == Some(b"Redact")) {
+                if doc.resolve(&a).as_dict().is_some_and(|d| subtype(doc, d).as_deref() == Some(b"Redact")) {
                     unreadable.push(pi);
                 }
                 continue;
             };
             let obj = doc.get(r);
             let Some(d) = obj.as_dict() else { continue };
-            if d.name(b"Subtype") != Some(b"Redact") {
+            if subtype(doc, d).as_deref() != Some(b"Redact") {
                 continue;
             }
             let quads: Vec<f64> = d
@@ -436,24 +450,40 @@ fn apply_to(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, Redac
             let annots = annots_of(doc, &p.dict);
             let mut kept = Vec::with_capacity(annots.len());
             for a in &annots {
-                let Some(r) = a.as_ref() else {
-                    kept.push(a.clone());
-                    continue;
-                };
-                let obj = doc.get(r);
+                let obj = doc.resolve(a);
                 let Some(d) = obj.as_dict() else {
                     kept.push(a.clone());
                     continue;
                 };
-                let is_reply =
-                    d.get(b"IRT").and_then(Object::as_ref).is_some_and(|x| removed_everywhere.contains(&x)) && d.name(b"Subtype") != Some(b"Widget");
-                let is_popup = d.get(b"Parent").and_then(Object::as_ref).is_some_and(|x| removed_everywhere.contains(&x));
+                let is_reply = d.reference(b"IRT").is_some_and(|x| removed_everywhere.contains(&x)) && subtype(doc, d).as_deref() != Some(b"Widget");
+                let is_popup = d.reference(b"Parent").is_some_and(|x| removed_everywhere.contains(&x));
+                // An entry written in place (upstream #5849) has no reference to remove elsewhere:
+                // it goes from this list, and the pop-up it names goes with it.
+                let Some(r) = a.as_ref() else {
+                    if is_reply || is_popup {
+                        grew = true;
+                        if is_reply {
+                            report.annotations += 1;
+                        }
+                        if let Some(p) = named_popup(doc, d) {
+                            removed_everywhere.insert(p);
+                        }
+                    } else {
+                        kept.push(a.clone());
+                    }
+                    continue;
+                };
                 if removed_everywhere.contains(&r) || is_reply || is_popup {
                     if removed_everywhere.insert(r) {
                         grew = true;
                         if is_reply {
                             report.annotations += 1;
                         }
+                    }
+                    if let Some(p) = named_popup(doc, d)
+                        && removed_everywhere.insert(p)
+                    {
+                        grew = true;
                     }
                 } else {
                     kept.push(a.clone());
@@ -475,10 +505,33 @@ fn apply_to(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, Redac
     }
 
     // 3. Form fields with a widget under a mark (all their widgets go).
+    let mut deleted_fields: HashSet<ObjRef> = HashSet::new();
     for field in &doomed_fields {
         if pdfcraft_forms::fields(doc).iter().any(|f| f.obj == *field) {
             pdfcraft_forms::delete_field_object(doc, *field)?;
+            deleted_fields.insert(*field);
             report.fields += 1;
+        }
+    }
+    // A widget written in place (upstream #5849) is in no field's `/Kids`, so deleting the field
+    // leaves it listed, naming the field — and its value — through `/Parent`: it goes too.
+    if !deleted_fields.is_empty() {
+        for p in pdfcraft_model::pages(doc) {
+            let annots = annots_of(doc, &p.dict);
+            let kept: Vec<Object> = annots
+                .iter()
+                .filter(|a| a.as_ref().is_some() || !doc.resolve(a).as_dict().and_then(|d| d.reference(b"Parent")).is_some_and(|f| deleted_fields.contains(&f)))
+                .cloned()
+                .collect();
+            if kept.len() != annots.len() {
+                doc.update_dict(p.obj, |d| {
+                    if kept.is_empty() {
+                        d.remove(b"Annots");
+                    } else {
+                        d.set(b"Annots".to_vec(), Object::Array(kept));
+                    }
+                })?;
+            }
         }
     }
 
@@ -659,11 +712,37 @@ fn remove_page_annotations(
     // 2. Annotations: the marks, and whatever lies under them (with their pop-ups).
     let annots = annots_of(doc, &doc.get(page.obj).as_dict().cloned().unwrap_or_default());
     let mut removed: Vec<ObjRef> = Vec::new();
-    for a in &annots {
-        let Some(r) = a.as_ref() else { continue };
-        let obj = doc.get(r);
+    // Entries written in place (a dictionary in `/Annots`, not a reference) under a mark, by
+    // position: their `/Contents` stays in the file for as long as the page lists them (upstream
+    // #5849). A mark written in place was refused before anything changed.
+    let mut inline_gone = vec![false; annots.len()];
+    for (i, a) in annots.iter().enumerate() {
+        let obj = doc.resolve(a);
         let Some(d) = obj.as_dict() else { continue };
-        let subtype = d.name(b"Subtype").unwrap_or(b"");
+        let kind = subtype(doc, d).unwrap_or_default();
+        let Some(r) = a.as_ref() else {
+            if kind != b"Redact"
+                && kind != b"Popup"
+                && rect_of(doc, d.get(b"Rect")).is_some_and(|b| rects.iter().any(|x| pdfcraft_content::overlaps(*x, b, 0.0)))
+            {
+                inline_gone[i] = true;
+                if kind == b"Widget" {
+                    // Its field goes, as a referenced widget's does; the field's widgets with it.
+                    if let Some(field) = d.reference(b"Parent")
+                        && !doomed_fields.contains(&field)
+                    {
+                        doomed_fields.push(field);
+                    }
+                } else {
+                    report.annotations += 1;
+                }
+                if let Some(p) = named_popup(doc, d) {
+                    removed_everywhere.insert(p);
+                }
+            }
+            continue;
+        };
+        let subtype = kind.as_slice();
         if subtype == b"Redact" {
             if page_marks.iter().any(|m| m.obj == r) {
                 removed.push(r);
@@ -696,7 +775,7 @@ fn remove_page_annotations(
         .filter_map(|r| {
             let obj = doc.get(r);
             let d = obj.as_dict()?;
-            (d.name(b"Subtype") != Some(b"Widget")).then_some(())?;
+            (subtype(doc, d).as_deref() != Some(b"Widget")).then_some(())?;
             Some((r, d.get(b"IRT").and_then(Object::as_ref)?))
         })
         .collect();
@@ -722,6 +801,9 @@ fn remove_page_annotations(
     }
     let kept: Vec<Object> = annots
         .into_iter()
+        .zip(inline_gone)
+        .filter(|(_, gone)| !gone)
+        .map(|(a, _)| a)
         .filter(|a| {
             let Some(r) = a.as_ref() else { return true };
             if removed.contains(&r) {

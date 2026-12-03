@@ -200,8 +200,22 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
         .rev()
         .take_while(|r| on_one_line(r.block.rect, a.rect))
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, r), x| (l.min(x.block.rect[0]), r.max(x.block.rect[2])));
-    let full = line_right >= right - (FULL_LINE.0 * size).max(FULL_LINE.1 * (right - left));
-    let same_left = (b.rect[0] - line_left).abs() <= SAME_LEFT;
+    // WHIQ item 30: a right-to-left paragraph (its first letter Arabic or Hebrew) is the mirror
+    // image: its full line reaches the left edge, and the next line starts at the same right edge.
+    let rtl = prev.iter().flat_map(|r| r.text.chars()).find(|c| c.is_alphabetic()).is_some_and(|c| matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}'));
+    let reach = (FULL_LINE.0 * size).max(FULL_LINE.1 * (right - left));
+    let mut full = if rtl { line_left <= left + reach } else { line_right >= right - reach };
+    // Or the next line's first word would not have fitted at the end of this one (a long word
+    // after a ragged line: "… each variation in" / "accordance with …"), estimated at the last
+    // line's own width per character.
+    let line_chars: usize = prev.iter().rev().take_while(|r| on_one_line(r.block.rect, a.rect)).map(|r| r.text.chars().count()).sum();
+    let word = first.text.split_whitespace().next().unwrap_or("").chars().count();
+    if line_chars > 0 && word > 0 {
+        let per_char = (line_right - line_left) / line_chars as f64;
+        let needs = 0.25 * size + word as f64 * per_char;
+        full |= if rtl { line_left - needs < left } else { line_right + needs > right };
+    }
+    let same_left = if rtl { (b.rect[2] - line_right).abs() <= SAME_LEFT } else { (b.rect[0] - line_left).abs() <= SAME_LEFT };
     // Just below: no paragraph space between the two lines.
     let gap = a.rect[1] - b.rect[3];
     full && same_left && (-LINE_GAP * size..=LINE_GAP * size).contains(&gap)

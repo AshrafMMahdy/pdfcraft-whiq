@@ -339,9 +339,13 @@ fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
 /// The line `s` continues, or a new one: `last` is the previous run of the same stream
 /// (`bt`, baseline, end x, size).
 fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, mut s: Shown, stream: usize) {
-    // As in `text_lines_in`: a single RTL glyph's ActualText (e.g. lam-alef) is an inline
-    // ligature, put into visual order before joining; the line is recovered to typing order after.
-    if s.logical_order && s.glyph_count == 1 && s.text.chars().all(crate::bidi::is_rtl) {
+    // Right-to-left ActualText is in typing order within itself, but runs of it are drawn, and so
+    // joined here, in visual order: LibreOffice writes one per letter and its vowel marks, and a
+    // line of them read as joined came out reversed (WHIQ item 30). Each is put into visual order
+    // before joining, like the glyphs around it, and the whole line is recovered to typing order
+    // after. (The editor's `text_lines_in` does this only for a single-glyph ligature: it writes
+    // replacements back by these flags.) ActualText holding Latin letters keeps its own order.
+    if s.logical_order && s.text.chars().any(crate::bidi::is_rtl) && !s.text.chars().any(|c| c.is_ascii_alphabetic()) {
         s.text = crate::bidi::to_visual(&s.text);
         s.logical_order = false;
     }
@@ -598,6 +602,25 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
         l.text = crate::bidi::to_logical(&l.text);
         if l.text != shown {
             l.runs.clear();
+        }
+    }
+    // A run drawn slanted by its matrix (a synthetic italic: LibreOffice and Word shear the upright
+    // face when there is no italic one) has a box that leans past where its text ends by the shear
+    // times its height above the baseline. Read, it is placed by its baseline: the lean is ink, and
+    // it made the word after it look like a run overlapping this one, so exports broke the
+    // sentence there (WHIQ item 30). The correction is the lean itself: none for upright text.
+    for l in lines.iter_mut() {
+        let [a, b, c, d, ..] = l.origin.tm;
+        let [ca, cb, cc, cd, ..] = l.origin.ctm;
+        // The text matrix times the CTM: along the baseline (its vertical part), and up.
+        let (along_y, up_x, up_y) = (a * cb + b * cd, c * ca + d * cc, c * cb + d * cd);
+        if along_y == 0.0 && up_y > 0.0 && up_x != 0.0 {
+            let lean = up_x / up_y * (l.rect[3] - l.origin.baseline).max(0.0);
+            if lean > 0.0 {
+                l.rect[2] = (l.rect[2] - lean).max(l.rect[0]);
+            } else {
+                l.rect[0] = (l.rect[0] - lean).min(l.rect[2]);
+            }
         }
     }
     lines.retain(|l| !l.text.trim().is_empty());

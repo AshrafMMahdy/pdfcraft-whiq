@@ -237,21 +237,67 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
     members
         .into_iter()
         .filter(|m| !m.is_empty())
-        .map(|m| {
+        .map(|mut m| {
+            // A right-to-left line (its first strong letter Arabic or Hebrew) reads from its right
+            // end: its runs, each already in typing order, go right to left (WHIQ item 30: an
+            // Arabic line split at a style change or a ligature came out in pieces reversed).
+            let rtl = m.iter().filter_map(|bi| blocks.get(*bi)).flat_map(|b| b.text.chars()).find(|c| c.is_alphabetic()).is_some_and(right_to_left);
+            if rtl {
+                m.reverse();
+            }
             let mut runs: Vec<Run<'a>> = Vec::with_capacity(m.len());
             for b in m.into_iter().filter_map(|bi| blocks.get(bi)) {
+                let gap = if rtl { runs.last().map_or(0.0, |prev| prev.block.rect[0] - b.rect[2]) } else { runs.last().map_or(0.0, |prev| b.rect[0] - prev.block.rect[2]) };
                 if let Some(prev) = runs.last_mut()
                     && !prev.text.ends_with(char::is_whitespace)
                     && !b.text.starts_with(char::is_whitespace)
-                    && (prev.block.space_around[1] || b.space_around[0] || b.rect[0] - prev.block.rect[2] > b.size * WORD_GAP)
+                    && (prev.block.space_around[1] || b.space_around[0] || gap > b.size * WORD_GAP)
                 {
                     prev.text.push(' ');
                 }
                 runs.push(Run { block: b, text: b.text.clone() });
             }
+            // A bracket drawn in a right-to-left run that the producer mapped to the character it
+            // stands for reads turned the other way once the line is read in typing order: when
+            // the paragraph's brackets pair only turned, turn them (as one line's reading does).
+            if rtl {
+                let mirror = |c: char| match c {
+                    '(' => ')',
+                    ')' => '(',
+                    '[' => ']',
+                    ']' => '[',
+                    '{' => '}',
+                    '}' => '{',
+                    c => c,
+                };
+                let paired = |t: &str| {
+                    let mut open = Vec::new();
+                    for c in t.chars() {
+                        match c {
+                            '(' | '[' | '{' => open.push(c),
+                            ')' | ']' | '}' if open.pop() != Some(mirror(c)) => return false,
+                            _ => {}
+                        }
+                    }
+                    open.is_empty()
+                };
+                let all: String = runs.iter().map(|r| r.text.as_str()).collect();
+                let turned: String = all.chars().map(mirror).collect();
+                if !paired(&all) && paired(&turned) {
+                    for r in &mut runs {
+                        r.text = r.text.chars().map(mirror).collect();
+                    }
+                }
+            }
             runs
         })
         .collect()
+}
+
+/// A letter of a right-to-left script: Hebrew, Arabic (with Syriac, Thaana, N'Ko and their
+/// presentation forms).
+fn right_to_left(c: char) -> bool {
+    matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}')
 }
 
 /// [`paragraphs`] as the flowing writers lay them out, top to bottom: a paragraph that wraps onto

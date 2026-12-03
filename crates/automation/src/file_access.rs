@@ -110,8 +110,8 @@ impl AutomationRoots {
             && self.write_readable
             && let Some(w) = &self.write
             && let Ok(absolute) = absolute(shown, target)
-            && !foreign_share(&absolute, &w.resolved)
-            && resolve(shown, &absolute).is_ok_and(|r| inside(&r, &w.resolved))
+            // Walked from the top as the read root is (`follow` refuses another share by name).
+            && matches!(follow(shown, &absolute, &w.resolved), Toward::Inside)
         {
             return Ok(());
         }

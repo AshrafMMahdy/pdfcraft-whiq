@@ -34,7 +34,7 @@ fn content_draws(doc: &Document, content: &[Vec<u8>], xo: &Dict, name: &[u8], de
         let Some(r) = xo.get(n).and_then(Object::as_ref) else { continue };
         let obj = doc.get(r);
         let Object::Stream(s) = &*obj else { continue };
-        if s.dict.name(b"Subtype") != Some(b"Form") || s.dict.contains(b"Resources") || !seen.insert(r) {
+        if crate::subtype(doc, &s.dict).as_deref() != Some(b"Form") || s.dict.contains(b"Resources") || !seen.insert(r) {
             continue;
         }
         if depth >= MAX_DEPTH {
@@ -200,7 +200,7 @@ fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<Ob
             }
             let object = doc.get(reference);
             let Object::Stream(form) = &*object else { continue };
-            if form.dict.name(b"Subtype") != Some(b"Form") {
+            if crate::subtype(doc, &form.dict).as_deref() != Some(b"Form") {
                 continue;
             }
             let Some(mut res) = form.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()) else { continue };
@@ -278,7 +278,7 @@ pub(crate) fn resource_ops(doc: &Document, res: &Dict, content: &[Vec<u8>]) -> R
             && let Some(r) = op.last_name().and_then(|n| xobjects.get(n)).and_then(Object::as_ref)
             && seen.insert(r)
             && let Object::Stream(s) = &*doc.get(r)
-            && s.dict.name(b"Subtype") == Some(b"Form")
+            && crate::subtype(doc, &s.dict).as_deref() == Some(b"Form")
             && s.dict.get(b"Resources").is_none_or(|r| doc.resolve(r).as_dict().is_none())
         {
             let parsed = pdfcraft_content::parse(&s.decoded()?);

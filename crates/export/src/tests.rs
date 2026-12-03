@@ -905,6 +905,8 @@ fn right_aligned_number_columns_are_joined_under_their_header() {
     // A full table is left alone.
     let full = vec![s(&["a", "b"]), s(&["1", "2"])];
     assert_eq!(super::as_markdown::merge_sparse_columns(full.clone()), full);
+}
+
 /// A line of 10 pt text from `x0` to `x1` whose box starts at `y0`: 12 pt tall, so lines 14 pt
 /// apart leave 2 pt between their boxes.
 fn line(t: &str, x0: f64, x1: f64, y0: f64) -> Block {
@@ -1127,4 +1129,45 @@ fn a_long_bulleted_list_keeps_every_bullet_with_its_item() {
     let paragraphs = word_texts(blocks);
     assert_eq!(paragraphs.len(), 150, "{paragraphs:?}");
     assert!(paragraphs.iter().enumerate().all(|(n, p)| *p == format!("\u{F0B7} item {n};")), "{paragraphs:?}");
+}
+
+/// WHIQ item 30: an Arabic line split into blocks (a style change, a ligature, a number) reads
+/// from its right end: its runs go right to left, and brackets the producer mapped to the
+/// character they stand for pair up again.
+#[test]
+fn a_right_to_left_line_reads_its_runs_right_to_left() {
+    let p = Page {
+        width: 612.0,
+        height: 792.0,
+        blocks: vec![line("نص", 250.0, 295.0, 700.0), line("عربي", 300.0, 400.0, 700.0)],
+        ..Page::default()
+    };
+    let md = markdown(&[p]);
+    assert!(md.contains("عربي نص"), "{md}");
+    let p = Page {
+        width: 612.0,
+        height: 792.0,
+        blocks: vec![line("(، وتدفع", 200.0, 279.5, 700.0), line("13", 280.0, 298.0, 700.0), line(")البند", 300.0, 400.0, 700.0)],
+        ..Page::default()
+    };
+    let md = markdown(&[p]);
+    assert!(md.contains("(البند 13)، وتدفع"), "{md}");
+}
+
+/// WHIQ item 30: a ragged line whose next word would not have fitted at its end wrapped there: the
+/// paragraph runs on ("… each variation in" / "accordance with …").
+#[test]
+fn a_ragged_line_the_next_word_did_not_fit_on_runs_on() {
+    let p = Page {
+        width: 612.0,
+        height: 792.0,
+        blocks: vec![
+            line("The rates of the Bill of Quantities apply to every item of the works.", 57.0, 564.0, 700.0),
+            line("shall determine the value of each variation in", 57.0, 500.0, 672.0),
+            line("accordance with the rates.", 57.0, 300.0, 658.0),
+        ],
+        ..Page::default()
+    };
+    let md = markdown(&[p]);
+    assert!(md.contains("variation in accordance with"), "{md}");
 }

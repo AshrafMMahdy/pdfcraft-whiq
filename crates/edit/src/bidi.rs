@@ -233,6 +233,15 @@ pub fn to_logical(visual: &str) -> String {
     if !balanced(&chosen) && balanced(&swapped) { swapped } else { chosen }
 }
 
+/// `text` (in typing order) with its brackets turned the other way when that pairs them and
+/// they do not pair as they are: what [`to_logical`] does for one line, for a row read from
+/// several (a bracket drawn in a right-to-left run that some producers map to the character it
+/// stands for).
+pub(crate) fn paired_brackets(text: &str) -> String {
+    let swapped: String = text.chars().map(mirrored).collect();
+    if !balanced(text) && balanced(&swapped) { swapped } else { text.to_owned() }
+}
+
 /// Whether every closing bracket closes an open one.
 fn balanced(text: &str) -> bool {
     let mut open: Vec<char> = Vec::new();

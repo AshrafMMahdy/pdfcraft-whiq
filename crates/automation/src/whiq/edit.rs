@@ -403,10 +403,36 @@ fn run_op(e: &mut Engine, id: u64, raw: &str, params: Map<String, Value>, ctx: &
             // AGREED LIMIT (owner, 2026-11-28): a redact op applies (removes the content) unless apply: false, said in the description — why: item 26 rule 4,
             // "Defaults - agreed" — the reference program's own default.
             let apply = args.remove("apply").and_then(|v| v.as_bool()).unwrap_or(true);
+            let again = args.clone();
             let mut marked = run_tool(e, id, "redact_mark", args, count, ctx)?;
             if apply {
                 let applied = run_tool(e, id, "redact_apply", Map::new(), count, ctx)?;
                 marked["applied"] = applied;
+                // WHIQ item 30: the redaction verifies itself with the interpreter that removed the
+                // content, so a page it misreads passes both. Read again by the reader the search
+                // and the agent's own reading use: what was marked by text must be found no more.
+                // Not when the overlay repeats a word marked (it is drawn there on purpose).
+                let overlay = again.get("overlay").and_then(Value::as_str).unwrap_or("").to_lowercase();
+                let needles: Vec<String> = match (again.get("find"), again.get("words")) {
+                    (Some(Value::String(f)), _) => vec![f.to_lowercase()],
+                    (_, Some(Value::Array(w))) => w.iter().filter_map(Value::as_str).map(str::to_lowercase).collect(),
+                    _ => Vec::new(),
+                };
+                let by_text = again.contains_key("find") || again.contains_key("words") || again.contains_key("pattern");
+                if by_text && !needles.iter().any(|n| !n.trim().is_empty() && overlay.contains(n.trim())) {
+                    if let Ok(left) = run_tool(e, id, "redact_mark", again, count, ctx) {
+                        let pages = left.get("pages_marked").cloned().unwrap_or(Value::Null);
+                        return Err(WhiqError::new(
+                            code::FAILED,
+                            format!(
+                                "the redaction was applied but {} match(es) of what it marked can still be read (page(s) {pages}): nothing was changed",
+                                left.get("marked").and_then(Value::as_u64).unwrap_or(0)
+                            ),
+                            "the text is drawn in a way the redaction cannot remove safely; redact those pages by rect, or whole_pages: true",
+                        )
+                        .with("still_readable_pages", pages));
+                    }
+                }
             }
             return Ok(marked);
         }

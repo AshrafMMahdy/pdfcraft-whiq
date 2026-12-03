@@ -4267,6 +4267,81 @@ fn hebrew_lines_read_in_typing_order() {
     assert_eq!(blocks, ["בדיוק", "שלום בדיוק"]);
 }
 
+/// WHIQ item 30: the reader that Markdown, Word, HTML and RTF exports use (`reading_blocks`) read
+/// right-to-left lines in drawing order — an Arabic or Hebrew PDF came out with its words reversed.
+/// It now reads them in typing order, as the editor's `text_lines` does, ligature ActualText too.
+#[test]
+fn reading_blocks_read_rtl_lines_in_typing_order() {
+    let doc = hebrew_page("BT /F1 12 Tf 300 700 Td (EDCBA) Tj ET BT /F1 12 Tf 300 600 Td (EDCBA HDGF) Tj ET");
+    let blocks: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+    assert_eq!(blocks, ["בדיוק", "שלום בדיוק"]);
+    for (ligature, composite) in [("لا", false), ("لا", true)] {
+        let hex: String = ligature.encode_utf16().map(|u| format!("{u:04X}")).collect();
+        let (left, glyph, right) = if composite { ("<0042>", "<0058>", "<0041>") } else { ("(B)", "(X)", "(A)") };
+        let doc = arabic_ligature_page(
+            &format!("BT /F1 12 Tf 72 700 Td {left} Tj /Span <</ActualText <FEFF{hex}>>> BDC [{glyph}] TJ EMC {right} Tj ET"),
+            composite,
+        );
+        let read: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+        assert_eq!(read, [format!("س{ligature}م")], "composite {composite}");
+    }
+}
+
+/// WHIQ item 30: LibreOffice writes one ActualText per letter (with its vowel marks) of a
+/// right-to-left word, drawn in visual order. Each is in typing order within itself, but the line
+/// read them in drawing order: the word came out reversed ("םולש" for "שלום").
+#[test]
+fn reading_blocks_read_rtl_actual_text_per_letter_in_typing_order() {
+    let span = |code: char, unicode: char| format!("/Span <</ActualText <FEFF{:04X}>>> BDC ({code}) Tj EMC ", unicode as u32);
+    // שלום drawn left to right: ם (H) ו (D) ל (G) ש (F).
+    let content = format!("BT /F1 12 Tf 300 700 Td {}{}{}{}ET", span('H', 'ם'), span('D', 'ו'), span('G', 'ל'), span('F', 'ש'));
+    let doc = hebrew_page(&content);
+    let blocks: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+    assert_eq!(blocks, ["שלום"]);
+}
+
+/// WHIQ item 30: a glyph whose ToUnicode is several right-to-left letters (a lam-alef ligature
+/// mapped to لا) is drawn as one, its letters in typing order; the line around it is in drawing
+/// order. Recovering the line reversed the ligature's letters too: سلام read as سالم.
+#[test]
+fn a_ligature_glyph_keeps_its_letters_in_typing_order_when_read() {
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapType 2 def \
+                1 begincodespacerange <00> <FF> endcodespacerange 3 beginbfchar \
+                <41> <0633> <42> <0645> <58> <06440627> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+    let widths: Vec<_> = (65..=88).map(|_| "500").collect();
+    let font = format!("<< /Type /Font /Subtype /Type1 /BaseFont /FakeArabic /FirstChar 65 /LastChar 88 /Widths [{}] /ToUnicode 6 0 R >>", widths.join(" "));
+    // سلام drawn left to right: م (B), the ligature لا (X), س (A).
+    let doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        &stream("", "BT /F1 12 Tf 72 700 Td (BXA) Tj ET"),
+        &font,
+        &stream("", cmap),
+    ]);
+    let read: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+    assert_eq!(read, ["سلام"]);
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, "سلام", "the editor reads it the same way");
+}
+
+/// WHIQ item 30: a word slanted by its matrix (a synthetic italic) has a box leaning over the word
+/// after it. Read, it is placed by its baseline, so the next word on the line continues it rather
+/// than overlapping it.
+#[test]
+fn a_slanted_run_is_placed_by_its_baseline_when_read() {
+    let doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        &stream("", "BT /F1 12 Tf 1 0 0.35 1 72 700 Tm (Engineer) Tj ET BT /F1 12 Tf 1 0 0 1 120.5 700 Tm (shall act) Tj ET"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ]);
+    let blocks = text::reading_blocks(&doc, 0).unwrap();
+    let slanted = blocks.iter().find(|b| b.text == "Engineer").expect("the slanted word");
+    let next = blocks.iter().find(|b| b.text == "shall act").expect("the next word");
+    assert!(slanted.rect[2] <= next.rect[0] + 0.5, "{:?} leans over {:?}", slanted.rect, next.rect);
+}
+
 /// Text the page's own font can show is written back in drawing order, right-aligned to where
 /// the line ended, and reads back as typed.
 #[test]
