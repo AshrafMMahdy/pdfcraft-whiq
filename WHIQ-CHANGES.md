@@ -320,3 +320,32 @@ given, 3 control) and `evict`, the platform's. No old name answers (owner, 2026-
   close with discard; a failed command by its command name, not the automation tool's).
 - Tests: `no_route_runs_or_writes_a_pdfs_javascript`, `a_failed_save_to_leaves_nothing_of_the_call`,
   `an_ocr_stopped_in_a_batch_says_nothing_was_kept`, organize's `combining_some_pages_drops_the_bookmarks_of_the_pages_left_out`.
+
+## Item 30: upstream fixes taken, and faults of ours fixed (2026-12-03)
+
+- Reading (the Markdown, Word, HTML, RTF and PowerPoint exports; the platform reads PDFs as Markdown): right-to-left lines read in
+  typing order (`reading_lines` lacked the `bidi::to_logical` step `text_lines` has); right-to-left ActualText written one per letter
+  (LibreOffice) put into drawing order before the line is recovered; a glyph standing for several right-to-left letters (lam-alef)
+  likewise (`interp.rs`, which the editor's lines share); a right-to-left row's fragments read right to left and its brackets paired
+  (`grouping.rs`, reading only; `export/layout.rs`); a slanted run (synthetic italic) placed by its baseline when read, so the word
+  after it continues the sentence; a ragged line whose next word would not have fitted runs on into the next (`export/flow.rs`,
+  mirrored for right to left). Upstream's ce12a1278 (a wrapped paragraph stays one) and b98b20633 (a bulleted list is paragraphs,
+  not a table) cherry-picked.
+- Redaction: upstream's f2d64ca13 (a page the content parser cannot fully read is refused), b16f0c0a7 and ca56433f5 (operands read
+  from the end, as the renderer does) cherry-picked; #5849, #5876 and #6750 ported by hand onto this fork's redact crate (the
+  upstream code had moved on): `/Subtype` read through a reference (`crate::subtype`) for marks, annotations, forms, images and
+  fonts; annotations written in place in `/Annots` judged, with their replies, pop-ups and form widgets; a stroked path removed by the
+  box its stroke paints; an XObject of unknown subtype under a mark removed and counted by verification; a clip over a redacted area
+  keeps no outline. The whiq `redact` command, after applying, re-reads what it marked by text (`find`, `words`, `pattern`) with the
+  search's reader: anything still found fails the call and nothing is changed (`still_readable_pages`); not when the overlay text
+  repeats a word marked.
+- Folder checks: upstream's f8cf35d0c and a67f5bb35 (a path followed one name at a time from the top; canonical root components
+  compared exactly); the write-root read check uses the same walk.
+- OCR: each found line widened before the Latin model reads it (upstream #5058, ported onto `crates/ocr/src/lib.rs`; the Arabic
+  model keeps the lines as found): Latin word errors 3.8% → 0.8% on a 300 dpi scan.
+- Release: the fonts come from this fork's `craft-fonts` branch (storytold/craft-fonts b076417, tree e81f324, checked at build).
+- Tests: edit `reading_blocks_read_rtl_lines_in_typing_order`, `reading_blocks_read_rtl_actual_text_per_letter_in_typing_order`,
+  `a_ligature_glyph_keeps_its_letters_in_typing_order_when_read`, `a_slanted_run_is_placed_by_its_baseline_when_read`; export
+  `a_right_to_left_line_reads_its_runs_right_to_left`, `a_ragged_line_the_next_word_did_not_fit_on_runs_on` and upstream's; redact
+  upstream's for each fix (`unparsed`, `operands_from_the_end`, the #5849 / #5876 / #6750 tests); ocr `a_line_is_padded_by_its_word_height`,
+  `recognised_words_are_clipped_to_the_line_found`.

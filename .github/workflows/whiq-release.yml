@@ -35,8 +35,11 @@ concurrency:
 env:
   APP: pdfcraft
   # PdfCraft's own craft-fonts pin (release.yml, ci.yml): its fonts build script reads that
-  # revision's manifests (Arabic, Hebrew, Thai, Devanagari, Japanese, Chinese faces).
+  # revision's manifests (Arabic, Hebrew, Thai, Devanagari, Japanese, Chinese faces). The fonts come
+  # from this fork's own `craft-fonts` branch, which holds that commit's tree byte for byte (WHIQ
+  # item 30: a build depends on no other repository); the build checks the tree.
   CRAFT_FONTS_REF: b076417b5880bd4154bd22f00695b1d28c6bea83
+  CRAFT_FONTS_TREE: e81f32412e09de47f8e7aa14dc4e3600a7e6acd5
   CRAFT_FONTS_REQUIRED: "1"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
@@ -81,12 +84,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.plan.outputs.ref }}
-      - name: Check out craft-fonts at the pin
+      - name: Check out craft-fonts (this fork's craft-fonts branch)
         uses: actions/checkout@v4
         with:
-          repository: storytold/craft-fonts
-          ref: ${{ env.CRAFT_FONTS_REF }}
+          ref: craft-fonts
           path: craft-fonts
+      - name: craft-fonts is the pinned tree
+        shell: bash
+        run: test "$(git -C craft-fonts rev-parse 'HEAD^{tree}')" = "$CRAFT_FONTS_TREE"
       - name: musl toolchain (Linux)
         if: runner.os == 'Linux'
         run: |
