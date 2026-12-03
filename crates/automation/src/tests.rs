@@ -573,3 +573,22 @@ fn tool_file_reads_refuse_inputs_exceeding_512_mib() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// WHIQ item 30: after a text redaction is applied, what it searched for counts as still readable
+/// unless it lies in a box applied now whose overlay text holds it (case as the search had it).
+#[test]
+fn a_redaction_re_check_tells_an_overlay_from_text_left_behind() {
+    let mut a = Automation::new();
+    let id = search_document(&mut a, 2);
+    let args = json!({ "doc": id.0, "find": "page 2" });
+    let (left, pages) = a.redact_still_readable(&Args(&args), &[]).unwrap();
+    assert_eq!((left, pages), (1, vec![2]), "nothing applied: the text is still there");
+    // The match's box on page 2 (PDF user space), as a mark over it would have it.
+    let mark = |overlay: &str| (1usize, vec![[0.0f32, 300.0, 200.0, 300.0, 0.0, 0.0, 200.0, 0.0]], Some(overlay.to_string()));
+    assert_eq!(a.redact_still_readable(&Args(&args), &[mark("Withheld: PAGE 2")]).unwrap().0, 0, "the overlay drawn there");
+    assert_eq!(a.redact_still_readable(&Args(&args), &[mark("Withheld")]).unwrap().0, 1, "an overlay that does not hold it");
+    let on_page_1 = (0usize, mark("page 2").1, Some("page 2".to_string()));
+    assert_eq!(a.redact_still_readable(&Args(&args), &[on_page_1]).unwrap().0, 1, "a box on another page");
+    let exact = json!({ "doc": id.0, "find": "Page 2", "case_sensitive": true });
+    assert_eq!(a.redact_still_readable(&Args(&exact), &[mark("PAGE 2")]).unwrap().0, 1, "case as the search had it");
+}

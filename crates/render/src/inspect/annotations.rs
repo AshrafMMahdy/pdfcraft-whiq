@@ -25,7 +25,7 @@ pub(super) const MAX_LINK_ATTACHMENT_TEXT_BYTES: usize = 16 << 20;
 
 /// The bytes a listed annotation keeps.
 pub(super) fn retained(a: &Annotation) -> usize {
-    let text = [&a.author, &a.contents, &a.modified, &a.name, &a.in_reply_to, &a.state, &a.intent];
+    let text = [&a.author, &a.contents, &a.modified, &a.name, &a.in_reply_to, &a.state, &a.intent, &a.overlay];
     text.into_iter()
         .map(|t| t.as_ref().map_or(0, String::len))
         .chain([
@@ -159,6 +159,7 @@ impl<'a> Inspector<'a> {
                 }
                 _ => Vec::new(),
             };
+            let overlay = if subtype == "Redact" { self.text(d, b"OverlayText") } else { None };
             let annotation = Annotation {
                 page,
                 subtype,
@@ -181,6 +182,7 @@ impl<'a> Inspector<'a> {
                 fill_sign,
                 no_rotate: d.get(b"F").is_ok_and(|f| draw_flags(self.resolve(f)) & 16 != 0),
                 points,
+                overlay,
             };
             kept = kept.saturating_add(retained(&annotation));
             if kept > MAX_ANNOTATION_BYTES {

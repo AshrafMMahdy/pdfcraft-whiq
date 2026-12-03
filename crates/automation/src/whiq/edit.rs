@@ -404,33 +404,49 @@ fn run_op(e: &mut Engine, id: u64, raw: &str, params: Map<String, Value>, ctx: &
             // "Defaults - agreed" — the reference program's own default.
             let apply = args.remove("apply").and_then(|v| v.as_bool()).unwrap_or(true);
             let again = args.clone();
+            // WHIQ item 30: the op is whole or nothing, whatever runs it (a keepGoing batch
+            // included): its own checkpoint, put back when the check below fails.
+            let by_text = again.contains_key("find") || again.contains_key("words") || again.contains_key("pattern");
+            let before = if apply && by_text { e.auto.session.batch_checkpoint(DocId(id)) } else { None };
             let mut marked = run_tool(e, id, "redact_mark", args, count, ctx)?;
             if apply {
+                // The marks applied: every pending one (earlier marks and another program's too), with its overlay text.
+                let boxes: Vec<(usize, Vec<[f32; 8]>, Option<String>)> = e
+                    .doc(id)?
+                    .info
+                    .annotations
+                    .iter()
+                    .filter(|m| m.subtype == "Redact")
+                    .map(|m| {
+                        let r = m.rect;
+                        let quads = if m.quads.is_empty() { vec![[r[0], r[3], r[2], r[3], r[0], r[1], r[2], r[1]]] } else { m.quads.clone() };
+                        (m.page, quads, m.overlay.clone())
+                    })
+                    .collect();
                 let applied = run_tool(e, id, "redact_apply", Map::new(), count, ctx)?;
                 marked["applied"] = applied;
-                // WHIQ item 30: the redaction verifies itself with the interpreter that removed the
-                // content, so a page it misreads passes both. Read again by the reader the search
-                // and the agent's own reading use: what was marked by text must be found no more.
-                // Not when the overlay repeats a word marked (it is drawn there on purpose).
-                let overlay = again.get("overlay").and_then(Value::as_str).unwrap_or("").to_lowercase();
-                let needles: Vec<String> = match (again.get("find"), again.get("words")) {
-                    (Some(Value::String(f)), _) => vec![f.to_lowercase()],
-                    (_, Some(Value::Array(w))) => w.iter().filter_map(Value::as_str).map(str::to_lowercase).collect(),
-                    _ => Vec::new(),
-                };
-                let by_text = again.contains_key("find") || again.contains_key("words") || again.contains_key("pattern");
-                if by_text && !needles.iter().any(|n| !n.trim().is_empty() && overlay.contains(n.trim())) {
-                    if let Ok(left) = run_tool(e, id, "redact_mark", again, count, ctx) {
-                        let pages = left.get("pages_marked").cloned().unwrap_or(Value::Null);
+                // The redaction verifies itself with the interpreter that removed the content, so
+                // a page it misreads passes both. Read again by the reader the search and the
+                // agent's own reading use: what was searched for must be found no more, except as
+                // the overlay text drawn on a box applied now.
+                if by_text {
+                    let mut check = again;
+                    check.insert("doc".into(), json!(id));
+                    let props = crate::tools::find("redact_mark").and_then(|d| d.input_schema.get("properties").and_then(Value::as_object).cloned());
+                    fix_pages(&mut check, count, props.as_ref())?;
+                    let check = Value::Object(check);
+                    let (left, pages) = e.auto.redact_still_readable(&crate::json::Args(&check), &boxes).map_err(|err| e.tool_error("redact", err))?;
+                    if left > 0 {
+                        let undone = before.is_some_and(|c| e.auto.session.batch_restore(DocId(id), c).is_ok());
                         return Err(WhiqError::new(
                             code::FAILED,
                             format!(
-                                "the redaction was applied but {} match(es) of what it marked can still be read (page(s) {pages}): nothing was changed",
-                                left.get("marked").and_then(Value::as_u64).unwrap_or(0)
+                                "the redaction was applied but {left} match(es) of what it searched for can still be read (page(s) {pages:?}){}",
+                                if undone { ": it was undone, nothing was changed" } else { "" }
                             ),
                             "the text is drawn in a way the redaction cannot remove safely; redact those pages by rect, or whole_pages: true",
                         )
-                        .with("still_readable_pages", pages));
+                        .with("still_readable_pages", json!(pages)));
                     }
                 }
             }

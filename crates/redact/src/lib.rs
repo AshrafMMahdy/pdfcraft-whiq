@@ -514,7 +514,9 @@ fn apply_to(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, Redac
         }
     }
     // A widget written in place (upstream #5849) is in no field's `/Kids`, so deleting the field
-    // leaves it listed, naming the field — and its value — through `/Parent`: it goes too.
+    // leaves it listed, naming the field — and its value — through `/Parent`: it goes too, for
+    // every field it dooms (one the form does not list included).
+    deleted_fields.extend(doomed_fields.iter().copied());
     if !deleted_fields.is_empty() {
         for p in pdfcraft_model::pages(doc) {
             let annots = annots_of(doc, &p.dict);
@@ -792,6 +794,10 @@ fn remove_page_annotations(
         }
     }
     removed_everywhere.extend(removed.iter().copied());
+    // The pop-up a removed annotation names (`/Popup`) goes with it, though the pop-up may not
+    // name it back (`/Parent`), as upstream #5849 has it.
+    let named: Vec<ObjRef> = removed.iter().filter_map(|r| doc.get(*r).as_dict().and_then(|d| named_popup(doc, d))).collect();
+    removed_everywhere.extend(named.iter().copied());
     // Pop-ups dropped with their parent below count too: a reply on another page may answer one.
     for a in &annots {
         let Some(r) = a.as_ref() else { continue };
@@ -806,7 +812,7 @@ fn remove_page_annotations(
         .map(|(a, _)| a)
         .filter(|a| {
             let Some(r) = a.as_ref() else { return true };
-            if removed.contains(&r) {
+            if removed.contains(&r) || named.contains(&r) {
                 return false;
             }
             // Pop-ups of removed annotations go too.

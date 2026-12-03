@@ -329,16 +329,21 @@ given, 3 control) and `evict`, the platform's. No old name answers (owner, 2026-
   likewise (`interp.rs`, which the editor's lines share); a right-to-left row's fragments read right to left and its brackets paired
   (`grouping.rs`, reading only; `export/layout.rs`); a slanted run (synthetic italic) placed by its baseline when read, so the word
   after it continues the sentence; a ragged line whose next word would not have fitted runs on into the next (`export/flow.rs`,
-  mirrored for right to left). Upstream's ce12a1278 (a wrapped paragraph stays one) and b98b20633 (a bulleted list is paragraphs,
+  mirrored for right to left). A line or paragraph reads right to left when most of its letters are Arabic or Hebrew, and each
+  run's word-space flags are taken at its text's own ends; a right-to-left list's bullet (on the right) is paired with the text
+  before it (`flow::bullet_items`). Upstream's ce12a1278 (a wrapped paragraph stays one) and b98b20633 (a bulleted list is paragraphs,
   not a table) cherry-picked.
 - Redaction: upstream's f2d64ca13 (a page the content parser cannot fully read is refused), b16f0c0a7 and ca56433f5 (operands read
   from the end, as the renderer does) cherry-picked; #5849, #5876 and #6750 ported by hand onto this fork's redact crate (the
   upstream code had moved on): `/Subtype` read through a reference (`crate::subtype`) for marks, annotations, forms, images and
   fonts; annotations written in place in `/Annots` judged, with their replies, pop-ups and form widgets; a stroked path removed by the
   box its stroke paints; an XObject of unknown subtype under a mark removed and counted by verification; a clip over a redacted area
-  keeps no outline. The whiq `redact` command, after applying, re-reads what it marked by text (`find`, `words`, `pattern`) with the
-  search's reader: anything still found fails the call and nothing is changed (`still_readable_pages`); not when the overlay text
-  repeats a word marked.
+  keeps no outline. The whiq `redact` command, after applying, searches again for what it marked by text (`find`, `words`,
+  `pattern`) with the search's reader, reading only (`redact_still_readable`): a match counts unless it lies in a box applied now
+  whose overlay text holds it (`/OverlayText`, now on each listed Redact mark as `overlay`); anything left fails the call and the op
+  puts the document back from its own checkpoint, in a keepGoing batch too (`still_readable_pages`). The pop-up a removed comment
+  names goes with it though it names no `/Parent`; the inline-widget sweep covers every doomed field; an XObject of unknown subtype
+  with a malformed `/Matrix` or `/BBox` counts as under a mark only where there is one (Remove Hidden Information keeps it).
 - Folder checks: upstream's f8cf35d0c and a67f5bb35 (a path followed one name at a time from the top; canonical root components
   compared exactly); the write-root read check uses the same walk.
 - OCR: each found line widened before the Latin model reads it (upstream #5058, ported onto `crates/ocr/src/lib.rs`; the Arabic
@@ -346,6 +351,9 @@ given, 3 control) and `evict`, the platform's. No old name answers (owner, 2026-
 - Release: the fonts come from this fork's `craft-fonts` branch (storytold/craft-fonts b076417, tree e81f324, checked at build).
 - Tests: edit `reading_blocks_read_rtl_lines_in_typing_order`, `reading_blocks_read_rtl_actual_text_per_letter_in_typing_order`,
   `a_ligature_glyph_keeps_its_letters_in_typing_order_when_read`, `a_slanted_run_is_placed_by_its_baseline_when_read`; export
-  `a_right_to_left_line_reads_its_runs_right_to_left`, `a_ragged_line_the_next_word_did_not_fit_on_runs_on` and upstream's; redact
+  `a_right_to_left_line_reads_its_runs_right_to_left`, `a_ragged_line_the_next_word_did_not_fit_on_runs_on`,
+  `a_line_reads_in_the_direction_of_most_of_its_letters`, `a_right_to_left_bulleted_list_is_paragraphs` and upstream's; automation
+  `a_redaction_re_check_tells_an_overlay_from_text_left_behind`; redact
+  `the_pop_up_a_removed_comment_names_goes_though_it_does_not_name_it_back`,
   upstream's for each fix (`unparsed`, `operands_from_the_end`, the #5849 / #5876 / #6750 tests); ocr `a_line_is_padded_by_its_word_height`,
   `recognised_words_are_clipped_to_the_line_found`.

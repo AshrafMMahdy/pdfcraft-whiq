@@ -301,7 +301,7 @@ impl Engine {
         }
     }
 
-    fn tool_error(&self, name: &str, e: ToolError) -> WhiqError {
+    pub(crate) fn tool_error(&self, name: &str, e: ToolError) -> WhiqError {
         match e {
             ToolError::UnknownTool(t) => {
                 let names: Vec<&str> = crate::tools::tools().iter().map(|d| d.name).collect::<Vec<_>>();

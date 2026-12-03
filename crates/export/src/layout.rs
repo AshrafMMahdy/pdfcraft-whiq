@@ -182,8 +182,13 @@ fn continued_from(blocks: &[Block]) -> Vec<Option<usize>> {
         })
         .collect();
     for (bullet, text) in super::flow::bullet_items(blocks) {
-        if let Some(slot @ None) = from.get_mut(text) {
-            *slot = Some(bullet);
+        // A right-to-left item's text is left of its bullet: the bullet runs on from it.
+        let (later, earlier) = match (blocks.get(bullet), blocks.get(text)) {
+            (Some(b), Some(t)) if t.rect[0] < b.rect[0] => (bullet, text),
+            _ => (text, bullet),
+        };
+        if let Some(slot @ None) = from.get_mut(later) {
+            *slot = Some(earlier);
         }
     }
     from
@@ -238,20 +243,24 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
         .into_iter()
         .filter(|m| !m.is_empty())
         .map(|mut m| {
-            // A right-to-left line (its first strong letter Arabic or Hebrew) reads from its right
-            // end: its runs, each already in typing order, go right to left (WHIQ item 30: an
-            // Arabic line split at a style change or a ligature came out in pieces reversed).
-            let rtl = m.iter().filter_map(|bi| blocks.get(*bi)).flat_map(|b| b.text.chars()).find(|c| c.is_alphabetic()).is_some_and(right_to_left);
+            // A right-to-left line reads from its right end: its runs, each already in typing
+            // order, go right to left (WHIQ item 30: an Arabic line split at a style change or a
+            // ligature came out in pieces reversed).
+            let rtl = reads_right_to_left(m.iter().filter_map(|bi| blocks.get(*bi)).map(|b| b.text.as_str()));
             if rtl {
                 m.reverse();
             }
+            // A block's word-space flags are for its text's own ends, and a right-to-left text
+            // starts at its right end.
+            let left_end = |x: &Block| if reads_right_to_left([x.text.as_str()]) { x.space_around[1] } else { x.space_around[0] };
+            let right_end = |x: &Block| if reads_right_to_left([x.text.as_str()]) { x.space_around[0] } else { x.space_around[1] };
             let mut runs: Vec<Run<'a>> = Vec::with_capacity(m.len());
             for b in m.into_iter().filter_map(|bi| blocks.get(bi)) {
                 let gap = if rtl { runs.last().map_or(0.0, |prev| prev.block.rect[0] - b.rect[2]) } else { runs.last().map_or(0.0, |prev| b.rect[0] - prev.block.rect[2]) };
                 if let Some(prev) = runs.last_mut()
                     && !prev.text.ends_with(char::is_whitespace)
                     && !b.text.starts_with(char::is_whitespace)
-                    && (prev.block.space_around[1] || b.space_around[0] || gap > b.size * WORD_GAP)
+                    && (if rtl { left_end(prev.block) || right_end(b) } else { right_end(prev.block) || left_end(b) } || gap > b.size * WORD_GAP)
                 {
                     prev.text.push(' ');
                 }
@@ -298,6 +307,14 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
 /// presentation forms).
 fn right_to_left(c: char) -> bool {
     matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}')
+}
+
+/// Whether text reads right to left: more of its letters Arabic or Hebrew than not, as the
+/// reading of a row judges it, so an English line that opens with an Arabic name, or an Arabic
+/// line that ends in "PDF", keeps its direction.
+pub(crate) fn reads_right_to_left<'s>(texts: impl IntoIterator<Item = &'s str>) -> bool {
+    let (rtl, other) = texts.into_iter().flat_map(str::chars).filter(|c| c.is_alphabetic()).fold((0usize, 0usize), |(r, o), c| if right_to_left(c) { (r + 1, o) } else { (r, o + 1) });
+    rtl > other
 }
 
 /// [`paragraphs`] as the flowing writers lay them out, top to bottom: a paragraph that wraps onto

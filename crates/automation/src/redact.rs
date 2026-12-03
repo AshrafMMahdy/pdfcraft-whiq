@@ -10,10 +10,18 @@ use serde_json::{Value, json};
 use crate::comments::{DEFAULT_AUTHOR, parse_color};
 use crate::{Args, Automation, Result, ToolError, failed};
 
+/// One match of a text redaction's search ([`Automation::text_matches`]).
+struct TextMatch {
+    page: usize,
+    quads: Vec<[f64; 8]>,
+    text: String,
+    word: Option<usize>,
+}
+
 impl Automation {
     pub(crate) fn redact_mark(&mut self, a: &Args) -> Result<Value> {
         let doc = self.doc(a)?;
-        let (id, n) = (doc.id, doc.info.pages.len());
+        let n = doc.info.pages.len();
         if a.get("page").is_some() && a.get("pages").is_some() {
             return Err(ToolError::InvalidArgs("pass page or pages, not both".into()));
         }
@@ -64,9 +72,7 @@ impl Automation {
         if chosen.iter().filter(|c| **c).count() != 1 {
             return Err(ToolError::InvalidArgs("pass exactly one of rect (with page), find, words, pattern or whole_pages: true".into()));
         }
-        let case_sensitive = a.opt_bool("case_sensitive")?.unwrap_or(false);
-        let whole_words = a.opt_bool("whole_words")?.unwrap_or(false);
-        if (case_sensitive || whole_words) && a.get("find").is_none() && a.get("words").is_none() {
+        if (a.opt_bool("case_sensitive")?.unwrap_or(false) || a.opt_bool("whole_words")?.unwrap_or(false)) && a.get("find").is_none() && a.get("words").is_none() {
             return Err(ToolError::InvalidArgs("case_sensitive and whole_words apply only to find or words".into()));
         }
         // Per searched word or phrase: how many marks it made.
@@ -85,54 +91,13 @@ impl Automation {
                 marks.push((p, vec![rect_quad([c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64])]));
             }
         } else {
-            let pattern = match a.opt_str("pattern")? {
-                Some(p) => Some(RedactPattern::from_id(p).ok_or_else(|| ToolError::InvalidArgs(format!("unknown pattern {p:?}")))?),
-                None => None,
-            };
-            let needles: Vec<String> = match (a.opt_str("find")?, a.get("words")) {
-                (Some(f), _) => vec![f.to_owned()],
-                (None, Some(_)) => {
-                    let raw = a.strs("words")?;
-                    if raw.len() > REDACT_MAX_WORDS {
-                        return Err(ToolError::InvalidArgs(format!("words has {} entries; at most {REDACT_MAX_WORDS} are allowed", raw.len())));
-                    }
-                    // (item 26 rule 1: an entry past the most characters is refused, not cut)
-                    if let Some(w) = raw.iter().find(|w| w.trim().chars().count() > pdfcraft_engine::REDACT_MAX_WORD_CHARS) {
-                        return Err(ToolError::InvalidArgs(format!(
-                            "a words entry is {} characters long; at most {} are allowed",
-                            w.trim().chars().count(),
-                            pdfcraft_engine::REDACT_MAX_WORD_CHARS
-                        )));
-                    }
-                    let list = redact_word_list(&raw.join("\n"));
-                    if list.is_empty() {
-                        return Err(ToolError::InvalidArgs("words must hold at least one non-empty word or phrase".into()));
-                    }
-                    list
-                }
-                (None, None) => Vec::new(),
-            };
+            let (needles, found) = self.text_matches(a, &pages)?;
             matched_words = needles.iter().map(|w| (w.clone(), 0)).collect();
-            let texts = self.page_texts(id, &pages)?;
-            let info = self.doc(a)?.info.clone();
-            for (&p, text) in pages.iter().zip(&texts) {
-                let hits: Vec<(Option<usize>, _)> = match pattern {
-                    Some(pat) => text.find_with(|chars| find_pattern(pat, chars)).into_iter().map(|h| (None, h)).collect(),
-                    None => needles
-                        .iter()
-                        .enumerate()
-                        .flat_map(|(i, w)| text.find_opts(w, case_sensitive, whole_words).into_iter().map(move |h| (Some(i), h)))
-                        .collect(),
-                };
-                for (word, h) in hits {
-                    let quads: Vec<[f64; 8]> = text.line_rects(h).into_iter().map(|r| info.pages[p].view_rect_to_quad(r)).collect();
-                    if !quads.is_empty() {
-                        marks.push((p, quads));
-                        if let Some(m) = word.and_then(|i| matched_words.get_mut(i)) {
-                            m.1 += 1;
-                        }
-                    }
+            for m in found {
+                if let Some(w) = m.word.and_then(|i| matched_words.get_mut(i)) {
+                    w.1 += 1;
                 }
+                marks.push((m.page, m.quads));
             }
             if marks.is_empty() {
                 return Err(failed("nothing matched, so nothing was marked"));
@@ -158,6 +123,104 @@ impl Automation {
             out["matched_words"] = json!(matched_words.iter().map(|(w, n)| json!({ "word": w, "marked": n })).collect::<Vec<_>>());
         }
         Ok(out)
+    }
+
+    /// What `find`, `words` or `pattern` matches on `pages` (with `case_sensitive` and
+    /// `whole_words`), and the searched words: per match its page, its line boxes as quads in
+    /// PDF user space, its text and which word it matched. Reads only.
+    fn text_matches(&mut self, a: &Args, pages: &[usize]) -> Result<(Vec<String>, Vec<TextMatch>)> {
+        let case_sensitive = a.opt_bool("case_sensitive")?.unwrap_or(false);
+        let whole_words = a.opt_bool("whole_words")?.unwrap_or(false);
+        let pattern = match a.opt_str("pattern")? {
+            Some(p) => Some(RedactPattern::from_id(p).ok_or_else(|| ToolError::InvalidArgs(format!("unknown pattern {p:?}")))?),
+            None => None,
+        };
+        let needles: Vec<String> = match (a.opt_str("find")?, a.get("words")) {
+            (Some(f), _) => vec![f.to_owned()],
+            (None, Some(_)) => {
+                let raw = a.strs("words")?;
+                if raw.len() > REDACT_MAX_WORDS {
+                    return Err(ToolError::InvalidArgs(format!("words has {} entries; at most {REDACT_MAX_WORDS} are allowed", raw.len())));
+                }
+                // (item 26 rule 1: an entry past the most characters is refused, not cut)
+                if let Some(w) = raw.iter().find(|w| w.trim().chars().count() > pdfcraft_engine::REDACT_MAX_WORD_CHARS) {
+                    return Err(ToolError::InvalidArgs(format!(
+                        "a words entry is {} characters long; at most {} are allowed",
+                        w.trim().chars().count(),
+                        pdfcraft_engine::REDACT_MAX_WORD_CHARS
+                    )));
+                }
+                let list = redact_word_list(&raw.join("\n"));
+                if list.is_empty() {
+                    return Err(ToolError::InvalidArgs("words must hold at least one non-empty word or phrase".into()));
+                }
+                list
+            }
+            (None, None) => Vec::new(),
+        };
+        let id = self.doc(a)?.id;
+        let texts = self.page_texts(id, pages)?;
+        let info = self.doc(a)?.info.clone();
+        let mut out = Vec::new();
+        for (&p, text) in pages.iter().zip(&texts) {
+            let hits: Vec<(Option<usize>, _)> = match pattern {
+                Some(pat) => text.find_with(|chars| find_pattern(pat, chars)).into_iter().map(|h| (None, h)).collect(),
+                None => needles
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, w)| text.find_opts(w, case_sensitive, whole_words).into_iter().map(move |h| (Some(i), h)))
+                    .collect(),
+            };
+            for (word, h) in hits {
+                let quads: Vec<[f64; 8]> = text.line_rects(h.clone()).into_iter().map(|r| info.pages[p].view_rect_to_quad(r)).collect();
+                if !quads.is_empty() {
+                    out.push(TextMatch { page: p, quads, text: text.text_of(h), word });
+                }
+            }
+        }
+        Ok((needles, out))
+    }
+
+    /// After a by-text redaction was applied: the pages where what it searched for can still be
+    /// read, and how many matches. `boxes` are the marks that were applied (page, quads in PDF
+    /// user space, overlay text): a match inside a box whose overlay holds it is that overlay.
+    pub(crate) fn redact_still_readable(&mut self, a: &Args, boxes: &[(usize, Vec<[f32; 8]>, Option<String>)]) -> Result<(usize, Vec<usize>)> {
+        let n = self.doc(a)?.info.pages.len();
+        let pages: Vec<usize> = if a.get("page").is_some() {
+            vec![self.page(a)?]
+        } else {
+            match a.opt_ints("pages")? {
+                Some(_) => self.pages(a, "pages")?,
+                None => (0..n).collect(),
+            }
+        };
+        let case_sensitive = a.opt_bool("case_sensitive")?.unwrap_or(false);
+        let fold = |t: &str| if case_sensitive { t.to_owned() } else { t.to_lowercase() };
+        let squash = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (_, found) = self.text_matches(a, &pages)?;
+        let mut left = 0usize;
+        let mut on = std::collections::BTreeSet::new();
+        for m in found {
+            let centre = |q: &[f64; 8]| [(q[0] + q[2] + q[4] + q[6]) / 4.0, (q[1] + q[3] + q[5] + q[7]) / 4.0];
+            let inside = |c: [f64; 2], q: &[f32; 8]| {
+                let xs = [q[0], q[2], q[4], q[6]].map(f64::from);
+                let ys = [q[1], q[3], q[5], q[7]].map(f64::from);
+                let (x0, x1) = (xs.iter().copied().fold(f64::INFINITY, f64::min), xs.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+                let (y0, y1) = (ys.iter().copied().fold(f64::INFINITY, f64::min), ys.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+                (x0..=x1).contains(&c[0]) && (y0..=y1).contains(&c[1])
+            };
+            let said = fold(&squash(&m.text));
+            let overlay = m.quads.iter().map(centre).all(|c| {
+                boxes.iter().any(|(p, quads, overlay)| {
+                    *p == m.page && quads.iter().any(|q| inside(c, q)) && overlay.as_deref().is_some_and(|o| fold(&squash(o)).contains(&said))
+                })
+            });
+            if !overlay {
+                left += 1;
+                on.insert(m.page + 1);
+            }
+        }
+        Ok((left, on.into_iter().collect()))
     }
 
     pub(crate) fn redact_apply(&mut self, a: &Args) -> Result<Value> {

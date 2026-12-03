@@ -66,15 +66,16 @@ fn is_bullet(b: &Block) -> bool {
     (BULLETS.contains(&c) || DASHES.contains(&c)) && b.rect[2] - b.rect[0] <= 1.5 * b.size
 }
 
-/// Whether no other block on `blocks[i]`'s line starts left of it. Each block looked at takes a
+/// Whether no other block on `blocks[i]`'s line starts left of it (`rtl`: ends right of it). Each block looked at takes a
 /// step from `budget`; when the budget runs out the answer is no.
-fn opens_line(i: usize, blocks: &[Block], budget: &mut usize) -> bool {
+fn opens_line(i: usize, blocks: &[Block], budget: &mut usize, rtl: bool) -> bool {
     let Some(a) = blocks.get(i) else { return false };
     for (j, b) in blocks.iter().enumerate() {
         if !step(budget) {
             return false;
         }
-        if j != i && b.rect[0] < a.rect[0] && on_one_line(a.rect, b.rect) {
+        let first = if rtl { b.rect[2] > a.rect[2] } else { b.rect[0] < a.rect[0] };
+        if j != i && first && on_one_line(a.rect, b.rect) {
             return false;
         }
     }
@@ -82,19 +83,23 @@ fn opens_line(i: usize, blocks: &[Block], budget: &mut usize) -> bool {
 }
 
 /// The list items of a page whose bullet is a block of its own, as (bullet, text): the text is the
-/// block that starts nearest after the bullet on its line, within [`BULLET_GAP`] times its size.
+/// block that starts nearest after the bullet on its line, within [`BULLET_GAP`] times its size
+/// (in a right-to-left list, the right-to-left block that ends nearest before it).
 /// A dash or a middle dot is a bullet only when it opens its line; inside a line it is
 /// punctuation, or a table cell's "none". The items' texts of a list all start at one tab stop,
 /// so the search looks through every block that starts there, within [`BULLET_BUDGET`].
 pub(crate) fn bullet_items(blocks: &[Block]) -> Vec<(usize, usize)> {
     let mut by_start: Vec<(f64, usize)> = blocks.iter().enumerate().map(|(i, b)| (b.rect[0], i)).collect();
     by_start.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut by_end: Vec<(f64, usize)> = blocks.iter().enumerate().map(|(i, b)| (b.rect[2], i)).collect();
+    by_end.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut budget = BULLET_BUDGET;
     let mut out = Vec::new();
     for (ai, a) in blocks.iter().enumerate().filter(|(_, b)| is_bullet(b)) {
         // The text may start a point inside the bullet's box, as a run that continues another can.
         let k = by_start.partition_point(|(x, _)| *x < a.rect[2] - 1.0);
-        let text = by_start
+        let beside = |b: &Block| on_one_line(a.rect, b.rect) && (a.rotation - b.rotation).abs() <= 0.1 && !is_bullet(b);
+        let after = by_start
             .get(k..)
             .unwrap_or_default()
             .iter()
@@ -102,11 +107,30 @@ pub(crate) fn bullet_items(blocks: &[Block]) -> Vec<(usize, usize)> {
             .take_while(|_| step(&mut budget))
             .filter(|(_, bi)| *bi != ai)
             .filter_map(|(_, bi)| blocks.get(*bi).map(|b| (*bi, b)))
-            .find(|(_, b)| on_one_line(a.rect, b.rect) && (a.rotation - b.rotation).abs() <= 0.1 && !is_bullet(b))
-            .map(|(bi, _)| bi);
-        let Some(text) = text else { continue };
+            .find(|(_, b)| beside(b));
+        // WHIQ item 30: a right-to-left list has its bullet on the right, its text ending just
+        // before it.
+        let e = by_end.partition_point(|(x, _)| *x <= a.rect[0] + 1.0);
+        let before = by_end
+            .get(..e)
+            .unwrap_or_default()
+            .iter()
+            .rev()
+            .take_while(|(x, _)| *x >= a.rect[0] - BULLET_GAP * a.size)
+            .take_while(|_| step(&mut budget))
+            .filter(|(_, bi)| *bi != ai)
+            .filter_map(|(_, bi)| blocks.get(*bi).map(|b| (*bi, b)))
+            .find(|(_, b)| beside(b) && super::layout::reads_right_to_left([b.text.as_str()]));
+        // Both: the right-to-left one when the text after the bullet reads right to left too and
+        // the text before it is nearer (two columns of Arabic).
+        let rtl = match (after, before) {
+            (Some((_, t)), Some((_, s))) => super::layout::reads_right_to_left([t.text.as_str()]) && a.rect[0] - s.rect[2] < t.rect[0] - a.rect[2],
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        let Some((text, _)) = (if rtl { before } else { after }) else { continue };
         let dash = a.text.trim().chars().next().is_some_and(|c| DASHES.contains(&c));
-        if !dash || opens_line(ai, blocks, &mut budget) {
+        if !dash || opens_line(ai, blocks, &mut budget, rtl) {
             out.push((ai, text));
         }
     }
@@ -200,19 +224,19 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
         .rev()
         .take_while(|r| on_one_line(r.block.rect, a.rect))
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, r), x| (l.min(x.block.rect[0]), r.max(x.block.rect[2])));
-    // WHIQ item 30: a right-to-left paragraph (its first letter Arabic or Hebrew) is the mirror
+    // WHIQ item 30: a right-to-left paragraph (most of its letters Arabic or Hebrew) is the mirror
     // image: its full line reaches the left edge, and the next line starts at the same right edge.
-    let rtl = prev.iter().flat_map(|r| r.text.chars()).find(|c| c.is_alphabetic()).is_some_and(|c| matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}'));
+    let rtl = super::layout::reads_right_to_left(prev.iter().map(|r| r.text.as_str()));
     let reach = (FULL_LINE.0 * size).max(FULL_LINE.1 * (right - left));
     let mut full = if rtl { line_left <= left + reach } else { line_right >= right - reach };
     // Or the next line's first word would not have fitted at the end of this one (a long word
-    // after a ragged line: "… each variation in" / "accordance with …"), estimated at the last
-    // line's own width per character.
+    // after a ragged line: "… each variation in" / "accordance with …"), the word and the space
+    // before it estimated at the last line's own width per character.
     let line_chars: usize = prev.iter().rev().take_while(|r| on_one_line(r.block.rect, a.rect)).map(|r| r.text.chars().count()).sum();
     let word = first.text.split_whitespace().next().unwrap_or("").chars().count();
     if line_chars > 0 && word > 0 {
         let per_char = (line_right - line_left) / line_chars as f64;
-        let needs = 0.25 * size + word as f64 * per_char;
+        let needs = (word + 1) as f64 * per_char;
         full |= if rtl { line_left - needs < left } else { line_right + needs > right };
     }
     let same_left = if rtl { (b.rect[2] - line_right).abs() <= SAME_LEFT } else { (b.rect[0] - line_left).abs() <= SAME_LEFT };

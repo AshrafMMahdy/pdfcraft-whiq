@@ -1171,3 +1171,55 @@ fn a_ragged_line_the_next_word_did_not_fit_on_runs_on() {
     let md = markdown(&[p]);
     assert!(md.contains("variation in accordance with"), "{md}");
 }
+
+/// WHIQ item 30 (blind review): a line's direction is that of most of its letters, not of its
+/// leftmost run: an English line that opens with an Arabic name stays in its order, an Arabic
+/// line that ends in a Latin word reads from its right end.
+#[test]
+fn a_line_reads_in_the_direction_of_most_of_its_letters() {
+    let p = Page {
+        width: 612.0,
+        height: 792.0,
+        blocks: vec![line("أحمد", 57.0, 90.0, 700.0), line("signed the contract on behalf of the company.", 94.0, 330.0, 700.0)],
+        ..Page::default()
+    };
+    let md = markdown(&[p]);
+    assert!(md.contains("أحمد signed the contract on behalf of the company."), "{md}");
+    let p = Page {
+        width: 612.0,
+        height: 792.0,
+        blocks: vec![line("PDF", 200.0, 225.0, 700.0), line("يمكن تحويل الملف إلى", 228.0, 400.0, 700.0)],
+        ..Page::default()
+    };
+    let md = markdown(&[p]);
+    assert!(md.contains("يمكن تحويل الملف إلى PDF"), "{md}");
+    // The word space drawn after "PDF" (its right, the Arabic's left) and nothing between the boxes.
+    let mut latin = line("PDF", 200.0, 225.0, 700.0);
+    latin.space_around = [false, true];
+    let p = Page { width: 612.0, height: 792.0, blocks: vec![latin, line("يمكن تحويل الملف إلى", 225.0, 400.0, 700.0)], ..Page::default() };
+    let md = markdown(&[p]);
+    assert!(md.contains("يمكن تحويل الملف إلى PDF"), "{md}");
+    // Two Arabic runs: each one's flags are for its text's own ends (its start on its right), so
+    // a space after the second (at its far left) is not one between them.
+    let mut second = line("الملف", 200.0, 240.0, 700.0);
+    second.space_around = [false, true];
+    let p = Page { width: 612.0, height: 792.0, blocks: vec![second, line("تحويل", 240.0, 280.0, 700.0)], ..Page::default() };
+    let md = markdown(&[p]);
+    assert!(md.contains("تحويلالملف"), "{md}");
+}
+
+/// WHIQ item 30 (blind review): a right-to-left list has its bullets on the right; each item is
+/// one paragraph, its bullet first, as in a left-to-right list.
+#[test]
+fn a_right_to_left_bulleted_list_is_paragraphs() {
+    let mut blocks = Vec::new();
+    for (n, (text, start)) in [("السلالم والممرات", 400.0), ("الفناء المشترك وبوابته", 370.0), ("الحاويات كل أسبوع", 390.0)].into_iter().enumerate() {
+        let y = 686.0 - 14.0 * n as f64;
+        blocks.push(line("•", 517.4, 522.0, y));
+        blocks.push(line(text, start, 504.0, y));
+    }
+    let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+    let (found, _) = tables(&p.blocks);
+    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(word_texts(p.blocks.clone()), ["• السلالم والممرات", "• الفناء المشترك وبوابته", "• الحاويات كل أسبوع"].map(String::from).to_vec());
+}

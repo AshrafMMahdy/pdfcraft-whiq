@@ -992,7 +992,7 @@ fn xobject(
         // unknown, so a placement under a mark fails closed. Apply removes it, as it does a form it
         // cannot read, and verification counts it as what may remain. Its place is the unit square
         // an image fills or, with a `/BBox`, the box a form would draw in: either under a mark
-        // counts; a `/Matrix` or `/BBox` present but malformed counts as under a mark.
+        // counts; a `/Matrix` or `/BBox` present but malformed counts as under a mark when there is one.
         _ => {
             let unit = gs.ctm.bbox([0.0, 0.0, 1.0, 1.0]);
             // An entry's numbers, each read through a reference too; `None` when it is there but
@@ -1007,7 +1007,8 @@ fn xobject(
             let bbox = numbers(b"BBox", 4).map(|b| b.map(|v| [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])]));
             let framed = match (matrix, bbox) {
                 (Some(m), Some(bbox)) => bbox.is_some_and(|b| scope.hits(m.then(&gs.ctm).bbox(b))),
-                _ => true,
+                // (only where something is marked: Remove Hidden Information marks nothing)
+                _ => !scope.rects.is_empty(),
             };
             if !scope.hits(unit) && !framed {
                 return None;

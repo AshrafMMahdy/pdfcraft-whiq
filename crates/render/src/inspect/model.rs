@@ -341,6 +341,8 @@ pub struct Annotation {
     /// The points that shape a line (its two ends, `/L`) or connected lines, a polygon or a
     /// cloud (their corners, `/Vertices`), in user space; empty for other comments.
     pub points: Vec<[f32; 2]>,
+    /// A redaction mark's `/OverlayText`: the text drawn on its box once applied.
+    pub overlay: Option<String>,
 }
 
 impl Annotation {
