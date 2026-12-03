@@ -16,6 +16,8 @@
 
 use std::path::{Path, PathBuf};
 
+use rten_imageproc::{RectF, RotatedRect};
+
 pub use pdfcraft_fonts::helvetica_width;
 
 pub mod arabic;
@@ -216,8 +218,13 @@ impl Ocr {
         let input = self.engine.prepare_input(source).map_err(|e| err(&e))?;
         let found = self.engine.detect_words(&input).map_err(|e| err(&e))?;
         let lines = self.engine.find_text_lines(&input, &found);
-        let read = self.engine.recognize_text(&input, &lines).map_err(|e| err(&e))?;
-        let mut out: Vec<Line> = read.iter().map(|line| line.as_ref().map(latin_line).unwrap_or_default()).collect();
+        // The Latin model reads each line widened (`pad_line`); the Arabic model frames the lines
+        // as found, with its own margins (`mixed`).
+        let mut padded = lines.clone();
+        let before: Vec<Option<RectF>> = padded.iter_mut().map(|l| pad_line(l)).collect();
+        let read = self.engine.recognize_text(&input, &padded).map_err(|e| err(&e))?;
+        let mut out: Vec<Line> =
+            read.iter().zip(&before).map(|(line, before)| line.as_ref().map(|l| latin_line(l, *before)).unwrap_or_default()).collect();
         let Some(model) = &self.arabic else {
             return Ok(out.into_iter().filter(|l| !l.words.is_empty()).collect());
         };
@@ -316,14 +323,53 @@ fn rtl_reading_order(lines: Vec<Line>) -> Vec<Line> {
 }
 
 /// An ocrs line as words.
-fn latin_line(line: &ocrs::TextLine) -> Line {
+/// How far each found line is widened before the Latin model reads it, as fractions of the line's
+/// median word height: above and below every word, and before its first and after its last word.
+/// ocrs grows each word box by a fixed 3 pixels, a sliver of a letter on a page scanned at 300 dpi
+/// or more: the line images clipped the first and last letters ("The" read as "he", closing full
+/// stops lost), the more so the higher the resolution. Upstream PdfCraft's calibration (#5058, on
+/// synthetic pages at 150 to 400 dpi and MDPBench); measured here on a 300 dpi scan: word errors
+/// 3.8% → 0.8% (WHIQ item 30).
+// AGREED LIMIT (owner, 2026-12-03, item 30 "keep OCR line padding"): 0.12 across, 0.1 along — the margin added to each found line before the Latin model reads it — why: the first and last letters of every line were clipped — arbitrary by agreement (upstream's calibration; more padding above and below costs small noisy text).
+const LINE_PAD_ACROSS: f32 = 0.12;
+const LINE_PAD_ALONG: f32 = 0.1;
+
+/// Widen `line` (its word boxes, in reading order) as [`LINE_PAD_ACROSS`] and [`LINE_PAD_ALONG`]
+/// say. Returns the box the words covered before, which the recognised words are clipped to: the
+/// text layer sizes its text from them.
+fn pad_line(line: &mut [RotatedRect]) -> Option<RectF> {
+    let before = rten_imageproc::bounding_rect(line.iter())?;
+    // A box's height runs along its up axis and its width along the line, whichever way the line
+    // lies on the page.
+    let mut heights: Vec<f32> = line.iter().map(RotatedRect::height).filter(|h| h.is_finite() && *h > 0.0).collect();
+    heights.sort_by(f32::total_cmp);
+    let height = heights.get(heights.len() / 2).copied().unwrap_or(0.0);
+    let last = line.len().saturating_sub(1);
+    for (i, r) in line.iter_mut().enumerate() {
+        let along = if i == 0 || i == last { 2.0 * LINE_PAD_ALONG * height } else { 0.0 };
+        r.resize(r.width() + along, r.height() + 2.0 * LINE_PAD_ACROSS * height);
+    }
+    Some(before)
+}
+
+/// `rect` ([left, top, right, bottom]) clipped to `to`; unchanged if that leaves nothing: a word
+/// wholly in the padding is a letter the line found had cut off, and keeps its own box.
+fn clip(rect: [f32; 4], to: Option<RectF>) -> [f32; 4] {
+    let Some(to) = to else { return rect };
+    let [l, t, r, b] = rect;
+    let clipped = [l.max(to.left()), t.max(to.top()), r.min(to.right()), b.min(to.bottom())];
+    if clipped[0] < clipped[2] && clipped[1] < clipped[3] { clipped } else { rect }
+}
+
+/// A line the Latin model read, its words clipped to the line as found (`before`).
+fn latin_line(line: &ocrs::TextLine, before: Option<RectF>) -> Line {
     use ocrs::TextItem;
     Line {
         words: line
             .words()
             .map(|w| {
                 let r = w.bounding_rect();
-                Word { text: w.to_string(), rect: [r.left() as f32, r.top() as f32, r.right() as f32, r.bottom() as f32] }
+                Word { text: w.to_string(), rect: clip([r.left() as f32, r.top() as f32, r.right() as f32, r.bottom() as f32], before) }
             })
             .filter(|w| !w.text.trim().is_empty())
             .collect(),
@@ -474,6 +520,36 @@ fn write_word(out: &mut Vec<u8>, w: &PlacedWord, width: f64, top: f64, bottom: f
 
 #[cfg(test)]
 mod tests {
+    use rten_imageproc::{PointF, Vec2};
+
+    /// A found line is widened by fractions of its word height: every word above and below, the
+    /// first and the last word along the line; the box returned is the line's before (upstream #5058).
+    #[test]
+    fn a_line_is_padded_by_its_word_height() {
+        use super::{RectF, RotatedRect, pad_line};
+        let word = |l: f32, r: f32| RotatedRect::from_rect(RectF::from_tlbr(100.0, l, 140.0, r));
+        let mut line = vec![word(10.0, 90.0), word(100.0, 200.0), word(210.0, 260.0)];
+        let before = pad_line(&mut line).unwrap();
+        assert_eq!([before.left(), before.top(), before.right(), before.bottom()], [10.0, 100.0, 260.0, 140.0]);
+        let (across, along) = (2.0 * 0.12 * 40.0, 2.0 * 0.1 * 40.0);
+        assert!(line.iter().all(|r| (r.height() - (40.0 + across)).abs() < 1e-3));
+        assert!((line[0].width() - (80.0 + along)).abs() < 1e-3 && (line[2].width() - (50.0 + along)).abs() < 1e-3);
+        assert!((line[1].width() - 100.0).abs() < 1e-3, "a word inside the line keeps its width");
+        let mut side = vec![RotatedRect::new(PointF::from_yx(0.0, 0.0), Vec2::from_yx(0.0, 1.0), 40.0, 80.0)];
+        pad_line(&mut side).unwrap();
+        assert!((side[0].height() - (80.0 + 2.0 * 0.12 * 80.0)).abs() < 1e-3 && (side[0].width() - (40.0 + 2.0 * 0.1 * 80.0)).abs() < 1e-3);
+        assert!(pad_line(&mut []).is_none());
+    }
+
+    #[test]
+    fn recognised_words_are_clipped_to_the_line_found() {
+        use super::{RectF, clip};
+        let line = Some(RectF::from_tlbr(100.0, 10.0, 140.0, 260.0));
+        assert_eq!(clip([4.0, 94.0, 60.0, 146.0], line), [10.0, 100.0, 60.0, 140.0]);
+        assert_eq!(clip([262.0, 94.0, 270.0, 146.0], line), [262.0, 94.0, 270.0, 146.0]);
+        assert_eq!(clip([1.0, 2.0, 3.0, 4.0], None), [1.0, 2.0, 3.0, 4.0]);
+    }
+
     use super::*;
 
     /// An Arabic stretch in a Latin line is typed right to left: drawn, its words go left to right.

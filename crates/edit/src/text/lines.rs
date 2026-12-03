@@ -338,7 +338,13 @@ fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
 
 /// The line `s` continues, or a new one: `last` is the previous run of the same stream
 /// (`bt`, baseline, end x, size).
-fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream: usize) {
+fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, mut s: Shown, stream: usize) {
+    // As in `text_lines_in`: a single RTL glyph's ActualText (e.g. lam-alef) is an inline
+    // ligature, put into visual order before joining; the line is recovered to typing order after.
+    if s.logical_order && s.glyph_count == 1 && s.text.chars().all(crate::bidi::is_rtl) {
+        s.text = crate::bidi::to_visual(&s.text);
+        s.logical_order = false;
+    }
     let joins = last.is_some_and(|pen| {
         let bt = pen.bt;
         lines.last().is_some_and(|l| l.scope == s.scope && l.paint == s.paint && l.logical_order == s.logical_order)
@@ -580,10 +586,16 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
     let stream_of = |i: usize| ops.get(i).map_or(0, |op| pieces.pieces_of(op).0);
     walk(&mut w, &ops, &res, &mut carry, &stream_of)?;
     let mut lines = w.lines;
-    // A visual-order Indic font draws pre-base vowel signs before their consonant.
-    for l in lines.iter_mut().filter(|l| l.visual_order && !l.actual_text) {
+    // Content streams draw right-to-left lines in visual order; a reader reads typing order, as
+    // `text_lines_in` gives it (WHIQ item 30: an Arabic PDF read as Markdown, Word or HTML came
+    // out with its words reversed).
+    for l in lines.iter_mut().filter(|l| !l.logical_order) {
+        // A visual-order Indic font draws pre-base vowel signs before their consonant.
         let shown = l.text.clone();
-        l.text = crate::indic::to_logical(&l.text);
+        if l.visual_order && !l.actual_text {
+            l.text = crate::indic::to_logical(&l.text);
+        }
+        l.text = crate::bidi::to_logical(&l.text);
         if l.text != shown {
             l.runs.clear();
         }
