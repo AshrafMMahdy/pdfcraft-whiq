@@ -1965,3 +1965,38 @@ fn text_outside_the_crop_box_is_clipped() {
         assert!(text.is_empty(), "expected no glyphs on {crop:?}, got {:?}", text.plain_text());
     }
 }
+
+/// WHIQ item 30 (his answer A): a word is found however it is vowelled, stretched or encoded
+/// (presentation forms), by a query written either way, and the match covers the whole word with
+/// its marks.
+#[test]
+fn arabic_is_found_without_its_vowel_marks_and_tatweel() {
+    let page = |words: &[&str]| {
+        let mut v = Vec::new();
+        let mut x = 10.0;
+        for (i, w) in words.iter().enumerate() {
+            if i > 0 {
+                v.push(g(" ", x, 10.0, x + 3.0));
+                x += 3.0;
+            }
+            word(&mut v, w, x, 10.0, 6.0);
+            x += 6.0 * w.chars().count() as f32;
+        }
+        let n = v.len();
+        PageText { glyphs: v, line_of: vec![0; n], space_before: vec![false; n] }
+    };
+    let vowelled = page(&["يَلْتَزِمُ", "المُقَاوِلُ", "بِالتَّنْفِيذِ"]);
+    let start = "يَلْتَزِمُ ".chars().count();
+    let end = start + "المُقَاوِلُ".chars().count();
+    assert_eq!(vowelled.find("المقاول"), vec![start..end]);
+    assert_eq!(vowelled.find("المُقَاوِلُ"), vec![start..end], "the vowelled query too");
+    assert_eq!(vowelled.find_opts("المقاول", true, true), vec![start..end], "case and whole words as before");
+    assert_eq!(vowelled.find("يلتزم المقاول"), vec![0..end], "a phrase across a word space");
+    let stretched = page(&["المقـــاول"]);
+    assert_eq!(stretched.find("المقاول").len(), 1);
+    // Presentation forms (an older producer's ToUnicode): ﺍﻟﻤﻘﺎﻭﻝ and the lam-alef ligature ﻻ.
+    let shapes = page(&["\u{FE8D}\u{FEDF}\u{FEE4}\u{FED8}\u{FE8E}\u{FEED}\u{FEDD}", "\u{FEFB}\u{FE91}\u{FEAA}"]);
+    assert_eq!(shapes.find("المقاول"), vec![0..7]);
+    assert_eq!(shapes.find("لابد"), vec![8..11]);
+    assert!(vowelled.find("المقاولة").is_empty(), "another word stays another word");
+}

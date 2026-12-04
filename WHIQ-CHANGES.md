@@ -344,6 +344,10 @@ given, 3 control) and `evict`, the platform's. No old name answers (owner, 2026-
   puts the document back from its own checkpoint, in a keepGoing batch too (`still_readable_pages`). The pop-up a removed comment
   names goes with it though it names no `/Parent`; the inline-widget sweep covers every doomed field; an XObject of unknown subtype
   with a malformed `/Matrix` or `/BBox` counts as under a mark only where there is one (Remove Hidden Information keeps it).
+- Search and redaction by text (his answer A): Arabic is compared without its vowel marks and the tatweel stretch, and its
+  presentation forms as the letters they show (`render/text/search.rs`, the one matcher both use), so "المقاول" finds and redacts
+  "المُقَاوِلُ" and "المقـاول"; a match takes the vowel marks drawn after its last letter. Test
+  `arabic_is_found_without_its_vowel_marks_and_tatweel`; arabic.pdf redacted by the bare word keeps neither spelling.
 - Folder checks: upstream's f8cf35d0c and a67f5bb35 (a path followed one name at a time from the top; canonical root components
   compared exactly); the write-root read check uses the same walk.
 - OCR: each found line widened before the Latin model reads it (upstream #5058, ported onto `crates/ocr/src/lib.rs`; the Arabic

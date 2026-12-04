@@ -24,6 +24,8 @@ bytemuck = { version = "1" }
 # Pages as vector SVG for the WHIQ preview pane (MIT OR Apache-2.0, the hayro project; drives the same
 # vendored hayro-interpret).
 hayro-svg = "0.7.0"
+# Arabic presentation forms searched as the letters they show (WHIQ item 30); already in the tree (annot, ocr).
+unicode-normalization = "0.1"
 
 # lopdf (bootstrap) draws random bytes for encryption; on the web they come from the browser.
 [target.'cfg(target_arch = "wasm32")'.dependencies]

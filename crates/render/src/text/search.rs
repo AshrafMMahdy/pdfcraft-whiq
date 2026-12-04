@@ -1,12 +1,51 @@
-//! Literal search in normalized page text, retaining the original glyph owners.
+//! Literal search in normalized page text, retaining the original glyph owners. Arabic is
+//! compared without its vowel marks and tatweel, and its presentation forms as plain letters.
 use super::{PageText, fold_case};
 use std::ops::Range;
+use unicode_normalization::UnicodeNormalization;
+
+/// An Arabic vowel mark (harakat, tanween, shadda, sukun, the superscript alef and the other
+/// Arabic combining marks) or the tatweel stretch: none changes which word is written.
+fn unspelt(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0610}'..='\u{061A}'
+            | '\u{0640}'
+            | '\u{064B}'..='\u{065F}'
+            | '\u{0670}'
+            | '\u{06D6}'..='\u{06DC}'
+            | '\u{06DF}'..='\u{06E4}'
+            | '\u{06E7}'..='\u{06E8}'
+            | '\u{06EA}'..='\u{06ED}'
+            | '\u{08D3}'..='\u{08E1}'
+            | '\u{08E3}'..='\u{08FF}'
+    )
+}
+
+/// The characters search compares (WHIQ item 30, his answer A): Arabic presentation forms as the
+/// letters they show, and no vowel marks or tatweel, so a word is found however it is vowelled or
+/// stretched, and by the same characters in the query.
+pub(crate) fn searchable(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '\u{FB50}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFE}') {
+            let shown: String = std::iter::once(c).nfkc().collect();
+            // A vowel mark's own form (FE70-FE7F) is a space and the mark: nothing is written.
+            if !shown.chars().all(|x| x.is_whitespace() || unspelt(x)) {
+                out.extend(shown.chars().filter(|x| !unspelt(*x)));
+            }
+        } else if !unspelt(c) {
+            out.push(c);
+        }
+    }
+    out
+}
 
 pub(super) fn find(page: &PageText, query: &str, sensitive: bool, whole_words: bool, limit: usize) -> Vec<Range<usize>> {
     if limit == 0 {
         return Vec::new();
     }
-    let fold = |s: &str| if sensitive { s.to_owned() } else { fold_case(s) };
+    let fold = |s: &str| searchable(&if sensitive { s.to_owned() } else { fold_case(s) });
     let needle: Vec<char> = fold(query).split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
     if needle.is_empty() {
         return Vec::new();
@@ -51,8 +90,15 @@ pub(super) fn find(page: &PageText, query: &str, sensitive: bool, whole_words: b
         let bounded = !whole_words || (!word(start.checked_sub(1)) && !word(Some(end)));
         if bounded {
             if let Some((_, first)) = chars.get(start)
-                && let Some(last) = owner.checked_add(1)
+                && let Some(mut last) = owner.checked_add(1)
             {
+                // The vowel marks drawn after the last letter, as glyphs of their own, belong to it.
+                while page.glyphs.get(last).is_some_and(|g| !g.text.is_empty() && g.text.chars().all(unspelt))
+                    && !page.space_before.get(last).copied().unwrap_or(false)
+                    && page.line_of.get(last) == page.line_of.get(owner)
+                {
+                    last += 1;
+                }
                 hits.push(*first..last);
                 if hits.len() == limit {
                     break;
