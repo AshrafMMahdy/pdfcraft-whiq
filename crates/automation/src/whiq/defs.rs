@@ -113,8 +113,8 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "list_commands",
             "List the commands",
-            "The commands execute and batch run: each with what it does and its parameters (query filters by words of the name or description; name gives one command's full parameter schema).",
-            obj(json!({"query":{"type":"string"},"name":{"type":"string"}}), &[]),
+            "The commands execute and batch run, as {items, total, offset}: each with what it does and its full parameters (query filters by words of the name or description; offset / limit page the list).",
+            obj(json!({"query":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1}}), &[]),
             RO,
             None,
         ),

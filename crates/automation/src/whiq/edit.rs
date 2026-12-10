@@ -333,7 +333,7 @@ fn run_op(e: &mut Engine, id: u64, raw: &str, params: Map<String, Value>, ctx: &
     if let Some((cmd, ..)) = NAMED.iter().find(|(_, t, _)| *t == name) {
         return Err(WhiqError::invalid(
             format!("`{name}` is the command `{cmd}`"),
-            format!("run {cmd} (list_commands with name: \"{cmd}\" gives its parameters)"),
+            format!("run {cmd} (list_commands with query: \"{cmd}\" gives its parameters)"),
         ));
     }
     // The tools open, save and close a document (and count its saves: documents_touched); a desktop command id is a second name for
@@ -624,49 +624,49 @@ fn set_metadata(e: &mut Engine, id: u64, args: &Map<String, Value>) -> Res<Value
 }
 
 /// `list_commands`: the named commands (with the automation tool each runs), search and ocr, and every other automation tool that
-/// changes a document; `name` gives one command's full parameter schema.
+/// changes a document, each with its full parameters. WHIQ (item 64.3, owner 2026-12-10): one way in the five engines — `query`,
+/// `offset`, `limit`, `continue_from` — answering {items, total, offset}; `name` went (an entry carries the full parameters it gave).
 pub fn list_commands(a: &Map<String, Value>) -> Value {
     let all = crate::tools::tools();
     let covered = |tool: &str| NAMED.iter().any(|(_, t, _)| *t == tool);
-    if let Some(n) = a.get("name").and_then(Value::as_str) {
-        if let Some((cmd, ..)) = NAMED.iter().find(|(_, t, _)| *t == n) {
-            return json!({"error": format!("`{n}` is the command `{cmd}`"), "next_step": format!("list_commands with name: \"{cmd}\"")});
+    // the parameters the agent sends in `params` (the document is the call's: `doc` is not one)
+    let props = |tool: &str| -> Value {
+        let mut p = all.iter().find(|d| d.name == tool).and_then(|d| d.input_schema.get("properties").and_then(Value::as_object).cloned()).unwrap_or_default();
+        p.remove("doc");
+        Value::Object(p)
+    };
+    let params_of = |cmd: &str, tool: &str| -> Value {
+        match cmd {
+            "ocr" => json!({"pages": {"type": ["string", "integer", "array"]}, "dpi": {"type": "number", "minimum": 72, "maximum": 600}, "skip_text_pages": {"type": "boolean"}}),
+            "set_metadata" => json!({"title": {"type": "string"}, "author": {"type": "string"}, "subject": {"type": "string"}, "keywords": {"type": ["string", "array"]}, "creator": {"type": "string"}, "producer": {"type": "string"}, "custom": {"type": "object"}}),
+            _ => props(tool),
         }
-        let tool = named(n).unwrap_or(n);
-        if let Some(d) = all.iter().find(|d| d.name == tool) {
-            let mut v = json!({"command": n, "title": d.title, "description": NAMED.iter().find(|(c, ..)| *c == n).map_or(d.description, |(_, _, desc)| *desc),
-                               "params": d.input_schema, "read_only": d.read_only, "destructive": d.destructive,
-                               "note": "pass the parameters in params; the document is the call's; input files go in `file`"});
-            if n == "ocr" {
-                v["params"] = json!({"type": "object", "properties": {"pages": {"type": ["string", "integer", "array"]}, "dpi": {"type": "number", "minimum": 72, "maximum": 600}, "skip_text_pages": {"type": "boolean"}}});
-            }
-            return v;
-        }
-        let mut names: Vec<&str> = NAMED.iter().map(|(x, ..)| *x).collect();
-        names.extend(all.iter().filter(|d| !covered(d.name)).map(|d| d.name));
-        return json!({"error": format!("no command named {n:?}"), "closest": closest(n, names, 5)});
-    }
+    };
     let q = a.get("query").and_then(Value::as_str).map(str::to_lowercase);
     let hit = |name: &str, desc: &str| q.as_ref().is_none_or(|q| q.split_whitespace().all(|w| name.contains(w) || desc.to_lowercase().contains(w)));
-    let mut commands: Vec<Value> = NAMED.iter().filter(|(n, _, d)| hit(n, d)).map(|(n, _, d)| json!({"command": n, "description": d})).collect();
-    commands.extend(
+    let mut items: Vec<Value> =
+        NAMED.iter().filter(|(n, _, d)| hit(n, d)).map(|(n, t, d)| json!({"command": n, "description": d, "params": params_of(n, t)})).collect();
+    items.extend(
         all.iter()
             .filter(|d| !d.read_only && !covered(d.name) && hit(d.name, d.description))
-            .map(|d| json!({"command": d.name, "description": d.description, "params": d.input_schema.get("properties").and_then(Value::as_object).map(|p| p.keys().filter(|k| *k != "doc").cloned().collect::<Vec<_>>()).unwrap_or_default()})),
+            .map(|d| json!({"command": d.name, "description": d.description, "params": props(d.name)})),
     );
-    json!({"commands": commands, "next_step": "list_commands with name: <command> gives its full parameter schema"})
+    let total = items.len();
+    let offset = a.get("offset").or_else(|| a.get("continue_from")).and_then(Value::as_u64).unwrap_or(0) as usize;
+    let limit = a.get("limit").and_then(Value::as_u64).map_or(usize::MAX, |l| l as usize);
+    json!({"items": items.into_iter().skip(offset).take(limit).collect::<Vec<_>>(), "total": total, "offset": offset})
 }
 
-/// A command whose parameters are this layer's own (set_metadata, ocr): one it does not read is refused with what it takes (review of
-/// item 64, rule A — the others are checked by the tool they run).
 /// The parameters of the command ocr (list_commands gives their schema).
 const OCR_PARAMS: &[&str] = &["pages", "dpi", "skip_text_pages"];
 
+/// A command whose parameters are this layer's own (set_metadata, ocr): one it does not read is refused with what it takes (review of
+/// item 64, rule A — the others are checked by the tool they run).
 fn only_params(cmd: &str, args: &Map<String, Value>, takes: &[&str]) -> Res<()> {
     match args.keys().find(|k| !takes.contains(&k.as_str())) {
         Some(k) => Err(WhiqError::invalid(
             format!("{cmd}: `{k}` is not a parameter (it takes {})", takes.join(", ")),
-            format!("list_commands with name: \"{cmd}\" gives its parameters; fix them and call again"),
+            format!("list_commands with query: \"{cmd}\" gives its parameters; fix them and call again"),
         )),
         None => Ok(()),
     }

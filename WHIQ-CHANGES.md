@@ -390,3 +390,6 @@ given, 3 control) and `evict`, the platform's. No old name answers (owner, 2026-
   - `convert`'s `whiq/printed_by_host` lists every extension it reads as HTML or Markdown (`xhtml`, `mdown` were missing).
   - Tests: `command_parameters_by_their_names`; the text input's `font_size` is checked (the same 120 lines at 28 pt take more pages).
   - `whiq/printed_by_host` names each argument and extension with what it is (`html` or `markdown`), so the host reads none by name.
+- **Item 64.3 (owner, 2026-12-10).** list_commands takes `query`, `offset`, `limit` (and `continue_from`) and answers {items, total,
+  offset}, each command with its full parameters (what `name` gave; `name` went), as the five engines now do. Test:
+  `list_commands_names_every_command_with_its_schema`.

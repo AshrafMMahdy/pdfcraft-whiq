@@ -1088,7 +1088,8 @@ fn combine_split_extract_and_old_copies() {
 fn list_commands_names_every_command_with_its_schema() {
     let mut s = Server::start(&[]);
     let all = s.ok("list_commands", json!({}));
-    let names: Vec<&str> = all["commands"].as_array().unwrap().iter().map(|o| o["command"].as_str().unwrap()).collect();
+    let names: Vec<&str> = all["items"].as_array().unwrap().iter().map(|o| o["command"].as_str().unwrap()).collect();
+    assert_eq!(all["total"].as_u64().unwrap() as usize, names.len(), "{all}");
     for want in [
         "rotate",
         "delete_pages",
@@ -1110,8 +1111,14 @@ fn list_commands_names_every_command_with_its_schema() {
     for gone in ["page_rotate", "comment_add", "text_find", "ocr_recognize", "highlight"] {
         assert!(!names.contains(&gone), "{gone}");
     }
-    let one = s.ok("list_commands", json!({"name": "watermark"}));
-    assert!(one["params"]["properties"]["opacity"].is_object(), "{one}");
+    // (item 64.3) one way in the five engines: query, offset, limit — `name` went; each entry carries its full parameters
+    let one = s.ok("list_commands", json!({"query": "watermark"}));
+    let w = one["items"].as_array().unwrap().iter().find(|c| c["command"] == "watermark").unwrap();
+    assert!(w["params"]["opacity"].is_object() && w["params"].get("doc").is_none(), "{one}");
+    let page = s.ok("list_commands", json!({"offset": 2, "limit": 3}));
+    assert!(page["items"].as_array().unwrap().len() == 3 && page["offset"] == 2 && page["items"][0] == all["items"][2], "{page}");
+    let e = s.err("list_commands", json!({"name": "watermark"}));
+    assert!(e["reason"].as_str().unwrap().contains("`name` is not an argument"), "{e}");
     let d = s.ok("new", json!({}));
     let e = s.err("execute", json!({"document": d["document"], "command": "page_rotate", "params": {"degrees": 90}}));
     assert!(e["reason"].as_str().unwrap().contains("`page_rotate` is the command `rotate`"), "{e}");

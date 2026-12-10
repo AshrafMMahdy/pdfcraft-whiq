@@ -313,7 +313,7 @@ impl Engine {
                 let name = super::edit::command_name(name);
                 WhiqError::invalid(
                     format!("{name}: {m}"),
-                    format!("list_commands with name: \"{name}\" gives its parameters; fix them and call again"),
+                    format!("list_commands with query: \"{name}\" gives its parameters; fix them and call again"),
                 )
             }
             ToolError::Failed(m) => classify(&m, super::edit::command_name(name)),
