@@ -140,6 +140,7 @@ pub fn execute(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> 
     let (raw, params) = command_of(0, &Value::Object(c))?;
     let id = e.target(a, None)?;
     if raw == "ocr" {
+        only_params("ocr", &params, OCR_PARAMS)?;
         let mut oa = params;
         oa.insert("document".into(), json!(handle(id)));
         let mut v = e.ocr(&oa, ctx)?.value;
@@ -243,6 +244,7 @@ pub fn batch(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
         }
         let outcome = command_of(i, c).and_then(|(raw, params)| {
             if raw == "ocr" {
+                only_params("ocr", &params, OCR_PARAMS)?;
                 let mut oa = params;
                 oa.insert("document".into(), json!(handle(id)));
                 e.ocr(&oa, ctx).map(|r| r.value)
@@ -455,11 +457,6 @@ fn run_op(e: &mut Engine, id: u64, raw: &str, params: Map<String, Value>, ctx: &
         return Ok(out);
     }
     match name.as_str() {
-        "rotate" => {
-            if let Some(v) = args.remove("angle").or_else(|| args.remove("rotation")) {
-                args.entry("degrees").or_insert(v);
-            }
-        }
         "insert_file" | "insert_blank" => {
             args.entry("at").or_insert(json!(count + 1));
         }
@@ -595,6 +592,8 @@ fn run_tool(e: &mut Engine, id: u64, tool: &str, mut args: Map<String, Value>, c
 }
 
 fn set_metadata(e: &mut Engine, id: u64, args: &Map<String, Value>) -> Res<Value> {
+    // (review of item 64, rule A: a field it does not have was dropped without a word)
+    only_params("set_metadata", args, &["title", "author", "subject", "keywords", "creator", "producer", "custom"])?;
     let mut set = Vec::new();
     for (k, key) in
         [("title", "Title"), ("author", "Author"), ("subject", "Subject"), ("keywords", "Keywords"), ("creator", "Creator"), ("producer", "Producer")]
@@ -656,4 +655,19 @@ pub fn list_commands(a: &Map<String, Value>) -> Value {
             .map(|d| json!({"command": d.name, "description": d.description, "params": d.input_schema.get("properties").and_then(Value::as_object).map(|p| p.keys().filter(|k| *k != "doc").cloned().collect::<Vec<_>>()).unwrap_or_default()})),
     );
     json!({"commands": commands, "next_step": "list_commands with name: <command> gives its full parameter schema"})
+}
+
+/// A command whose parameters are this layer's own (set_metadata, ocr): one it does not read is refused with what it takes (review of
+/// item 64, rule A — the others are checked by the tool they run).
+/// The parameters of the command ocr (list_commands gives their schema).
+const OCR_PARAMS: &[&str] = &["pages", "dpi", "skip_text_pages"];
+
+fn only_params(cmd: &str, args: &Map<String, Value>, takes: &[&str]) -> Res<()> {
+    match args.keys().find(|k| !takes.contains(&k.as_str())) {
+        Some(k) => Err(WhiqError::invalid(
+            format!("{cmd}: `{k}` is not a parameter (it takes {})", takes.join(", ")),
+            format!("list_commands with name: \"{cmd}\" gives its parameters; fix them and call again"),
+        )),
+        None => Ok(()),
+    }
 }

@@ -467,6 +467,29 @@ fn markdown_html_images_and_text_become_pdfs() {
     assert_eq!(size_of(&mut s, &letter["document"]), (612, 792), "{letter}");
     let land = s.ok("convert", json!({"inputs": [s.inp().join("plain.txt")], "path": "plain-land.pdf", "landscape": true}));
     assert_eq!(size_of(&mut s, &land["document"]), (842, 595), "{land}");
+    // (review of item 64) the type size is honoured: the same 120 lines at 28 pt take more pages than at the default
+    std::fs::write(s.inp().join("long.txt"), (1..=120).map(|i| format!("Line {i}\n")).collect::<String>()).unwrap();
+    let small = s.ok("convert", json!({"inputs": [s.inp().join("long.txt")], "path": "long-default.pdf"}));
+    let big = s.ok("convert", json!({"inputs": [s.inp().join("long.txt")], "path": "long-28.pdf", "font_size": 28}));
+    assert!(big["pages"].as_u64().unwrap() > small["pages"].as_u64().unwrap(), "{small} {big}");
+}
+
+/// Review of item 64: the commands this layer reads itself (set_metadata, ocr) refuse a parameter they do not have, as the others do;
+/// rotate's angle / rotation (another name for degrees) went.
+#[test]
+fn command_parameters_by_their_names() {
+    let mut s = Server::start(&[]);
+    make_report(&mut s);
+    s.ok("open", json!({"path": "report.pdf"}));
+    for (c, p, want) in [
+        ("rotate", json!({"pages": "1", "angle": 90}), "unknown argument \"angle\""),
+        ("set_metadata", json!({"title": "x", "colour": "red"}), "set_metadata: `colour` is not a parameter (it takes title, author"),
+        ("ocr", json!({"pages": "1", "colour": "red"}), "ocr: `colour` is not a parameter (it takes pages, dpi, skip_text_pages)"),
+    ] {
+        let e = s.err("execute", json!({"command": c, "params": p}));
+        assert!(e["reason"].as_str().unwrap_or_default().contains(want), "{c}: {e}");
+    }
+    assert_eq!(s.ok("execute", json!({"command": "rotate", "params": {"pages": "1", "degrees": 90}}))["rotated"], json!(1));
 }
 
 #[test]
@@ -1609,3 +1632,4 @@ fn every_answer_says_what_it_did_to_the_documents() {
     let e = s.err("save", json!({"path": "t.docx"}));
     assert!(e["reason"].as_str().unwrap().contains("save writes PDF"), "{e}");
 }
+

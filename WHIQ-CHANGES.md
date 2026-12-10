@@ -383,3 +383,9 @@ given, 3 control) and `evict`, the platform's. No old name answers (owner, 2026-
   sending [x, y, width, height] had its box read as corners without a word. Every such `rect` now says "[x0, y0, x1, y1]: two
   opposite corners of the box (not a width and height), in points from the top-left of the displayed page", and the short command
   lines name the form. Test: `markdown_html_images_and_text_become_pdfs` (a text file on A4 by default, Letter when asked, landscape).
+- **Item 64's blind review, fixed.**
+  - `rotate`'s `angle` / `rotation` (other names for `degrees`) went: refused with what it takes (rule A, exact names).
+  - `set_metadata` and `ocr` (the commands this layer reads itself) refuse a parameter they do not have, naming what they take (a
+    `colour` was dropped without a word); the others are checked by the tool they run.
+  - `convert`'s `whiq/printed_by_host` lists every extension it reads as HTML or Markdown (`xhtml`, `mdown` were missing).
+  - Tests: `command_parameters_by_their_names`; the text input's `font_size` is checked (the same 120 lines at 28 pt take more pages).
