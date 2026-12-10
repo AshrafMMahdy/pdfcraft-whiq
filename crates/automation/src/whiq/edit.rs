@@ -8,7 +8,7 @@
 
 use serde_json::{Map, Value, json};
 
-use super::contract::{WhiqError, classify, closest, code, one_based, parse_pages, squash};
+use super::contract::{WhiqError, classify, closest, code, one_based, parse_pages};
 use super::engine::{Ctx, Engine, Reply, Res, handle};
 use pdfcraft_engine::DocId;
 
@@ -93,40 +93,6 @@ fn named(op: &str) -> Option<&'static str> {
     NAMED.iter().find(|(n, ..)| *n == op).map(|(_, t, _)| *t)
 }
 
-/// Spellings people use for the named operations.
-fn op_alias(op: &str) -> &str {
-    match op {
-        "delete" | "delete_page" | "remove_pages" | "remove_page" => "delete_pages",
-        "move" | "move_page" | "reorder" => "move_pages",
-        "extract" | "extract_page" => "extract_pages",
-        "insert" | "insert_pages" | "insert_pdf" | "merge" | "append" | "append_file" => "insert_file",
-        "blank" | "insert_blank_page" | "add_page" | "add_blank_page" => "insert_blank",
-        "replace" => "replace_pages",
-        "duplicate" => "duplicate_pages",
-        "reverse" => "reverse_pages",
-        "fill" | "fill_fields" | "set_fields" | "form_fill" => "fill_form",
-        "comment" | "add_comment" | "note" | "annotation" | "add_annotation" => "annotate",
-        "remove_comment" | "delete_annotation" | "remove_annotation" => "delete_comment",
-        "remove_field" => "delete_field",
-        "remove_bookmark" => "delete_bookmark",
-        "add_bookmark" => "bookmark",
-        "redaction" | "redact_text" => "redact",
-        "metadata" | "set_info" | "properties" => "set_metadata",
-        "text" | "insert_text" => "add_text",
-        "image" | "insert_image" | "picture" => "add_image",
-        "page_numbers" | "labels" => "label_pages",
-        "rotate_pages" | "rotation" => "rotate",
-        "headers" | "footer" | "header" => "header_footer",
-        "stamp_watermark" | "add_watermark" => "watermark",
-        "encrypt" | "password" => "protect",
-        "decrypt" => "unprotect",
-        "recognize" | "recognize_text" => "ocr",
-        "find" | "find_text" => "search",
-        "attachment" => "attach",
-        other => other,
-    }
-}
-
 /// The commands that only read (the platform's Plan mode lets them through): `search` and the automation tools that only read.
 pub fn read_commands() -> Vec<String> {
     let mut v = vec!["search".to_string()];
@@ -173,7 +139,7 @@ pub fn execute(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> 
     }
     let (raw, params) = command_of(0, &Value::Object(c))?;
     let id = e.target(a, None)?;
-    if op_alias(&squash(&raw)) == "ocr" {
+    if raw == "ocr" {
         let mut oa = params;
         oa.insert("document".into(), json!(handle(id)));
         let mut v = e.ocr(&oa, ctx)?.value;
@@ -276,7 +242,7 @@ pub fn batch(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
             return Err(err.with("stopped_at", i).with("results", json!(results)).with("rolled_back", rolled));
         }
         let outcome = command_of(i, c).and_then(|(raw, params)| {
-            if op_alias(&squash(&raw)) == "ocr" {
+            if raw == "ocr" {
                 let mut oa = params;
                 oa.insert("document".into(), json!(handle(id)));
                 e.ocr(&oa, ctx).map(|r| r.value)
@@ -295,7 +261,7 @@ pub fn batch(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
             }
             Err(err) => {
                 let rolled = restore(e);
-                if rolled && command_of(i, c).is_ok_and(|(raw, _)| op_alias(&squash(&raw)) == "ocr") {
+                if rolled && command_of(i, c).is_ok_and(|(raw, _)| raw == "ocr") {
                     return Err(ocr_undone(i, &err).with("failed_at", i).with("results", json!(results)).with("rolled_back", rolled));
                 }
                 let reason = format!(
@@ -355,8 +321,9 @@ fn fix_pages(args: &mut Map<String, Value>, count: usize, schema_props: Option<&
 }
 
 fn run_op(e: &mut Engine, id: u64, raw: &str, params: Map<String, Value>, ctx: &Ctx) -> Res<Value> {
-    let name = squash(raw);
-    let name = op_alias(&name).to_string();
+    // (item 64, rule A: a command by its exact name; another spelling or one of ~60 other names was read as a command without a
+    // word, and is refused with the closest names)
+    let name = raw.to_string();
     if name == "__panic" && e.settings.test_hooks {
         super::engine::test_hook_panic("edit");
     }
@@ -663,8 +630,6 @@ pub fn list_commands(a: &Map<String, Value>) -> Value {
     let all = crate::tools::tools();
     let covered = |tool: &str| NAMED.iter().any(|(_, t, _)| *t == tool);
     if let Some(n) = a.get("name").and_then(Value::as_str) {
-        let n = squash(n);
-        let n = op_alias(&n);
         if let Some((cmd, ..)) = NAMED.iter().find(|(_, t, _)| *t == n) {
             return json!({"error": format!("`{n}` is the command `{cmd}`"), "next_step": format!("list_commands with name: \"{cmd}\"")});
         }

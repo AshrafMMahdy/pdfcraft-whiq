@@ -300,15 +300,22 @@ fn errors_name_a_code_and_a_next_step() {
     assert!(e["closest"].as_array().unwrap().iter().any(|c| c == "rotate"), "{e}");
     let e = s.err("job_status", json!({"job_id": "job-999"}));
     assert_eq!(e["code"], "not_found");
-    // Forgiving names: camelCase tool, argument synonyms, an enum value in another case, an alias; a number as text is refused in words
-    // (WHIQ item 26, rule 1: it was read as the number)
-    let r = s.ok("Render", json!({"page": "1", "Format": "PNG", "dpi": 40}));
+    // Names as listed (WHIQ item 64, rule A): another spelling of a tool or an argument, an alias or an unknown argument is refused with
+    // the closest names; an enum value in another case is read and said; a number as text is refused in words (item 26, rule 1)
+    let e = s.err("Render", json!({"page": "1"}));
+    assert_eq!(e["code"], "not_found");
+    assert!(e["closest"].as_array().unwrap().iter().any(|c| c == "render"), "{e}");
+    let e = s.err("render", json!({"pages": "1", "Format": "png"}));
+    assert_eq!(e["code"], "invalid_argument");
+    assert!(e["next_step"].as_str().unwrap().contains("format"), "{e}");
+    let r = s.ok("render", json!({"pages": "1", "format": "PNG", "dpi": 40}));
     assert_eq!(r["format"], "png");
-    let e = s.err("Render", json!({"page": "1", "dpi": "40"}));
+    let e = s.err("render", json!({"pages": "1", "dpi": "40"}));
     assert_eq!(e["code"], "invalid_argument");
     assert!(e["reason"].as_str().unwrap().contains("send it without quotes"), "{e}");
-    let r = s.ok("status", json!({"bogus": 1}));
-    assert!(r["warnings"].as_array().is_some_and(|w| !w.is_empty()), "{r}");
+    assert_eq!(s.err("status", json!({}))["code"], "not_found", "an alias is refused");
+    let e = s.err("server_status", json!({"bogus": 1}));
+    assert!(e["reason"].as_str().unwrap().contains("`bogus` is not an argument"), "{e}");
 }
 
 /// No route runs or writes a PDF's JavaScript (WHIQ item 29.9). The platform's guard read only the names it was shown; the engine
@@ -325,8 +332,9 @@ fn no_route_runs_or_writes_a_pdfs_javascript() {
     };
     let js = json!({"script": "app.alert(1)"});
     refused(&mut s, "execute", json!({"command": "js_run", "params": js}));
-    refused(&mut s, "execute", json!({"command": "\u{85}jsRun", "params": js}));
-    refused(&mut s, "execute", json!({"command": "rotate", "command ": "js_run", "params": js}));
+    // (item 64, rule A: another spelling is no command, and a key that is not an argument refuses the call: nothing runs either way)
+    assert_eq!(s.err("execute", json!({"command": "\u{85}jsRun", "params": js}))["code"], "not_found");
+    assert_eq!(s.err("execute", json!({"command": "rotate", "command ": "js_run", "params": js}))["code"], "invalid_argument");
     // a desktop command id is not a second way in, and the lifecycle is the tools' (blind review)
     for (cmd, p) in [
         ("command_run", json!({"id": "tools.js_console", "params": {"doc": 1, "script": "1"}})),
@@ -338,7 +346,8 @@ fn no_route_runs_or_writes_a_pdfs_javascript() {
         let e = s.err("execute", json!({"command": cmd, "params": p}));
         assert!(e["code"] == "unsupported" && e["reason"].as_str().unwrap_or_default().contains("is not run as a command here"), "{cmd}: {e}");
     }
-    refused(&mut s, "execute", json!({"command": "formSetScript", "params": {"field": "Total", "event": "calculate", "script": "event.value = 1"}}));
+    refused(&mut s, "execute", json!({"command": "form_set_script", "params": {"field": "Total", "event": "calculate", "script": "event.value = 1"}}));
+    assert_eq!(s.err("execute", json!({"command": "formSetScript", "params": {"field": "Total", "event": "calculate", "script": "x"}}))["code"], "not_found");
     refused(&mut s, "execute", json!({"command": "js_enabled", "params": {"enabled": true}}));
     refused(&mut s, "execute", json!({"command": "js_set_document_script", "params": {"name": "x", "script": "1"}}));
     refused(
@@ -368,7 +377,7 @@ fn a_failed_save_to_leaves_nothing_of_the_call() {
     let mut s = Server::start(&[]);
     make_report(&mut s);
     s.ok("open", json!({"path": "report.pdf"}));
-    let rotation = |s: &mut Server| s.ok("inspect", json!({"section": "pages"}));
+    let rotation = |s: &mut Server| s.ok("inspect", json!({}));
     let before = rotation(&mut s);
     for (tool, a) in [
         ("execute", json!({"command": "rotate", "params": {"pages": "1", "degrees": 90}, "save_to": "x.pdf.bak"})),
@@ -1486,7 +1495,7 @@ fn item26_wrong_input_refused_and_every_answer_within_the_rule() {
     assert!(raw.to_string().contains("send it without quotes"), "{raw}");
     let raw = s.raw("render", json!({"document": doc, "dpi": 5000}));
     assert!(raw.to_string().contains("must be 1200 or less"), "{raw}");
-    let raw = s.raw("new", json!({"pages": 0, "path": "z.pdf"}));
+    let raw = s.raw("new", json!({"pages": 0}));
     assert!(raw.to_string().contains("`pages` 0 makes no document") || raw.to_string().contains("must be 1 or more"), "{raw}");
     let raw = s.raw("execute", json!({"document": doc, "command": "search", "params": {"query": "x".repeat(300_000)}}));
     assert!(raw["structuredContent"].to_string().encode_utf16().count() <= 131_072, "an answer echoing a huge argument is within the rule");

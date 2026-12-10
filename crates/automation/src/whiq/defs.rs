@@ -271,6 +271,14 @@ pub fn definitions() -> Vec<Value> {
             Some(json!({"read": ["inputs[]"], "opens": false})),
         ),
     ];
+    // WHIQ (item 64, A4, owner 2026-12-10): convert says itself which of its inputs a host that prints web pages prints (HTML, and
+    // Markdown laid out as a page) — as a browser's Save as PDF — where PdfCraft typesets them when it runs on its own: the platform
+    // reads this instead of the tool's name.
+    for d in &mut defs {
+        if d["name"] == "convert" {
+            d["_meta"]["whiq/printed_by_host"] = json!({"arguments": ["html", "markdown"], "inputs": {"argument": "inputs", "extensions": ["html", "htm", "md", "markdown"]}});
+        }
+    }
     for d in &mut defs {
         let name = d["name"].as_str().unwrap_or_default().to_string();
         // (S2) the platform's: a supervisor reads this to keep it off an agent's list

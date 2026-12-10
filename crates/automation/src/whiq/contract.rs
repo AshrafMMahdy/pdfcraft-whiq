@@ -216,88 +216,42 @@ pub fn closest<'a>(wanted: &str, candidates: impl IntoIterator<Item = &'a str>, 
     scored.into_iter().take(n).map(|(_, c)| c).collect()
 }
 
-/// Short aliases every craft engine answers to.
-pub fn tool_alias(name: &str) -> Option<&'static str> {
-    // (item 29.9) synonyms only: a removed tool's name is no alias (owner 2026-11-14)
-    Some(match name {
-        "status" => "server_status",
-        "job" => "job_status",
-        "stop" => "cancel",
-        "open_pdf" | "doc_open" => "open",
-        "save_pdf" | "doc_save" => "save",
-        "close_pdf" | "doc_close" => "close",
-        "new_pdf" | "create" => "new",
-        "info" | "metadata" | "doc_info" => "inspect",
-        "preview" | "render_page" | "render_pages" => "render",
-        "extract_text" | "read_text" => "export_markdown",
-        "edit_batch" => "batch",
-        "command" | "run" | "run_command" => "execute",
-        "merge" => "convert",
-        _ => return None,
-    })
-}
-
-/// Argument synonyms (`file` → `path`, `job` → `job_id`, `offset` ↔ `continue_from`), applied
-/// only where the tool has the target argument and not the given one.
-const SYNONYMS: &[(&str, &str)] = &[
-    ("file", "path"),
-    ("filename", "path"),
-    ("input", "path"),
-    ("source", "path"),
-    ("output", "path"),
-    ("out", "path"),
-    ("output_path", "path"),
-    ("job", "job_id"),
-    ("id", "job_id"),
-    ("doc", "document"),
-    ("handle", "document"),
-    ("offset", "continue_from"),
-    ("page", "pages"),
-    ("page_range", "pages"),
-    ("range", "pages"),
-    ("operations", "commands"),
-    ("steps", "commands"),
-    ("edits", "commands"),
-    ("sources", "inputs"),
-    ("files", "inputs"),
-    ("paths", "inputs"),
-    ("md", "markdown"),
-];
-
-/// The arguments with names fixed to the schema's (any case or spelling, synonyms), enum values matched in any case, and a whole
-/// number given as 3.0 read as 3. A number or flag given as text is NOT coerced (item 26 rule 1: check_arguments refuses it in
-/// words). Unknown arguments are kept out and named in the warnings.
-pub fn normalize_args(schema: &Value, args: &Map<String, Value>) -> (Map<String, Value>, Vec<String>) {
-    let props = schema.get("properties").and_then(Value::as_object);
+/// The arguments by their exact names (WHIQ item 64, rule A: a name in another case or spelling, or a synonym, was read as an argument,
+/// and an unknown one kept out with a warning; both are refused now with the closest names), enum values matched in any case, and a
+/// whole number given as 3.0 read as 3. A number or flag given as text is NOT coerced (item 26 rule 1: check_arguments refuses it in
+/// words). `caller` and `async` are every tool's; `overwrite` a tool's that writes a file.
+pub fn normalize_args(schema: &Value, args: &Map<String, Value>) -> Result<(Map<String, Value>, Vec<String>), (String, String)> {
+    let Some(props) = schema.get("properties").and_then(Value::as_object) else { return Ok((args.clone(), Vec::new())) };
     let open = schema.get("additionalProperties").and_then(Value::as_bool).unwrap_or(false);
     let mut out = Map::new();
     let mut warnings = Vec::new();
-    let Some(props) = props else { return (args.clone(), warnings) };
     for (k, v) in args {
-        let sq = squash(k);
-        let target = if props.contains_key(k.as_str()) {
-            Some(k.clone())
-        } else if props.contains_key(&sq) {
-            Some(sq.clone())
+        if let Some(p) = props.get(k.as_str()) {
+            let c = coerce(p, v);
+            // (an enum value in another case is read, and said, as every craft engine says it)
+            if let (Some(given), Some(read)) = (v.as_str(), c.as_str())
+                && given != read
+            {
+                warnings.push(format!("`{k}`: `{given}` read as `{read}`"));
+            }
+            out.insert(k.clone(), c);
+        } else if open || k == "caller" || k == "async" {
+            out.insert(k.clone(), v.clone());
         } else {
-            SYNONYMS.iter().find(|(from, to)| *from == sq && props.contains_key(*to) && !args.contains_key(*to)).map(|(_, to)| (*to).to_string())
-        };
-        match target {
-            Some(t) => {
-                let v = props.get(&t).map_or_else(|| v.clone(), |p| coerce(p, v));
-                out.insert(t, v);
-            }
-            None if open || k == "caller" || k == "async" => {
-                out.insert(k.clone(), v.clone());
-            }
-            // (item 26 blind review: `overwrite` means something only to a tool that writes a file)
-            None if k == "overwrite" => warnings.push("`overwrite` was ignored: this tool writes no file".to_string()),
-            None => {
-                warnings.push(format!("unknown argument `{k}` ignored (this tool takes: {})", props.keys().cloned().collect::<Vec<_>>().join(", ")))
-            }
+            let mut names: Vec<&str> = props.keys().map(String::as_str).collect();
+            names.sort_unstable();
+            let near = closest(k, names.iter().copied(), 2);
+            let next = if k == "overwrite" {
+                "leave it out: this tool writes no file".to_string()
+            } else if near.is_empty() {
+                format!("the tool takes: {}", names.join(", "))
+            } else {
+                format!("send it as {} (the tool takes: {})", near.join(" or "), names.join(", "))
+            };
+            return Err((format!("`{k}` is not an argument of this tool; nothing was done"), next));
         }
     }
-    (out, warnings)
+    Ok((out, warnings))
 }
 
 fn types_of(p: &Value) -> Vec<String> {
@@ -650,17 +604,22 @@ mod tests {
     }
 
     #[test]
-    fn names_are_forgiven() {
-        assert_eq!(squash("renderPreview"), "render_preview");
-        assert_eq!(squash("render-preview"), "render_preview");
+    fn names_are_taken_exactly_and_types_refused_in_words() {
         let schema = json!({"type":"object","properties":{"path":{"type":"string"},"dpi":{"type":"number"},"text_layer":{"type":"boolean"},"format":{"type":"string","enum":["svg","png"]}}});
-        let args = json!({"file":"a.pdf","DPI":"150","textLayer":"false","format":"SVG","bogus":1});
-        let (out, warnings) = normalize_args(&schema, args.as_object().unwrap());
+        // (item 64, rule A) another spelling, a synonym or an unknown argument is refused with the closest names
+        for (sent, near) in [("file", "path"), ("DPI", "dpi"), ("textLayer", "text_layer"), ("bogus", "")] {
+            let (reason, next) = normalize_args(&schema, json!({sent: 1}).as_object().unwrap()).unwrap_err();
+            assert!(reason.contains(&format!("`{sent}` is not an argument")) && next.contains(near), "{reason} / {next}");
+        }
+        let (_, next) = normalize_args(&schema, json!({"overwrite": true}).as_object().unwrap()).unwrap_err();
+        assert!(next.contains("writes no file"), "{next}");
+        let args = json!({"path":"a.pdf","dpi":"150","text_layer":"false","format":"SVG","caller":"x"});
+        let (out, warnings) = normalize_args(&schema, args.as_object().unwrap()).unwrap();
+        assert_eq!(warnings, ["`format`: `SVG` read as `svg`"]);
         assert_eq!(out.get("path"), Some(&json!("a.pdf")));
         // WHIQ (item 26, rule 1): a value of another type is not converted ("150" was 150, "false" false): the check refuses it in words
         assert_eq!(out.get("dpi"), Some(&json!("150")));
         assert_eq!(out.get("format"), Some(&json!("svg")), "an enum value in another case is read");
-        assert_eq!(warnings.len(), 1);
         let e = check_arguments("render_preview", &schema, &out).unwrap_err();
         assert!(e.contains("`dpi` must be of type number (got the text \"150\": send it without quotes)"), "{e}");
         let bounded =

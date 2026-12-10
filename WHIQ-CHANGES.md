@@ -361,3 +361,18 @@ given, 3 control) and `evict`, the platform's. No old name answers (owner, 2026-
   `the_pop_up_a_removed_comment_names_goes_though_it_does_not_name_it_back`,
   upstream's for each fix (`unparsed`, `operands_from_the_end`, the #5849 / #5876 / #6750 tests); ocr `a_line_is_padded_by_its_word_height`,
   `recognised_words_are_clipped_to_the_line_found`.
+
+## Item 64 (2026-12-10): convert says what its host prints; names as listed, others refused in words
+
+- **A4 (owner, 2026-12-10, option c)**: `convert` keeps making a PDF from HTML and Markdown, and says in its tools/list entry which of
+  its inputs a host that prints web pages prints instead (as a browser's Save as PDF): `_meta["whiq/printed_by_host"] = {arguments:
+  [html, markdown], inputs: {argument: inputs, extensions: [html, htm, md, markdown]}}`. The platform reads that declaration (its
+  Chromium prints them) instead of the tool's name; on its own, PdfCraft typesets them as before.
+- **Rule A (owner, 2026-11-28), names as listed**: a tool, a command or an argument by its exact name. The tool aliases (`status`,
+  `open_pdf`, `merge`, `run`…), the ~60 other names of commands (`delete` for `delete_pages`, `comment` for `annotate`, `find` for
+  `search`… — read as the command without a word), names in another case or spelling (`jsRun`), argument synonyms (`file`, `page` for
+  `pages`, `md` for `markdown`…) and an unknown argument (kept out with a warning) are refused with the closest names, nothing done;
+  `overwrite` on a tool that writes no file is refused saying so. An enum value in another case is read and said in `warnings`.
+  A PDF's JavaScript is still refused by any route: another spelling of a script command is no command (`not_found`).
+- Tests: `contract::tests::names_are_taken_exactly_and_types_refused_in_words`; `whiq` (a tool or argument in another spelling, an
+  alias and an unknown argument refused; the script commands by their names, other spellings unknown).

@@ -43,7 +43,7 @@ use base64::Engine as _;
 use serde_json::{Map, Value, json};
 
 use crate::Automation;
-use contract::{WhiqError, closest, code, normalize_args, squash, tool_alias, trim_result};
+use contract::{WhiqError, closest, code, normalize_args, trim_result};
 use engine::{Ctx, Engine, Reply};
 use recovery::Recovery;
 
@@ -498,13 +498,9 @@ fn handle_message(shared: &Arc<Shared>, tx: &mpsc::Sender<Work>, msg: Value) {
 
 fn call(shared: &Arc<Shared>, tx: &mpsc::Sender<Work>, id: Value, raw: &str, args: Map<String, Value>, token: Option<Value>) {
     let names = defs::names();
-    let sq = squash(raw);
-    let name = if names.contains(&sq) {
-        sq
-    } else if let Some(a) = tool_alias(&sq) {
-        a.to_string()
-    } else if shared.settings.test_hooks && sq == "__sleep" {
-        sq
+    // (item 64, rule A: a tool by its exact name; another spelling or a short alias was read as a tool)
+    let name = if names.iter().any(|n| n == raw) || (shared.settings.test_hooks && raw == "__sleep") {
+        raw.to_string()
     } else {
         let near = closest(raw, names.iter().map(String::as_str), 5);
         shared.reply(
@@ -519,11 +515,14 @@ fn call(shared: &Arc<Shared>, tx: &mpsc::Sender<Work>, id: Value, raw: &str, arg
     } else {
         Vec::new()
     };
+    let args: Map<String, Value> = args.into_iter().filter(|(k, _)| !hooks.iter().any(|(h, _)| h == k)).collect();
     let (mut args, warnings) = match defs::find(&name) {
-        Some(def) => normalize_args(def.get("inputSchema").unwrap_or(&Value::Null), &args),
+        Some(def) => match normalize_args(def.get("inputSchema").unwrap_or(&Value::Null), &args) {
+            Ok(fit) => fit,
+            Err((reason, next)) => return shared.reply(&id, WhiqError::new(code::INVALID_ARGUMENT, format!("{name}: {reason}"), next).result(&[])),
+        },
         None => (args, Vec::new()),
     };
-    let warnings: Vec<String> = warnings.into_iter().filter(|w| !hooks.iter().any(|(k, _)| w.contains(&format!("`{k}`")))).collect();
     // (item 26, rule 1: a wrong input is refused in words before anything runs)
     if let Some(def) = defs::find(&name)
         && let Err(m) = contract::check_arguments(&name, def.get("inputSchema").unwrap_or(&Value::Null), &args)
@@ -931,7 +930,7 @@ fn worker_loop(auto: Automation, settings: Arc<Settings>, shared: &Shared, rx: &
                 let docs_touched = engine::touched(&marks, &engine.marks(), active.as_deref(), engine.active_handle().as_deref());
                 drop(marks);
                 // a search run by execute pages by its own `next`, as the search tool did (item 26 blind review)
-                let search = name == "execute" && args.get("command").and_then(Value::as_str).is_some_and(|c| squash(c) == "search" || squash(c) == "find" || squash(c) == "find_text");
+                let search = name == "execute" && args.get("command").and_then(Value::as_str).is_some_and(|c| c == "search");
                 let search_args = args.get("params").and_then(Value::as_object).cloned().unwrap_or_default();
                 // (item 26 rule 5: the bounds this call hit are said with its warnings, on an error too)
                 let mut warnings = warnings;
