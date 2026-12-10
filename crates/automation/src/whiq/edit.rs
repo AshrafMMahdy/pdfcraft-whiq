@@ -140,7 +140,7 @@ pub fn execute(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> 
     let (raw, params) = command_of(0, &Value::Object(c))?;
     let id = e.target(a, None)?;
     if raw == "ocr" {
-        only_params("ocr", &params, OCR_PARAMS)?;
+        only_params("ocr", &params, OCR_PARAMS, e.settings.test_hooks)?;
         let mut oa = params;
         oa.insert("document".into(), json!(handle(id)));
         let mut v = e.ocr(&oa, ctx)?.value;
@@ -244,7 +244,7 @@ pub fn batch(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
         }
         let outcome = command_of(i, c).and_then(|(raw, params)| {
             if raw == "ocr" {
-                only_params("ocr", &params, OCR_PARAMS)?;
+                only_params("ocr", &params, OCR_PARAMS, e.settings.test_hooks)?;
                 let mut oa = params;
                 oa.insert("document".into(), json!(handle(id)));
                 e.ocr(&oa, ctx).map(|r| r.value)
@@ -593,7 +593,7 @@ fn run_tool(e: &mut Engine, id: u64, tool: &str, mut args: Map<String, Value>, c
 
 fn set_metadata(e: &mut Engine, id: u64, args: &Map<String, Value>) -> Res<Value> {
     // (review of item 64, rule A: a field it does not have was dropped without a word)
-    only_params("set_metadata", args, &["title", "author", "subject", "keywords", "creator", "producer", "custom"])?;
+    only_params("set_metadata", args, &["title", "author", "subject", "keywords", "creator", "producer", "custom"], e.settings.test_hooks)?;
     let mut set = Vec::new();
     for (k, key) in
         [("title", "Title"), ("author", "Author"), ("subject", "Subject"), ("keywords", "Keywords"), ("creator", "Creator"), ("producer", "Producer")]
@@ -662,8 +662,9 @@ const OCR_PARAMS: &[&str] = &["pages", "dpi", "skip_text_pages"];
 
 /// A command whose parameters are this layer's own (set_metadata, ocr): one it does not read is refused with what it takes (review of
 /// item 64, rule A — the others are checked by the tool they run).
-fn only_params(cmd: &str, args: &Map<String, Value>, takes: &[&str]) -> Res<()> {
-    match args.keys().find(|k| !takes.contains(&k.as_str())) {
+/// (`hooks`: the contract tests' own `__` parameters pass, only when the test hooks are on — never for an agent.)
+fn only_params(cmd: &str, args: &Map<String, Value>, takes: &[&str], hooks: bool) -> Res<()> {
+    match args.keys().find(|k| !takes.contains(&k.as_str()) && !(hooks && k.starts_with("__"))) {
         Some(k) => Err(WhiqError::invalid(
             format!("{cmd}: `{k}` is not a parameter (it takes {})", takes.join(", ")),
             format!("list_commands with query: \"{cmd}\" gives its parameters; fix them and call again"),
