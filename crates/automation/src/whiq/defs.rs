@@ -276,7 +276,11 @@ pub fn definitions() -> Vec<Value> {
     // reads this instead of the tool's name.
     for d in &mut defs {
         if d["name"] == "convert" {
-            d["_meta"]["whiq/printed_by_host"] = json!({"arguments": ["html", "markdown"], "inputs": {"argument": "inputs", "extensions": ["html", "htm", "xhtml", "md", "markdown", "mdown"]}});
+            // (review of item 64) each argument and extension with what it is, HTML or Markdown, so the host reads none of them by name
+            d["_meta"]["whiq/printed_by_host"] = json!({
+                "arguments": {"html": "html", "markdown": "markdown"},
+                "inputs": {"argument": "inputs", "extensions": {"html": "html", "htm": "html", "xhtml": "html", "md": "markdown", "markdown": "markdown", "mdown": "markdown"}}
+            });
         }
     }
     for d in &mut defs {
