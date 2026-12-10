@@ -1372,6 +1372,14 @@ pub fn convert(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> 
     let read_file = |label: &str, path: &Path, session: &pdfcraft_engine::Session| -> Res<Arc<Vec<u8>>> {
         let raw = std::fs::read(path).map_err(|err| classify(&format!("{}: {err}", path.display()), "convert"))?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // (item 64) a plain-text file is laid out on the call's page_size at its font_size, as the parameters say (Create's own
+        // converter laid it out on Letter at 11 pt whatever they were); images and PDFs go through Create as they are
+        if matches!(pdfcraft_create::source_kind(&name, &raw), Some(pdfcraft_create::SourceKind::Text)) {
+            let title = name.rsplit_once('.').map_or(name.as_str(), |(t, _)| t);
+            return session
+                .create_from_text_on(title, &pdfcraft_create::decode_text(&raw), (w, h), size)
+                .map_err(|err| classify(&format!("{label}: {err}"), "convert"));
+        }
         session.convert_to_pdf(&name, &Arc::new(raw)).map(|(_, b)| b).map_err(|err| classify(&format!("{label}: {err}"), "convert"))
     };
     let bytes = if parts.len() == 1 && parts[0].2.is_none() {

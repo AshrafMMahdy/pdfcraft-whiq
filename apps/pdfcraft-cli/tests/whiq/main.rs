@@ -455,6 +455,18 @@ fn markdown_html_images_and_text_become_pdfs() {
     // Image → PDF alone.
     let one = s.ok("convert", json!({"inputs": ["pic.png"], "path": "pic.pdf"}));
     assert_eq!(one["pages"], json!(1));
+    // (item 64) a plain-text file takes the call's page_size and font_size, as their descriptions say: A4 by default (it was
+    // Letter at 11 pt whatever was asked), Letter when asked
+    let size_of = |s: &mut Server, doc: &Value| -> (i64, i64) {
+        let p = s.ok("inspect", json!({"document": doc, "kind": "pages"}));
+        (p["pages"][0]["width"].as_f64().unwrap().round() as i64, p["pages"][0]["height"].as_f64().unwrap().round() as i64)
+    };
+    let a4 = s.ok("convert", json!({"inputs": [s.inp().join("plain.txt")], "path": "plain-a4.pdf"}));
+    assert_eq!(size_of(&mut s, &a4["document"]), (595, 842), "{a4}");
+    let letter = s.ok("convert", json!({"inputs": [s.inp().join("plain.txt")], "path": "plain-letter.pdf", "page_size": "Letter", "font_size": 14}));
+    assert_eq!(size_of(&mut s, &letter["document"]), (612, 792), "{letter}");
+    let land = s.ok("convert", json!({"inputs": [s.inp().join("plain.txt")], "path": "plain-land.pdf", "landscape": true}));
+    assert_eq!(size_of(&mut s, &land["document"]), (842, 595), "{land}");
 }
 
 #[test]

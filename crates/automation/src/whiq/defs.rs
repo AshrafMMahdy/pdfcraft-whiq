@@ -260,8 +260,8 @@ pub fn definitions() -> Vec<Value> {
                     "path": out_path("The PDF to write"),
                     "page_size": {"type":["string","array"],"items":{"type":"number"},"description":"A4 (default), Letter, Legal, A3, A5, or [width, height] in points (HTML/Markdown/text)."},
                     "landscape": {"type":"boolean"},
-                    "margin": {"type":"number","minimum":0,"maximum":288,"description":"Page margin in points (default 56)."},
-                    "font_size": {"type":"number","minimum":4,"maximum":72,"description":"Body text size in points (default 10.5)."},
+                    "margin": {"type":"number","minimum":0,"maximum":288,"description":"Page margin in points (default 56; HTML and Markdown)."},
+                    "font_size": {"type":"number","minimum":4,"maximum":72,"description":"Body text size in points (default 10.5; HTML, Markdown and text)."},
                     "title": {"type":"string","description":"The PDF's title (default: the first heading or the file name)."},
                     "overwrite": {"type":"boolean"}
                 }),

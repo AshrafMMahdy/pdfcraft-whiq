@@ -376,3 +376,10 @@ given, 3 control) and `evict`, the platform's. No old name answers (owner, 2026-
   A PDF's JavaScript is still refused by any route: another spelling of a script command is no command (`not_found`).
 - Tests: `contract::tests::names_are_taken_exactly_and_types_refused_in_words`; `whiq` (a tool or argument in another spelling, an
   alias and an unknown argument refused; the script commands by their names, other spellings unknown).
+- **Two faults found by item 64's before / after test, fixed.** A plain-text input of `convert` was laid out by Create on Letter at
+  11 pt whatever `page_size`, `landscape` and `font_size` said (their descriptions name text; A4 is the default): it now takes them
+  (`Session::create_from_text_on`). `margin` is HTML's and Markdown's only, and says so. A `rect` argument (add text, add an image,
+  move content, links, form fields, a page's box, signatures, comments' edits, image edits) did not say it is two corners: an agent
+  sending [x, y, width, height] had its box read as corners without a word. Every such `rect` now says "[x0, y0, x1, y1]: two
+  opposite corners of the box (not a width and height), in points from the top-left of the displayed page", and the short command
+  lines name the form. Test: `markdown_html_images_and_text_become_pdfs` (a text file on A4 by default, Letter when asked, landscape).

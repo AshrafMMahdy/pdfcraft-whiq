@@ -31,6 +31,12 @@ impl Session {
         self.write_new(&pdfcraft_create::from_text(title, text, pdfcraft_create::LETTER, 11.0)?)
     }
 
+    /// WHIQ (item 64): [`Self::create_from_text`] on the page and at the type size the caller asks (the automation's `convert`
+    /// says a plain-text input takes its page_size and font_size; it was laid out on Letter at 11 pt whatever they were).
+    pub fn create_from_text_on(&self, title: &str, text: &str, page: (f64, f64), font_size: f64) -> Result<Arc<Vec<u8>>, EditError> {
+        self.write_new(&pdfcraft_create::from_text(title, text, page, font_size)?)
+    }
+
     /// [`Self::create_from_text`] for a report PdfCraft writes from documents (comment summaries,
     /// compare reports), which can quote any language: characters Helvetica can't draw are written
     /// as `[U+XXXX]`, and the report's first line says so, rather than the report being refused.
