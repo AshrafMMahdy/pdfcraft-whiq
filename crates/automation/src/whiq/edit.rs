@@ -252,26 +252,27 @@ pub fn batch(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
                 oa.insert("document".into(), json!(handle(id)));
                 e.ocr(&oa, ctx).map(|r| r.value)
             } else if raw == "doc_export_office" {
-                // in a batch the export takes the document as it stands at that point (its own reading of scanned pages would
-                // undo the batch's changes): pages with no text are said
-                let mode = export_ocr_mode(&params)?;
+                // in a batch the export takes the document as it stands at that point (reading pages by OCR there would undo
+                // the batch's changes): the pages with no text layer are named
+                let (mode, pages) = export_args(e, id, &params)?;
                 let mut params = params;
                 params.remove("ocr");
-                let pages = parse_pages(params.get("pages").unwrap_or(&Value::Null), e.doc(id)?.info.pages.len())?;
-                let bare = bare_pages(e, id, &pages)?;
+                let bare = if mode == "off" { Vec::new() } else { bare_pages(e, id, &pages)? };
                 let mut v = run_op(e, id, &raw, params, ctx)?;
+                let mut notes = Vec::new();
                 if !bare.is_empty() {
-                    let how = if mode == "off" {
-                        "send ocr: \"auto\" (in execute) to read them"
-                    } else {
-                        "run the export with execute (it reads them by OCR first), or put ocr before it in the batch"
-                    };
-                    v["no_text_pages"] = json!(one_based(&bare));
                     let (n, have, their) = if bare.len() == 1 { ("page", "has", "its") } else { ("pages", "have", "their") };
-                    v["note"] = json!(format!(
-                        "{n} {} {have} no text layer (scanned): {their} text is not in the export; {how}",
+                    notes.push(format!(
+                        "{n} {} {have} no text layer and {their} text is not in the export (a batch exports the document as it stands): put ocr before the export in the batch, or export with execute, which reads them by OCR first",
                         super::contract::page_spec(&one_based(&bare))
                     ));
+                    v["no_text_pages"] = json!(one_based(&bare));
+                }
+                if mode == "force" {
+                    notes.push("ocr: \"force\" was not run (a batch exports the document as it stands): put ocr {skip_text_pages: false} before the export in the batch, or export with execute".into());
+                }
+                if !notes.is_empty() {
+                    v["notes"] = json!(notes);
                 }
                 Ok(v)
             } else {
@@ -326,61 +327,117 @@ fn export_ocr_mode(params: &Map<String, Value>) -> Res<String> {
         Some(Value::String(s)) if matches!(s.as_str(), "auto" | "off" | "force") => Ok(s.clone()),
         Some(v) => Err(WhiqError::invalid(
             format!("`ocr` takes \"auto\", \"off\" or \"force\"; it was sent as {v}, so nothing was exported"),
-            "auto (the default) reads the scanned pages by OCR first; off exports what the pages' text layer holds; force reads every page by OCR",
+            "auto (the default) reads the pages with no text layer by OCR first; off exports what the pages' text layer holds; force reads every page by OCR",
         )),
     }
 }
 
-/// The pages of `pages` (0-based) a scan makes: a picture and no text layer (a blank page has neither, and is not one).
+/// The parameters Export PDF takes here (`ocr` is this layer's; `overwrite` every written file's; `caller` every command's).
+const EXPORT_PARAMS: &[&str] = &["path", "pages", "ocr", "overwrite", "caller"];
+
+/// WHIQ (item 75): Export PDF's arguments, checked before any page is read by OCR (a wrong one found after a long OCR run cost the
+/// run): its parameters, `ocr`, `path` and the format its extension names, `pages`. The OCR mode and the pages (0-based).
+fn export_args(e: &mut Engine, id: u64, params: &Map<String, Value>) -> Res<(String, Vec<usize>)> {
+    only_params("doc_export_office", params, EXPORT_PARAMS, e.settings.test_hooks)?;
+    let mode = export_ocr_mode(params)?;
+    let Some(path) = params.get("path").and_then(Value::as_str).filter(|p| !p.trim().is_empty()) else {
+        return Err(WhiqError::invalid(
+            "doc_export_office needs `path`, the file to write, so nothing was exported",
+            "send path ending in .docx, .pptx, .html, .rtf or .md (the extension is the format)",
+        ));
+    };
+    let ext = std::path::Path::new(path).extension().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+    if pdfcraft_engine::compare::OfficeFormat::from_extension(&ext).is_none() {
+        return Err(WhiqError::invalid(
+            format!("`path` {path:?} does not end in a format Export PDF writes, so nothing was exported"),
+            "end path in .docx (Word), .pptx (PowerPoint), .html, .rtf or .md (Markdown)",
+        ));
+    }
+    let count = e.doc(id)?.info.pages.len();
+    let pages = parse_pages(params.get("pages").unwrap_or(&Value::Null), count)?;
+    Ok((mode, pages))
+}
+
+/// The pages of `pages` (0-based) with no text layer: the pages the read (export_markdown) reads by OCR too — a scan, or a page
+/// whose words are drawn as shapes (a blank page is one as well; OCR finds nothing on it).
 fn bare_pages(e: &mut Engine, id: u64, pages: &[usize]) -> Res<Vec<usize>> {
     let texts = e.auto.page_texts(DocId(id), pages).map_err(|err| classify(&err.to_string(), "doc_export_office"))?;
-    let doc = e.doc(id)?;
-    Ok(pages
-        .iter()
-        .zip(texts.iter())
-        .filter(|(p, t)| !t.glyphs.iter().any(|g| !g.text.trim().is_empty()) && !doc.page_images(**p).is_empty())
-        .map(|(p, _)| *p)
-        .collect())
+    Ok(pages.iter().zip(texts.iter()).filter(|(_, t)| !t.glyphs.iter().any(|g| !g.text.trim().is_empty())).map(|(p, _)| *p).collect())
 }
 
 /// WHIQ (item 75): Export PDF (`doc_export_office`) as Acrobat's: the pages with no text layer (scans) are read by OCR first, so
 /// their words and tables are in the export (they were missing without a word). The recognised text is added under a checkpoint and
 /// taken out again once the file is written: the document is left as it was (Acrobat's export does not change the PDF either).
 fn export_office(e: &mut Engine, id: u64, a: &Map<String, Value>, mut params: Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
-    let mode = export_ocr_mode(&params)?;
+    let (mode, pages) = export_args(e, id, &params)?;
     params.remove("ocr");
-    let count = e.doc(id)?.info.pages.len();
-    let pages = parse_pages(params.get("pages").unwrap_or(&Value::Null), count)?;
     let bare = bare_pages(e, id, &pages)?;
     let read: Vec<usize> = match mode.as_str() {
         "off" => Vec::new(),
         "force" => pages.clone(),
         _ => bare.clone(),
     };
-    let mut unread: Option<String> = (mode == "off" && !bare.is_empty()).then(|| "ocr is off".to_string());
+    // why the pages to read were not read (their text is then not in the export)
+    let mut unread: Option<String> = None;
     let mut ocr_result = Value::Null;
-    e.batch = e.auto.session.batch_checkpoint(DocId(id)).map(|c| (id, c));
     if !read.is_empty() {
         if let Some(why) = e.doc(id)?.read_only_reason.clone() {
-            unread = Some(format!("this document cannot take recognised text ({why})"));
-        } else if e.batch.is_none() {
-            unread = Some("the document could not be set aside to read them".into());
+            unread = Some(format!("this document cannot take recognised text: {why}"));
         } else {
-            ctx.stage("reading the scanned pages", read.len() as u64);
-            let mut oa = Map::new();
-            oa.insert("document".into(), json!(handle(id)));
-            oa.insert("pages".into(), json!(one_based(&read)));
-            match e.ocr(&oa, ctx) {
-                Ok(r) => ocr_result = r.value,
-                Err(err) if err.code == code::NOT_AVAILABLE => unread = Some(format!("OCR is not available here ({})", err.reason)),
-                Err(err) => {
-                    let rolled = restore(e);
-                    return Err(WhiqError::new(
-                        err.code,
-                        format!("reading the scanned pages failed, so nothing was exported: {}", err.reason),
-                        format!("{}; or export with ocr: \"off\" (the scanned pages' text is then left out)", err.next_step),
-                    )
-                    .with("rolled_back", rolled));
+            // the recognised text is for the export only: the document is set aside first and put back once the file is written
+            e.batch = e.auto.session.batch_checkpoint(DocId(id)).map(|c| (id, c));
+            if e.batch.is_none() {
+                unread = Some("the document could not be set aside, and reading them would have changed it".into());
+            } else {
+                ctx.stage("reading the pages with no text layer", read.len() as u64);
+                let mut oa = Map::new();
+                oa.insert("document".into(), json!(handle(id)));
+                oa.insert("pages".into(), json!(one_based(&read)));
+                if mode == "force" {
+                    oa.insert("skip_text_pages".into(), json!(false));
+                }
+                // the tests' stop and panic hooks (test hooks only) are the reading's
+                if e.settings.test_hooks {
+                    let hooks: Vec<String> = params.keys().filter(|k| k.starts_with("__")).cloned().collect();
+                    for k in hooks {
+                        if let Some(v) = params.remove(&k) {
+                            oa.insert(k, v);
+                        }
+                    }
+                }
+                match e.ocr(&oa, ctx) {
+                    Ok(r) => ocr_result = r.value,
+                    Err(err) if err.code == code::NOT_AVAILABLE => unread = Some(format!("OCR is not available here: {}", err.reason)),
+                    Err(err) => {
+                        let rolled = restore(e);
+                        let state = if rolled {
+                            "the document is as it was"
+                        } else {
+                            "the document could not be put back, so the text recognised so far is in it (not saved): run undo, or close it without saving"
+                        };
+                        if err.code == code::CANCELLED {
+                            return Err(WhiqError::new(
+                                code::CANCELLED,
+                                format!("the export was stopped while pages were read by OCR: nothing was exported and {state}"),
+                                "call the export again when wanted (ocr: \"off\" exports without reading them, their text left out)",
+                            )
+                            .with("rolled_back", rolled));
+                        }
+                        // a page that failed says why; the run's own words (text kept, run ocr again) are not this call's
+                        let (why, next) = match err.details.get("page_error") {
+                            Some(pe) => (
+                                pe.get("reason").and_then(Value::as_str).unwrap_or_default().to_string(),
+                                pe.get("next_step").and_then(Value::as_str).unwrap_or_default().to_string(),
+                            ),
+                            None => (err.reason.clone(), err.next_step.clone()),
+                        };
+                        return Err(WhiqError::new(
+                            err.code,
+                            format!("reading the pages with no text layer by OCR failed, so nothing was exported and {state}: {why}"),
+                            format!("{next}; or export with ocr: \"off\" (those pages' text is then left out)"),
+                        )
+                        .with("rolled_back", rolled));
+                    }
                 }
             }
         }
@@ -388,42 +445,79 @@ fn export_office(e: &mut Engine, id: u64, a: &Map<String, Value>, mut params: Ma
     ctx.stage("exporting", 1);
     let outcome = ctx.check().and_then(|()| run_op(e, id, "doc_export_office", params, ctx));
     // the recognised text was for the export only
-    restore(e);
-    let mut v = outcome?;
+    let put_back = if e.batch.is_some() { restore(e) } else { true };
+    let not_put_back = "the text recognised for the export could not be taken out of the document again, so it is in it (not saved): run undo, or close it without saving";
+    let mut v = match outcome {
+        Ok(v) => v,
+        Err(err) if put_back => return Err(err),
+        Err(err) => {
+            let reason = format!("{}; also, {not_put_back}", err.reason);
+            return Err(WhiqError { reason, ..err }.with("rolled_back", false));
+        }
+    };
     if let Some(o) = v.as_object_mut() {
         o.insert("document".into(), json!(handle(id)));
     }
-    // save_to, as on any execute: the document as it is (the export changed nothing in it)
-    save_after(e, id, a, ctx, &mut v)?;
-    let done: Vec<usize> = ocr_result
-        .get("pages")
-        .and_then(Value::as_array)
-        .map(|ps| {
-            ps.iter()
-                .filter(|p| p.get("skipped").is_none_or(Value::is_null))
-                .filter_map(|p| p.get("page").and_then(Value::as_u64))
-                .map(|p| p as usize)
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut notes: Vec<String> = Vec::new();
+    let results: Vec<Value> = ocr_result.get("pages").and_then(Value::as_array).cloned().unwrap_or_default();
+    let done: Vec<usize> = results
+        .iter()
+        .filter(|p| p.get("skipped").is_none_or(Value::is_null))
+        .filter_map(|p| p.get("page").and_then(Value::as_u64))
+        .map(|p| p as usize)
+        .collect();
     if !done.is_empty() {
         v["ocr_pages"] = json!(done);
         let (n, were) = if done.len() == 1 { ("page", "was") } else { ("pages", "were") };
-        v["note"] = json!(format!(
-            "{n} {} {were} read by OCR (no text layer): check the figures against the page before relying on them; the PDF itself is unchanged",
+        notes.push(format!(
+            "{n} {} {were} read by OCR: check its figures against the page (render it) before relying on them; the PDF itself is unchanged",
             super::contract::page_spec(&done)
         ));
     }
-    if let Some(why) = unread {
-        let missing = if mode == "off" { bare.clone() } else { read.clone() };
-        v["no_text_pages"] = json!(one_based(&missing));
-        let (n, have) = if missing.len() == 1 { ("page", "has") } else { ("pages", "have") };
-        v["note"] = json!(format!(
-            "{n} {} {have} no text layer (scanned) and {} not read by OCR ({why}): {} text is not in the export",
-            super::contract::page_spec(&one_based(&missing)),
-            if missing.len() == 1 { "was" } else { "were" },
-            if missing.len() == 1 { "its" } else { "their" }
+    // a page OCR could not read is named with its reason
+    let skipped: Vec<Value> = results.iter().filter(|p| p.get("skipped").is_some_and(|s| !s.is_null())).cloned().collect();
+    if !skipped.is_empty() {
+        let list: Vec<usize> = skipped.iter().filter_map(|p| p.get("page").and_then(Value::as_u64)).map(|p| p as usize).collect();
+        let (n, they) = if list.len() == 1 { ("page", "its") } else { ("pages", "their") };
+        notes.push(format!(
+            "{n} {} could not be read by OCR (ocr_skipped says why): {they} text is not in the export; render the page to read it",
+            super::contract::page_spec(&list)
         ));
+        v["ocr_skipped"] = json!(skipped);
+    }
+    if let Some(why) = unread {
+        let missing = if mode == "force" { bare.clone() } else { read.clone() };
+        if !missing.is_empty() {
+            v["no_text_pages"] = json!(one_based(&missing));
+            let (n, have, their) = if missing.len() == 1 { ("page", "has", "its") } else { ("pages", "have", "their") };
+            notes.push(format!(
+                "{n} {} {have} no text layer and {} not read by OCR ({why}), so {their} text is not in the export: render the page to read it",
+                super::contract::page_spec(&one_based(&missing)),
+                if missing.len() == 1 { "was" } else { "were" }
+            ));
+        }
+    } else if mode == "off" && !bare.is_empty() {
+        v["no_text_pages"] = json!(one_based(&bare));
+        let (n, have, their) = if bare.len() == 1 { ("page", "has", "its") } else { ("pages", "have", "their") };
+        notes.push(format!(
+            "{n} {} {have} no text layer and ocr is off, so {their} text is not in the export: export again with ocr: \"auto\" to read {}",
+            super::contract::page_spec(&one_based(&bare)),
+            if bare.len() == 1 { "it" } else { "them" }
+        ));
+    }
+    if !put_back {
+        notes.push(not_put_back.into());
+        v["rolled_back"] = json!(false);
+    }
+    if !notes.is_empty() {
+        v["notes"] = json!(notes);
+    }
+    // save_to, as on any execute: the document as it is (the export changed nothing in it); the file written stays written
+    if let Err(err) = save_after(e, id, a, ctx, &mut v) {
+        let written = v.get("path").and_then(Value::as_str).unwrap_or_default().to_string();
+        let reason = format!("the export was written to {written}, but saving the document (save_to) failed: {}", err.reason);
+        return Err(WhiqError { reason, next_step: format!("{}; then save with save (the export need not run again)", err.next_step), ..err }
+            .with("export", v));
     }
     Ok(v.into())
 }
@@ -800,7 +894,7 @@ pub fn list_commands(a: &Map<String, Value>) -> Value {
                 // WHIQ (item 75): Export PDF reads scanned pages by OCR first, as Acrobat's export does
                 if d.name == "doc_export_office" {
                     params["ocr"] = json!({"type": "string", "enum": ["auto", "off", "force"], "description": "auto (default): the pages with no text layer (scans) are read by OCR first, as Acrobat's Recognize text if needed; off: only the text layer; force: every page read by OCR"});
-                    description.push_str(" Scanned pages are read by OCR first (ocr: auto) and named in ocr_pages; the PDF itself is not changed. A table drawn with its cell borders is read from the borders.");
+                    description.push_str(" Pages with no text layer (scans) are read by OCR first (ocr: auto) and named in ocr_pages; the PDF itself is not changed. A table drawn with its cell borders is read from the borders, with its cell fills.");
                 }
                 json!({"command": d.name, "description": description, "params": params})
             }),

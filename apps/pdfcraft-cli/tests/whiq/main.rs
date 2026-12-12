@@ -754,7 +754,8 @@ fn scanned_pages_are_read_by_ocr_and_ocr_makes_them_searchable() {
         eprintln!("skipped: no OCR models (cargo xtask models)");
         return;
     }
-    let mut s = Server::start(&[]);
+    // (the test hooks, for a stop part-way through an export's OCR)
+    let mut s = Server::start_env(&[], &HOOKS);
     let r = s.ok("convert", json!({"markdown": "# Concrete Pour Record\n\nThe slab on level three was poured on Monday morning.\n\nInspection passed without remarks.\n", "path": "src.pdf", "font_size": 16}));
     let shot = s.ok("render", json!({"document": r["document"], "format": "png", "dpi": 200, "out_dir": "scan"}));
     let png = PathBuf::from(shot["pages"][0]["path"].as_str().unwrap());
@@ -792,7 +793,7 @@ fn scanned_pages_are_read_by_ocr_and_ocr_makes_them_searchable() {
     // PDF as it was; with ocr off the page's text is missing, said so (it was missing without a word)
     let ex = s.ok("execute", json!({"document": scan["document"], "command": "doc_export_office", "params": {"path": "scan.md"}}));
     assert_eq!(ex["ocr_pages"], json!([1]), "{ex}");
-    assert!(ex["note"].as_str().is_some_and(|n| n.starts_with("page 1 was read by OCR")), "{ex}");
+    assert!(ex["notes"][0].as_str().is_some_and(|n| n.starts_with("page 1 was read by OCR")), "{ex}");
     let md = std::fs::read_to_string(s.out().join("scan.md")).unwrap().to_lowercase();
     assert!(md.contains("inspection"), "{md}");
     let after = s.ok("export_markdown", json!({"document": scan["document"], "ocr": "off"}));
@@ -800,9 +801,43 @@ fn scanned_pages_are_read_by_ocr_and_ocr_makes_them_searchable() {
     let bare =
         s.ok("execute", json!({"document": scan["document"], "command": "doc_export_office", "params": {"path": "scan-off.md", "ocr": "off"}}));
     assert_eq!(bare["no_text_pages"], json!([1]), "{bare}");
-    assert!(bare["note"].as_str().is_some_and(|n| n.contains("its text is not in the export")), "{bare}");
-    let bad = s.err("execute", json!({"document": scan["document"], "command": "doc_export_office", "params": {"path": "x.md", "ocr": "maybe"}}));
-    assert!(bad.to_string().contains("`ocr` takes"), "{bad}");
+    assert!(bare["notes"][0].as_str().is_some_and(|n| n.contains("its text is not in the export")), "{bare}");
+    // a wrong argument is refused before any page is read (a long OCR run is not spent on a call that fails after it)
+    for (params, says) in [
+        (json!({"path": "x.md", "ocr": "maybe"}), "`ocr` takes"),
+        (json!({"path": "x.txt"}), "does not end in a format Export PDF writes"),
+        (json!({"pages": "1"}), "needs `path`"),
+        (json!({"path": "x.md", "dpi": 300}), "`dpi` is not a parameter (it takes path, pages, ocr, overwrite, caller)"),
+    ] {
+        let bad = s.err("execute", json!({"document": scan["document"], "command": "doc_export_office", "params": params}));
+        assert!(bad.to_string().contains(says), "{bad}");
+    }
+    // stopped while pages are read: nothing exported, the document as it was, said in the export's own words
+    let two = s.ok("convert", json!({"inputs": ["scan.png", "scan.png"], "path": "scan2.pdf"}));
+    let stop = s.err(
+        "execute",
+        json!({"document": two["document"], "command": "doc_export_office", "params": {"path": "stopped.md", "__stop_after_pages": 1}}),
+    );
+    assert!(
+        stop.to_string().contains("the export was stopped while pages were read by OCR: nothing was exported and the document is as it was"),
+        "{stop}"
+    );
+    assert!(!s.out().join("stopped.md").exists());
+    let kept = s.ok("export_markdown", json!({"document": two["document"], "ocr": "off"}));
+    assert_eq!(kept["pages"][0]["no_text_layer"], json!(true), "{kept}");
+    // force reads a page that has a text layer too
+    let typed = s.ok("convert", json!({"markdown": "# Typed page\n\nPoured on Monday.\n", "path": "typed.pdf"}));
+    let forced =
+        s.ok("execute", json!({"document": typed["document"], "command": "doc_export_office", "params": {"path": "typed.md", "ocr": "force"}}));
+    assert_eq!(forced["ocr_pages"], json!([1]), "{forced}");
+    // in a batch the export takes the document as it stands: force is said not run, the page with no text is named
+    let b = s.ok(
+        "batch",
+        json!({"document": scan["document"], "commands": [{"command": "doc_export_office", "params": {"path": "b.md", "ocr": "force"}}]}),
+    );
+    let r = &b["results"][0]["result"];
+    assert_eq!(r["no_text_pages"], json!([1]), "{b}");
+    assert!(r["notes"].to_string().contains("ocr: \\\"force\\\" was not run"), "{b}");
     // The command ocr makes it searchable; save writes the searchable PDF.
     let o = s.ok("execute", json!({"document": scan["document"], "command": "ocr"}));
     assert!(o["words"].as_u64().unwrap() > 0, "{o}");

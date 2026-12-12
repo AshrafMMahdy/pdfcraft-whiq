@@ -12,6 +12,11 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Clone, Debug, Default)]
 pub struct Geometry {
     pub segments: Vec<[Point; 2]>,
+    /// WHIQ (item 75): the rectangles (`re`) the page fills, as `[x0, y0, x1, y1]` in user space,
+    /// with their fill colour as sRGB in 0..=1 (DeviceGray, RGB or CMYK; another colour space is
+    /// not read): the export gives a table's cells their fill. A rectangle turned off the axes is
+    /// left out.
+    pub fills: Vec<([f64; 4], [f64; 3])>,
     pub endpoints: Vec<Point>,
     pub midpoints: Vec<Point>,
     /// A limit stopped extraction early (segments, targets, bytes, streams, nesting).
@@ -252,6 +257,10 @@ impl Walker<'_> {
         self.streams = self.streams.saturating_add(1);
         let mut matrix = initial;
         let mut stack = Vec::new();
+        // WHIQ (item 75): the fill colour (q/Q keep it with the matrix) and the rectangles of the path being built
+        let mut fill: Option<[f64; 3]> = Some([0.0; 3]);
+        let mut fills_stack: Vec<Option<[f64; 3]>> = Vec::new();
+        let mut boxes: Vec<[f64; 4]> = Vec::new();
         let mut start = None;
         let mut current = None;
         let mut closures = Vec::new();
@@ -272,6 +281,7 @@ impl Walker<'_> {
             match String::from_utf8_lossy(&op.op).as_ref() {
                 "q" => {
                     if stack.len() < 256 {
+                        fills_stack.push(fill);
                         stack.push(matrix);
                     } else {
                         // Later transforms can't be tracked reliably; keep what was found.
@@ -281,6 +291,7 @@ impl Walker<'_> {
                 }
                 "Q" => {
                     matrix = stack.pop().unwrap_or(initial);
+                    fill = fills_stack.pop().unwrap_or(Some([0.0; 3]));
                 }
                 "cm" => {
                     if let Some(m) = Matrix::from_operands(&op.operands) {
@@ -335,8 +346,29 @@ impl Walker<'_> {
                         current = Some(b);
                     }
                 }
+                "g" => fill = op.nums::<1>().map(|[v]| [v; 3]),
+                "rg" => fill = op.nums::<3>(),
+                "k" => fill = op.nums::<4>().map(|[c, m, y, k]| [(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)]),
+                // a colour space set anew starts at its initial colour; only gray, RGB and CMYK values are read
+                "cs" => fill = Some([0.0; 3]),
+                "sc" | "scn" => {
+                    let nums: Vec<f64> = op.operands.iter().filter_map(|o| o.as_f64()).collect();
+                    fill = match nums.as_slice() {
+                        [v] => Some([*v; 3]),
+                        [r, g, b] => Some([*r, *g, *b]),
+                        [c, m, y, k] => Some([(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)]),
+                        _ => None,
+                    };
+                }
                 "re" => {
                     if let Some([x, y, w, h]) = op.nums::<4>() {
+                        // the box on the page, when the matrix keeps it square to the axes
+                        let (a, c) = (point(matrix, x, y), point(matrix, x + w, y + h));
+                        let (b, d) = (point(matrix, x + w, y), point(matrix, x, y + h));
+                        let square = (a[1] == b[1] && a[0] == d[0]) || (a[0] == b[0] && a[1] == d[1]);
+                        if square && [a, c].iter().flatten().all(|v| v.is_finite()) {
+                            boxes.push([a[0].min(c[0]), a[1].min(c[1]), a[0].max(c[0]), a[1].max(c[1])]);
+                        }
                         if !remember_close(&mut closures, current, start) {
                             self.geometry.truncated = true;
                             break;
@@ -354,6 +386,18 @@ impl Walker<'_> {
                 }
                 "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
                     let paint = String::from_utf8_lossy(&op.op);
+                    if paint != "S" && paint != "s" {
+                        if let Some(colour) = fill.filter(|c| c.iter().all(|v| v.is_finite())) {
+                            for r in boxes.drain(..) {
+                                if self.geometry.fills.len() >= MAX_SEGMENTS {
+                                    self.geometry.truncated = true;
+                                    break;
+                                }
+                                self.geometry.fills.push((r, colour.map(|v| v.clamp(0.0, 1.0))));
+                            }
+                        }
+                    }
+                    boxes.clear();
                     if matches!(paint.as_ref(), "f" | "F" | "f*" | "B" | "B*" | "b" | "b*") {
                         if !remember_close(&mut closures, current, start) {
                             self.geometry.truncated = true;
@@ -384,6 +428,7 @@ impl Walker<'_> {
                     start = None;
                 }
                 "n" => {
+                    boxes.clear();
                     self.geometry.truncated |= path.truncated;
                     path = Geometry::default();
                     closures.clear();

@@ -72,7 +72,8 @@ table{{border-collapse:collapse;margin:1em 0}}td,th{{border:1px solid #999;paddi
                 }
             }
             Item::Table(t) => {
-                s.push_str("<table>\n");
+                // WHIQ (item 75): a table read from its drawn borders keeps them, and each cell its fill
+                s.push_str(if t.ruled { "<table border=\"1\" style=\"border-collapse:collapse\">\n" } else { "<table>\n" });
                 for row in &t.rows {
                     s.push_str("<tr>");
                     for c in row {
@@ -84,7 +85,12 @@ table{{border-collapse:collapse;margin:1em 0}}td,th{{border:1px solid #999;paddi
                             body = format!("<strong>{body}</strong>");
                         }
                         let span = if c.span > 1 { format!(" colspan=\"{}\"", c.span) } else { String::new() };
-                        let style = hex(c.color).map_or(String::new(), |h| format!(" style=\"color:#{h}\""));
+                        let mut css: Vec<String> = hex(c.color).map(|h| format!("color:#{h}")).into_iter().collect();
+                        if let Some(f) = c.fill {
+                            let [red, green, blue] = rgb8(f);
+                            css.push(format!("background-color:#{red:02X}{green:02X}{blue:02X}"));
+                        }
+                        let style = if css.is_empty() { String::new() } else { format!(" style=\"{}\"", css.join(";")) };
                         s.push_str(&format!("<td{span}{style}>{body}</td>"));
                     }
                     s.push_str("</tr>\n");

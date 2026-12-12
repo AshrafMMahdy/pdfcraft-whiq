@@ -49,6 +49,12 @@ pub struct Page {
     /// a cell whose text wraps or a figure aligned right.
     pub words: Vec<Word>,
     pub rules: Vec<[f64; 4]>,
+    /// WHIQ (item 75): the boxes the page fills (`[x0, y0, x1, y1]`, y up) and their colour (sRGB, 0..=1): a drawn table's
+    /// cells keep their fill (a header's white text stays on its dark fill).
+    pub fills: Vec<([f64; 4], [f64; 3])>,
+    /// WHIQ (item 75): the page draws more lines than are read (the measurement geometry's bounds): its tables are read from the
+    /// text layout, not from lines that are only partly known.
+    pub rules_cut: bool,
 }
 
 /// WHIQ (item 75): a word of a page and its box, for a table read from its drawn cell borders.
@@ -62,9 +68,10 @@ pub struct Word {
     pub italic: bool,
     /// Text fill colour as sRGB components in 0..=1.
     pub color: [f64; 3],
-    /// The text line it comes from: a cell's words of one line join with a space, its lines in
-    /// reading order.
+    /// The text line it comes from (a cell's text that runs past the table's edge stays with its line's cell).
     pub line: usize,
+    /// Counterclockwise baseline angle in degrees, as [`Block::rotation`]: a turned word (a watermark, a stamp) is not a cell's.
+    pub rotation: f64,
 }
 
 /// One cell of a detected table. `span` is how many grid columns the cell covers (a header
@@ -78,6 +85,8 @@ pub struct Cell {
     /// Text fill colour as sRGB components in 0..=1.
     pub color: [f64; 3],
     pub span: usize,
+    /// WHIQ (item 75): the cell's fill (sRGB, 0..=1), for a table read from its drawn borders; `None` for none (or white).
+    pub fill: Option<[f64; 3]>,
 }
 
 /// A table detected from the page's text layout: rows of cells, and the left edge of each
@@ -87,6 +96,8 @@ pub struct Table {
     pub rect: [f64; 4],
     pub cols: Vec<f64>,
     pub rows: Vec<Vec<Cell>>,
+    /// WHIQ (item 75): read from its drawn cell borders (the writers give it borders; a table read from the text layout has none).
+    pub ruled: bool,
 }
 
 /// What goes into the output, in order.
@@ -473,7 +484,7 @@ pub(crate) fn tables(blocks: &[Block]) -> (Vec<Table>, Vec<bool>) {
                 let b = &blocks[bi];
                 let Some(slot) = edges.iter().position(|e| (*e - b.rect[0]).abs() <= COL_TOL) else { continue };
                 let span = edges[slot + 1..].iter().filter(|e| **e > b.rect[0] + COL_TOL && **e < b.rect[2] - COL_TOL).count() + 1;
-                let cell = Cell { text: b.text.trim().to_string(), size: b.size, bold: b.bold, italic: b.italic, color: b.color, span };
+                let cell = Cell { text: b.text.trim().to_string(), size: b.size, bold: b.bold, italic: b.italic, color: b.color, span, fill: None };
                 match slots.get_mut(slot) {
                     Some(Some((c, sources))) => {
                         c.text.push(' ');
@@ -502,7 +513,7 @@ pub(crate) fn tables(blocks: &[Block]) -> (Vec<Table>, Vec<bool>) {
                     }
                     None => {
                         column += 1;
-                        materialized.push(Cell { text: String::new(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span: 1 });
+                        materialized.push(Cell { text: String::new(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span: 1, fill: None });
                     }
                 }
             }
@@ -517,7 +528,7 @@ pub(crate) fn tables(blocks: &[Block]) -> (Vec<Table>, Vec<bool>) {
             right,
             used.iter().map(|&i| blocks[i].rect[3]).fold(f64::MIN, f64::max),
         ];
-        out.push(Table { rect, cols: edges, rows: rows_out });
+        out.push(Table { rect, cols: edges, rows: rows_out, ruled: false });
     };
     // Runs of consecutive multi-column rows are tables. Rows on either side of a run that
     // hold a single cell wide enough to span two columns (a header band, a totals row) join
@@ -573,18 +584,44 @@ pub(crate) fn tables(blocks: &[Block]) -> (Vec<Table>, Vec<bool>) {
     (out, consumed)
 }
 
-/// WHIQ (item 75): the tables of a page — those drawn with their cell borders read from the borders
-/// ([`ruled_tables`]), the rest from the text layout ([`tables`]) — and, per block, whether a table
-/// took it.
-pub(crate) fn page_tables(p: &Page) -> (Vec<Table>, Vec<bool>) {
-    let ruled = ruled_tables(p);
+/// WHIQ (item 75): the tables of each page — those drawn with their cell borders read from the borders ([`ruled_tables`]), the
+/// rest from the text layout ([`tables`]) — and, per block, whether a table took it. A drawn table's single row on a page (the
+/// row a page break carried over) is read as a row when its columns are those of a drawn table on the page before or after.
+pub(crate) fn pages_tables(pages: &[Page]) -> Vec<(Vec<Table>, Vec<bool>)> {
+    let found: Vec<Vec<Ruled>> = pages.iter().map(ruled_tables).collect();
+    let cols_near = |i: usize| -> Vec<&Vec<f64>> {
+        [i.checked_sub(1), i.checked_add(1)]
+            .into_iter()
+            .flatten()
+            .filter_map(|j| found.get(j))
+            .flatten()
+            .filter(|r| !r.single)
+            .map(|r| &r.table.cols)
+            .collect()
+    };
+    let same = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= COL_TOL);
+    pages
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let near = cols_near(i);
+            let ruled: Vec<Table> =
+                found[i].iter().filter(|r| !r.single || near.iter().any(|c| same(c, &r.table.cols))).map(|r| r.table.clone()).collect();
+            with_text_tables(p, ruled)
+        })
+        .collect()
+}
+
+/// The text-layout tables of `p` beside its drawn ones (`ruled`), and the blocks they took. A block is a drawn table's when its
+/// middle is in the table's height and it reaches into the table's width (a cell's line running past the table's edge is the
+/// cell's); a turned block (a watermark, a stamp) is not.
+fn with_text_tables(p: &Page, ruled: Vec<Table>) -> (Vec<Table>, Vec<bool>) {
     if ruled.is_empty() {
         return tables(&p.blocks);
     }
-    // A block whose middle is inside a drawn table is that table's: its words are in its cells.
     let inside = |b: &Block| {
-        let (x, y) = ((b.rect[0] + b.rect[2]) / 2.0, (b.rect[1] + b.rect[3]) / 2.0);
-        ruled.iter().any(|t| x >= t.rect[0] && x <= t.rect[2] && y >= t.rect[1] && y <= t.rect[3])
+        let y = (b.rect[1] + b.rect[3]) / 2.0;
+        b.rotation == 0.0 && ruled.iter().any(|t| y >= t.rect[1] && y <= t.rect[3] && b.rect[2] > t.rect[0] && b.rect[0] < t.rect[2])
     };
     let mut consumed: Vec<bool> = p.blocks.iter().map(inside).collect();
     let rest: Vec<usize> = (0..p.blocks.len()).filter(|&i| !consumed[i]).collect();
@@ -653,32 +690,55 @@ fn find(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 
-/// WHIQ (item 75): the tables a page draws with their cell borders. The borders are the page's
-/// straight lines that are exactly horizontal or vertical; lines that touch make one grid; a grid of
-/// at least two rows and two columns of cells is a table, its cells the boxes the lines make, a box
-/// whose side has no line joined with its neighbour (a merged cell), each word in the cell that holds
-/// its middle. A grid one of whose cells is larger than all the others together is a frame round the
-/// page, not a table (a drawing's border and title block), and is left to the text layout.
-pub(crate) fn ruled_tables(p: &Page) -> Vec<Table> {
+/// A table read from its drawn borders; `single`: it holds one row (read only as the continuation of a drawn table on the page
+/// before or after, [`pages_tables`]).
+#[derive(Clone, Debug)]
+pub(crate) struct Ruled {
+    pub(crate) table: Table,
+    pub(crate) single: bool,
+}
+
+/// WHIQ (item 75): the tables a page draws with their cell borders. The borders are the page's straight lines that are exactly
+/// level or plumb and lie on the page; lines that touch make one grid; a box with no line on one
+/// side joins its neighbour (a merged cell), and each word goes to the box that holds its middle. A grid is read as a table only
+/// where its lines draw it: when its body has no lines between its rows (two cells side by side each hold lines at the same
+/// heights) or no lines between its columns (an inner line missing from more of the grid than it is drawn in), or one of its boxes
+/// is larger than all the others together (a frame round the page: a drawing's border and title block), it is left to the text
+/// layout, as before. A table keeps to the agreed size of a table ([`MAX_COLS`], D1). A page whose drawing has more lines than
+/// are read ([`Page::rules_cut`]) is left to the text layout, and the answer's warnings say so.
+pub(crate) fn ruled_tables(p: &Page) -> Vec<Ruled> {
     if p.words.is_empty() {
         return Vec::new();
     }
-    // exactly level or plumb (the same point transformed twice can differ in the last digits)
-    let level = |a: f64, b: f64| (a - b).abs() <= 1e-6 * a.abs().max(b.abs()).max(1.0);
+    if p.rules_cut {
+        pdfcraft_geom::limits::hit("export.table_lines", || {
+            "a page draws more lines than are read, so its tables were read from the text layout, not from their borders".into()
+        });
+        return Vec::new();
+    }
+    // exactly level or plumb: a page's lines turned by a quarter turn stay exact; a line a matrix leaves off the axes is no border
+    let level = |a: f64, b: f64| a == b;
     let (mut hs, mut vs) = (Vec::new(), Vec::new());
     for r in &p.rules {
         let [x0, y0, x1, y1] = *r;
         if !r.iter().all(|v| v.is_finite()) {
             continue;
         }
-        if level(y0, y1) && (x1 - x0).abs() >= COL_TOL {
-            hs.push([y0, x0.min(x1), x0.max(x1)]);
-        } else if level(x0, x1) && (y1 - y0).abs() >= COL_TOL {
-            vs.push([x0, y0.min(y1), y0.max(y1)]);
+        // only what the page shows: a table printed in strips across pages draws its lines past the page's edge
+        if level(y0, y1) && (0.0..=p.height).contains(&y0) {
+            let (a, b) = (x0.min(x1).max(0.0), x0.max(x1).min(p.width));
+            if b - a >= COL_TOL {
+                hs.push([y0, a, b]);
+            }
+        } else if level(x0, x1) && (0.0..=p.width).contains(&x0) {
+            let (a, b) = (y0.min(y1).max(0.0), y0.max(y1).min(p.height));
+            if b - a >= COL_TOL {
+                vs.push([x0, a, b]);
+            }
         }
     }
     let (hs, vs) = (joined(hs), joined(vs));
-    if hs.len() < 3 || vs.len() < 3 {
+    if hs.len() < 2 || vs.len() < 3 {
         return Vec::new();
     }
     // lines that touch are one grid
@@ -709,21 +769,75 @@ pub(crate) fn ruled_tables(p: &Page) -> Vec<Table> {
     groups.into_iter().filter_map(|(h, v)| grid_table(p, &h, &v)).collect()
 }
 
+/// A cell's words as text: its visual lines top to bottom (source lines whose heights overlap are one line: a raised "2" after
+/// "m"), each line's words left to right, joined with a space unless they touch; a line that ends in a hyphen after a letter or a
+/// digit runs on into the next without one ("28-" "day" is "28-day").
+fn cell_text(p: &Page, ws: &[usize]) -> String {
+    // a visual line: the words of one text line, joined by a shorter line whose middle is in its height (a superscript, a run set
+    // apart); a line's height is its own, so lines set close together (their boxes touching) are not run into one
+    let mut groups: Vec<(f64, f64, Vec<usize>)> = Vec::new(); // (top, bottom, words)
+    for &w in ws {
+        let r = p.words[w].rect;
+        match groups.iter_mut().find(|g| g.2.iter().any(|&o| p.words[o].line == p.words[w].line)) {
+            Some(g) => {
+                g.0 = g.0.max(r[3]);
+                g.1 = g.1.min(r[1]);
+                g.2.push(w);
+            }
+            None => groups.push((r[3], r[1], vec![w])),
+        }
+    }
+    groups.sort_by(|a, b| (b.0 - b.1).total_cmp(&(a.0 - a.1)));
+    let mut lines: Vec<(f64, f64, Vec<usize>)> = Vec::new();
+    for g in groups {
+        let mid = (g.0 + g.1) / 2.0;
+        match lines.iter_mut().find(|l| mid <= l.0 && mid >= l.1) {
+            Some(l) => l.2.extend(g.2),
+            None => lines.push(g),
+        }
+    }
+    lines.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out = String::new();
+    for (_, _, mut l) in lines {
+        l.sort_by(|a, b| p.words[*a].rect[0].total_cmp(&p.words[*b].rect[0]));
+        let mut line = String::new();
+        let mut prev: Option<[f64; 4]> = None;
+        for w in l {
+            let word = &p.words[w];
+            let t = word.text.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if prev.is_some_and(|r| word.rect[0] > r[2]) {
+                line.push(' ');
+            }
+            line.push_str(t);
+            prev = Some(word.rect);
+        }
+        if line.is_empty() {
+            continue;
+        }
+        let runs_on = {
+            let mut cs = out.chars().rev();
+            cs.next() == Some('-') && cs.next().is_some_and(char::is_alphanumeric)
+        };
+        if !out.is_empty() && !runs_on {
+            out.push(' ');
+        }
+        out.push_str(&line);
+    }
+    out
+}
+
 /// The table one grid of lines draws, if it is one (see [`ruled_tables`]).
-fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Table> {
+fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
     let xs = clustered(vs.iter().map(|v| v[0]).collect());
     let mut ys = clustered(hs.iter().map(|h| h[0]).collect());
     ys.reverse(); // top to bottom
-    if xs.len() < 3 || ys.len() < 3 {
+    if xs.len() < 3 || ys.len() < 2 || xs.len() - 1 > MAX_COLS {
         return None;
     }
     let (nr, nc) = (ys.len() - 1, xs.len() - 1);
-    if nc > MAX_COLS {
-        pdfcraft_geom::limits::hit("export.table_cols", || {
-            "grids wider than 63 columns (Word's most) were read as plain lines, not as a Markdown table".into()
-        });
-        return None;
-    }
     // a line along a cell's side: covering its middle
     let has_v = |x: f64, top: f64, bottom: f64| {
         let mid = (top + bottom) / 2.0;
@@ -733,6 +847,20 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Table> {
         let mid = (left + right) / 2.0;
         hs.iter().any(|h| (h[0] - y).abs() <= COL_TOL && h[1] <= mid && h[2] >= mid)
     };
+    // an inner line missing from more of the grid than it is drawn in: the grid does not draw that column or row (a header's
+    // lines over a body without them); its cells are left to the text layout
+    for k in 1..nc {
+        let drawn = (0..nr).filter(|&r| has_v(xs[k], ys[r], ys[r + 1])).count();
+        if drawn * 2 < nr {
+            return None;
+        }
+    }
+    for k in 1..nr {
+        let drawn = (0..nc).filter(|&c| has_h(ys[k], xs[c], xs[c + 1])).count();
+        if drawn * 2 < nc {
+            return None;
+        }
+    }
     let at = |r: usize, c: usize| r * nc + c;
     let mut parent: Vec<usize> = (0..nr * nc).collect();
     for r in 0..nr {
@@ -756,46 +884,82 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Table> {
         }
     }
     let total: f64 = area.values().sum();
-    if area.values().any(|a| *a > total - a) {
+    if nr * nc > 1 && area.values().any(|a| *a > total - a) {
         return None;
     }
-    // each word in the box that holds its middle
+    // each upright word in the box that holds its middle (a turned one, a watermark or a stamp, stays in the paragraphs)
+    let turned: std::collections::HashSet<usize> = p.words.iter().filter(|w| w.rotation != 0.0).map(|w| w.line).collect();
     let mut words: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut placed: Vec<Option<usize>> = vec![None; p.words.len()];
+    let mut past: Vec<usize> = Vec::new();
     for (wi, w) in p.words.iter().enumerate() {
+        if turned.contains(&w.line) {
+            continue;
+        }
         let (x, y) = ((w.rect[0] + w.rect[2]) / 2.0, (w.rect[1] + w.rect[3]) / 2.0);
-        if x < xs[0] || x > xs[nc] || y > ys[0] || y < ys[nr] {
+        if y > ys[0] || y < ys[nr] {
+            continue;
+        }
+        if x < xs[0] || x > xs[nc] {
+            past.push(wi);
             continue;
         }
         let c = xs.partition_point(|e| *e < x).saturating_sub(1).min(nc - 1);
         let r = ys.partition_point(|e| *e > y).saturating_sub(1).min(nr - 1);
         words.entry(region[at(r, c)]).or_default().push(wi);
+        placed[wi] = Some(region[at(r, c)]);
     }
     if words.is_empty() {
         return None;
     }
-    let cell_of = |reg: usize, span: usize| -> Cell {
-        let mut ws: Vec<usize> = words.get(&reg).cloned().unwrap_or_default();
-        // lines top to bottom, then words left to right in each
-        let top = |l: usize| ws.iter().filter(|&&w| p.words[w].line == l).map(|&w| p.words[w].rect[3]).fold(f64::MIN, f64::max);
-        let mut lines: Vec<usize> = ws.iter().map(|&w| p.words[w].line).collect();
-        lines.sort_unstable();
-        lines.dedup();
-        lines.sort_by(|a, b| top(*b).total_cmp(&top(*a)));
-        ws.sort_by(|a, b| p.words[*a].rect[0].total_cmp(&p.words[*b].rect[0]));
-        let text = lines
+    // a cell's text that runs past the table's edge (the PDF clips it; its text layer keeps it) stays with the cell its line is in
+    for wi in past {
+        let w = &p.words[wi];
+        let near = (0..p.words.len())
+            .filter(|&o| placed[o].is_some() && p.words[o].line == w.line)
+            .min_by(|&a, &b| (p.words[a].rect[0] - w.rect[0]).abs().total_cmp(&(p.words[b].rect[0] - w.rect[0]).abs()));
+        if let Some(reg) = near.and_then(|o| placed[o]) {
+            words.entry(reg).or_default().push(wi);
+        }
+    }
+    // rows without lines between them (columns ruled, rows not): every cell of the band holds several lines, side by side at the
+    // same heights. A real row has a cell of one line (its item, its quantity) beside the cells that wrap.
+    for r in 0..nr {
+        let mids: Vec<Vec<f64>> = (0..nc)
+            .filter(|&c| c == 0 || region[at(r, c)] != region[at(r, c - 1)])
+            .filter_map(|c| words.get(&region[at(r, c)]))
+            .map(|ws| clustered(ws.iter().map(|&w| (p.words[w].rect[1] + p.words[w].rect[3]) / 2.0).collect()))
+            .collect();
+        let shared = |a: &Vec<f64>, b: &Vec<f64>| a.iter().filter(|y| b.iter().any(|z| (*y - *z).abs() <= COL_TOL)).count() >= 2;
+        if mids.len() >= 2 && mids.iter().all(|m| m.len() >= 2) && mids.windows(2).all(|w| shared(&w[0], &w[1])) {
+            return None;
+        }
+    }
+    // the fill a cell shows: the smallest filled box round the middle of its first box, no larger than the table (a page's
+    // background is not a cell's); white is none
+    let grid_area = (xs[nc] - xs[0]) * (ys[0] - ys[nr]);
+    let fill_of = |reg: usize| -> Option<[f64; 3]> {
+        let k = (0..nr * nc).find(|&k| region[k] == reg)?;
+        let (r, c) = (k / nc, k % nc);
+        let (x, y) = ((xs[c] + xs[c + 1]) / 2.0, (ys[r] + ys[r + 1]) / 2.0);
+        p.fills
             .iter()
-            .map(|l| ws.iter().filter(|&&w| p.words[w].line == *l).map(|&w| p.words[w].text.trim()).collect::<Vec<_>>().join(" "))
-            .filter(|t| !t.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let first = ws.first().map(|&w| &p.words[w]);
+            .filter(|(b, _)| b[0] <= x && x <= b[2] && b[1] <= y && y <= b[3] && (b[2] - b[0]) * (b[3] - b[1]) <= grid_area)
+            .min_by(|a, b| ((a.0[2] - a.0[0]) * (a.0[3] - a.0[1])).total_cmp(&((b.0[2] - b.0[0]) * (b.0[3] - b.0[1]))))
+            .map(|(_, colour)| *colour)
+            .filter(|colour| colour.iter().any(|v| *v < 1.0))
+    };
+    let cell_of = |reg: usize, span: usize| -> Cell {
+        let ws: Vec<usize> = words.get(&reg).cloned().unwrap_or_default();
+        let first = ws.iter().copied().max_by(|a, b| p.words[*a].rect[3].total_cmp(&p.words[*b].rect[3])).map(|w| &p.words[w]);
         Cell {
-            text,
+            text: cell_text(p, &ws),
             size: first.map_or(11.0, |w| w.size),
             bold: first.is_some_and(|w| w.bold),
             italic: first.is_some_and(|w| w.italic),
             color: first.map_or([0.0; 3], |w| w.color),
             span,
+            fill: fill_of(reg),
         }
     };
     let mut rows: Vec<Vec<Cell>> = Vec::new();
@@ -813,7 +977,7 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Table> {
             row.push(if starts_here {
                 cell_of(reg, span)
             } else {
-                Cell { text: String::new(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span }
+                Cell { text: String::new(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span, fill: fill_of(reg) }
             });
             c += span;
         }
@@ -822,19 +986,35 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Table> {
             rows.push(row);
         }
     }
-    if rows.len() < 2 && rows.first().is_none_or(|r| r.len() < 2) {
+    // the agreed size of a table (D1, MAX_COLS): three columns or more, or two of three rows or more; two columns holding text
+    let filled_cols = (0..nc)
+        .filter(|&c| {
+            rows.iter().any(|row| {
+                let mut at_c = 0;
+                row.iter().any(|cell| {
+                    let hit = at_c == c && !cell.text.is_empty();
+                    at_c += cell.span;
+                    hit
+                })
+            })
+        })
+        .count();
+    if rows.is_empty() || filled_cols < 2 || !(nc >= 3 || rows.len() >= 3) {
         return None;
     }
-    Some(Table { rect: [xs[0], ys[nr], xs[nc], ys[0]], cols: xs[..nc].to_vec(), rows })
+    let single = rows.len() == 1;
+    Some(Ruled { table: Table { rect: [xs[0], ys[nr], xs[nc], ys[0]], cols: xs[..nc].to_vec(), rows, ruled: true }, single })
 }
+
 pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
     let body = body_size(pages);
     let mut out = Vec::new();
+    let mut found = pages_tables(pages).into_iter();
     for (i, p) in pages.iter().enumerate() {
         if i > 0 {
             out.push(Item::PageBreak);
         }
-        let (tables, consumed) = page_tables(p);
+        let (tables, consumed) = found.next().unwrap_or_default();
         // Blocks and images by their top edge, top to bottom.
         // A paragraph sits where its first run does: its other runs follow along its line and the
         // lines it wraps onto.

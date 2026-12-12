@@ -108,8 +108,9 @@ fn word_does_not_invent_borders_for_aligned_invoice_fields() {
 
 #[test]
 fn word_table_cell_widths_follow_the_columns_they_span() {
-    let cell = |text: &str, span| Cell { text: text.into(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span };
+    let cell = |text: &str, span| Cell { text: text.into(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span, fill: None };
     let table = Table {
+        ruled: false,
         rect: [0.0, 0.0, 300.0, 100.0],
         cols: vec![0.0, 50.0, 150.0],
         rows: vec![
@@ -1233,7 +1234,7 @@ fn a_right_to_left_bulleted_list_is_paragraphs() {
 
 // WHIQ (item 75): a table drawn with its cell borders is read from the borders, each word in the cell that holds it.
 fn word(t: &str, x0: f64, y0: f64, x1: f64, y1: f64, line: usize) -> Word {
-    Word { text: t.into(), rect: [x0, y0, x1, y1], size: 10.0, bold: false, italic: false, color: [0.0; 3], line }
+    Word { text: t.into(), rect: [x0, y0, x1, y1], size: 10.0, bold: false, italic: false, color: [0.0; 3], line, rotation: 0.0 }
 }
 
 /// The lines of a grid: verticals at `xs`, horizontals at `ys` (top to bottom), each a segment as a PDF draws it.
@@ -1267,7 +1268,7 @@ fn a_ruled_table_is_read_from_its_borders() {
         word("1,200.50", 320.0, 635.0, 358.0, 645.0, 6),
     ];
     let p = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &ys), ..Default::default() };
-    let t = layout::ruled_tables(&p);
+    let t: Vec<Table> = layout::ruled_tables(&p).into_iter().map(|r| r.table).collect();
     assert_eq!(t.len(), 1);
     let rows: Vec<Vec<&str>> = t[0].rows.iter().map(|r| r.iter().map(|c| c.text.as_str()).collect()).collect();
     assert_eq!(rows, [vec!["Item", "Description", "Qty"], vec!["C.01.1", "Pre-fab column, perimeter", "104"], vec!["2", "Data Hall 2", "1,200.50"]]);
@@ -1321,4 +1322,141 @@ fn a_frame_round_the_page_is_not_a_table() {
     // no words: nothing is read as a table
     let empty = Page { width: 612.0, height: 792.0, rules: grid_rules(&[50.0, 100.0, 150.0], &[700.0, 680.0, 660.0]), ..Default::default() };
     assert!(layout::ruled_tables(&empty).is_empty());
+}
+
+/// WHIQ (item 75): a table read from its drawn borders keeps them in Word, and each cell keeps its fill (a header's white text
+/// stays on its dark fill); a table found by alignment alone keeps no borders.
+#[test]
+fn a_drawn_table_keeps_its_borders_and_cell_fills_in_word() {
+    let header = Cell { text: "Item".into(), size: 11.0, bold: true, italic: false, color: [1.0; 3], span: 1, fill: Some([0.12, 0.22, 0.39]) };
+    let plain = Cell { text: "1.1".into(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span: 1, fill: None };
+    let mut table = Table { ruled: true, rect: [0.0, 0.0, 100.0, 40.0], cols: vec![0.0], rows: vec![vec![header], vec![plain]] };
+    let xml = docx_table(&table);
+    assert!(xml.contains("<w:insideH w:val=\"single\""), "{xml}");
+    assert!(xml.contains("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"1F3863\"/>"), "{xml}");
+    assert_eq!(xml.matches("<w:shd").count(), 1, "{xml}");
+    table.ruled = false;
+    assert!(docx_table(&table).contains("<w:insideH w:val=\"nil\"/>"));
+}
+
+/// Three words in a row of a ruled grid, one per column (`xs`: the columns' left edges plus 2).
+fn row_words(texts: [&str; 3], xs: [f64; 3], y: f64, line: usize) -> Vec<Word> {
+    texts.iter().zip(xs).map(|(t, x)| word(t, x, y, x + 10.0, y + 10.0, line)).collect()
+}
+
+fn texts(t: &Table) -> Vec<Vec<String>> {
+    t.rows.iter().map(|r| r.iter().map(|c| c.text.clone()).collect()).collect()
+}
+
+#[test]
+fn a_grid_that_draws_only_its_columns_or_only_its_header_is_left_to_the_text_layout() {
+    // columns ruled top to bottom, no lines between the rows: one box per column holds every row (not one row of three)
+    let mut words = row_words(["a", "b", "c"], [52.0, 152.0, 252.0], 680.0, 0);
+    words.extend(row_words(["d", "e", "f"], [52.0, 152.0, 252.0], 660.0, 1));
+    words.extend(row_words(["g", "h", "i"], [52.0, 152.0, 252.0], 645.0, 2));
+    let p = Page {
+        width: 612.0,
+        height: 792.0,
+        words: words.clone(),
+        rules: grid_rules(&[50.0, 150.0, 250.0, 350.0], &[700.0, 640.0]),
+        ..Default::default()
+    };
+    assert!(layout::ruled_tables(&p).is_empty());
+    // rows ruled, but the inner column lines drawn in the header band only
+    let ys = [700.0, 677.0, 657.0, 642.0, 620.0];
+    let mut rules: Vec<[f64; 4]> = ys.iter().map(|&y| [50.0, y, 350.0, y]).collect();
+    rules.extend([[50.0, 620.0, 50.0, 700.0], [350.0, 620.0, 350.0, 700.0], [150.0, 677.0, 150.0, 700.0], [250.0, 677.0, 250.0, 700.0]]);
+    words.extend(row_words(["Item", "Name", "Qty"], [52.0, 152.0, 252.0], 685.0, 3));
+    let p = Page { width: 612.0, height: 792.0, words, rules, ..Default::default() };
+    assert!(layout::ruled_tables(&p).is_empty());
+}
+
+#[test]
+fn a_cells_overflowing_text_stays_with_it_and_a_watermark_stays_out() {
+    let xs = [50.0, 100.0, 200.0, 300.0];
+    let ys = [700.0, 680.0, 660.0, 640.0];
+    let mut words = row_words(["Item", "Note", "Qty"], [52.0, 102.0, 202.0], 685.0, 0);
+    words.extend(row_words(["1", "Pour", "4"], [52.0, 102.0, 202.0], 665.0, 1));
+    words.extend(row_words(["2", "Cure", "9"], [52.0, 102.0, 202.0], 645.0, 2));
+    // the last cell's line runs past the table's right edge (the PDF clips it; the text layer keeps it)
+    words.push(word("tonnes", 302.0, 645.0, 330.0, 655.0, 2));
+    // a turned watermark across the table
+    let mut mark = word("DRAFT", 120.0, 650.0, 220.0, 690.0, 3);
+    mark.rotation = 45.0;
+    words.push(mark);
+    let p = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &ys), ..Default::default() };
+    let t = layout::ruled_tables(&p);
+    assert_eq!(t.len(), 1);
+    assert_eq!(texts(&t[0].table), [["Item", "Note", "Qty"], ["1", "Pour", "4"], ["2", "Cure", "9 tonnes"]]);
+}
+
+#[test]
+fn a_drawn_tables_row_carried_onto_the_next_page_is_read_as_a_row() {
+    let xs = [50.0, 100.0, 200.0, 300.0];
+    let mut words = row_words(["Item", "Note", "Qty"], [52.0, 102.0, 202.0], 685.0, 0);
+    words.extend(row_words(["1", "Pour", "4"], [52.0, 102.0, 202.0], 665.0, 1));
+    words.extend(row_words(["2", "Cure", "9"], [52.0, 102.0, 202.0], 645.0, 2));
+    let first = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &[700.0, 680.0, 660.0, 640.0]), ..Default::default() };
+    let carried = Page {
+        width: 612.0,
+        height: 792.0,
+        words: row_words(["3", "Strip", "2"], [52.0, 102.0, 202.0], 735.0, 0),
+        rules: grid_rules(&xs, &[750.0, 730.0]),
+        ..Default::default()
+    };
+    let found = layout::pages_tables(&[first, carried.clone()]);
+    assert_eq!(found[1].0.len(), 1);
+    assert_eq!(texts(&found[1].0[0]), [["3", "Strip", "2"]]);
+    // alone, one ruled row is no table (a boxed caption, a form's field)
+    assert!(layout::pages_tables(&[carried])[0].0.is_empty());
+}
+
+#[test]
+fn a_drawn_tables_cells_keep_their_fill_not_the_pages() {
+    let xs = [50.0, 100.0, 200.0, 300.0];
+    let mut words = row_words(["Item", "Note", "Qty"], [52.0, 102.0, 202.0], 685.0, 0);
+    words.extend(row_words(["1", "Pour", "4"], [52.0, 102.0, 202.0], 665.0, 1));
+    words.extend(row_words(["2", "Cure", "9"], [52.0, 102.0, 202.0], 645.0, 2));
+    let blue = [0.12, 0.22, 0.39];
+    let fills = vec![
+        ([0.0, 0.0, 612.0, 792.0], [0.9, 0.9, 0.9]),     // the page's own background: larger than the table
+        ([50.0, 680.0, 300.0, 700.0], blue),             // the header band
+        ([100.0, 640.0, 200.0, 660.0], [1.0, 1.0, 1.0]), // white is no fill
+    ];
+    let p = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &[700.0, 680.0, 660.0, 640.0]), fills, ..Default::default() };
+    let t = &layout::ruled_tables(&p)[0].table;
+    assert!(t.rows[0].iter().all(|c| c.fill == Some(blue)), "{:?}", t.rows[0]);
+    assert!(t.rows[1].iter().chain(&t.rows[2]).all(|c| c.fill.is_none()), "{:?}", t.rows);
+}
+
+#[test]
+fn a_grid_with_text_in_one_column_only_is_no_table() {
+    // a bar chart's gridlines with its axis labels down the left
+    let ys = [700.0, 680.0, 660.0, 640.0];
+    let words: Vec<Word> =
+        ["30", "20", "10"].iter().enumerate().map(|(i, t)| word(t, 52.0, 685.0 - 20.0 * i as f64, 62.0, 695.0 - 20.0 * i as f64, i)).collect();
+    let p = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&[50.0, 100.0, 150.0, 200.0, 250.0], &ys), ..Default::default() };
+    assert!(layout::ruled_tables(&p).is_empty());
+}
+
+#[test]
+fn a_cells_lines_set_close_together_stay_in_their_order() {
+    // a header wrapped on three lines whose boxes touch: "Time for / Completion / (months)"
+    let xs = [50.0, 100.0, 200.0, 300.0];
+    let mut words = vec![
+        word("Time", 102.0, 690.0, 115.0, 697.0, 0),
+        word("for", 117.0, 690.0, 126.0, 697.0, 0),
+        word("Completion", 102.0, 684.0, 135.0, 691.0, 1),
+        word("(months)", 102.0, 678.0, 128.0, 685.0, 2),
+        word("Item", 52.0, 684.0, 70.0, 691.0, 3),
+        // a superscript set apart from its line
+        word("Area", 202.0, 684.0, 220.0, 691.0, 4),
+        word("m", 222.0, 684.0, 228.0, 691.0, 4),
+        word("2", 228.0, 688.0, 231.0, 692.0, 5),
+    ];
+    words.extend(row_words(["1", "14", "250"], [52.0, 102.0, 202.0], 665.0, 6));
+    words.extend(row_words(["2", "16", "300"], [52.0, 102.0, 202.0], 645.0, 7));
+    let p = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &[700.0, 675.0, 660.0, 640.0]), ..Default::default() };
+    let t = layout::ruled_tables(&p);
+    assert_eq!(texts(&t[0].table)[0], ["Item", "Time for Completion (months)", "Area m2"]);
 }

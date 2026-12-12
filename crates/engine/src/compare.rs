@@ -229,6 +229,15 @@ impl crate::Document {
                 // WHIQ (item 75): the lines too, read once, for a table drawn with its borders
                 let (reading, lines) = pdfcraft_edit::reading_layout(cos, i).unwrap_or_default();
                 let forms_unread = reading.truncated;
+                // each line's angle, as its block's (a watermark's words are turned)
+                let mut turn = vec![0.0f64; lines.len()];
+                for b in &reading.blocks {
+                    for &l in &b.lines {
+                        if let Some(t) = turn.get_mut(l) {
+                            *t = b.rotation - f64::from(info.rotation);
+                        }
+                    }
+                }
                 let blocks = reading
                     .blocks
                     .into_iter()
@@ -294,6 +303,7 @@ impl crate::Document {
                         italic: l.italic || f.contains("italic") || f.contains("oblique"),
                         color: l.color,
                         line: li,
+                        rotation: turn.get(li).copied().unwrap_or(0.0),
                     };
                     if parts.len() == l.ink.len() && !rtl(&l.text) {
                         words.extend(parts.iter().zip(&l.ink).map(|(t, r)| word(t, *r)));
@@ -301,19 +311,33 @@ impl crate::Document {
                         words.push(word(l.text.trim(), l.rect));
                     }
                 }
-                let rules = match pdfcraft_measure::snap::geometry(cos, i) {
-                    Ok(g) => g
-                        .segments
-                        .iter()
-                        .map(|[a, b]| {
-                            // a segment keeps its own two ends (visible_rect would order the corners)
-                            let (pa, pb) = (info.user_to_view(a[0] as f32, a[1] as f32), info.user_to_view(b[0] as f32, b[1] as f32));
-                            [pa[0] as f64, (info.height - pa[1]) as f64, pb[0] as f64, (info.height - pb[1]) as f64]
-                        })
-                        .collect(),
-                    Err(_) => Vec::new(),
+                // the lines and filled boxes the page draws (a page whose drawing runs past what is read says so: rules_cut)
+                let (rules, fills, rules_cut) = match pdfcraft_measure::snap::geometry(cos, i) {
+                    Ok(g) => (
+                        g.segments
+                            .iter()
+                            .map(|[a, b]| {
+                                // a segment keeps its own two ends (visible_rect would order the corners)
+                                let (pa, pb) = (info.user_to_view(a[0] as f32, a[1] as f32), info.user_to_view(b[0] as f32, b[1] as f32));
+                                [pa[0] as f64, (info.height - pa[1]) as f64, pb[0] as f64, (info.height - pb[1]) as f64]
+                            })
+                            .collect(),
+                        g.fills.iter().map(|(r, colour)| (visible_rect(*r), *colour)).collect(),
+                        g.truncated,
+                    ),
+                    Err(_) => (Vec::new(), Vec::new(), false),
                 };
-                pdfcraft_export::Page { width: info.width as f64, height: info.height as f64, blocks, images, background, words, rules }
+                pdfcraft_export::Page {
+                    width: info.width as f64,
+                    height: info.height as f64,
+                    blocks,
+                    images,
+                    background,
+                    words,
+                    rules,
+                    fills,
+                    rules_cut,
+                }
             })
             .collect();
         (pages, truncated)

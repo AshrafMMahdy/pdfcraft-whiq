@@ -403,18 +403,30 @@ way:
 - **A table drawn with its cell borders is read from the borders** (`crates/export/src/layout.rs`, `ruled_tables`). The table finder
   took columns only from text blocks that share a left edge, so a figure aligned right, a centred heading or a description that
   wraps fell out of its row, and text blocks joined cells that sit side by side ("2 Data Hall 2"). Each export page now carries its
-  words with their boxes and its straight drawn lines (`Page::words`, `Page::rules`, from the reading lines and the measurement
-  geometry, `crates/engine/src/compare.rs`); lines that touch make a grid, a box with no line on a side joins its neighbour (a merged
-  cell), each word goes to the box that holds its middle. A grid needs two rows and two columns of cells; one whose largest box is
-  larger than all the others together is a frame round the page (a drawing's border and title block), left to the text layout. No
-  new number: lines are exactly level or plumb, and the agreed column tolerance (`COL_TOL`) joins them. Every export and the read
-  (`export_markdown`) use it. Measured against the sources (cells found in their rows): a priced bill printed to one page width 60%
-  → 100%, a lookahead report 97% → 100%, a report's tables from Word 85% → 95%, a contract schedule 35% → 61% (the rest a borderless
-  label/value list).
-- **Scanned pages are read by OCR first** (`crates/automation/src/whiq/edit.rs`, `export_office`), as Acrobat's export recognises
-  text if needed: their text was missing from the export without a word. The recognised text is added under a checkpoint and taken
-  out again once the file is written, so the PDF is left as it was; the answer names the pages read (`ocr_pages`) with a note to
-  check their figures. `ocr: "off"` exports the text layer only and names the scanned pages left without text (`no_text_pages`); a
-  blank page is not counted as scanned. In a batch the export takes the document as it stands and names the scanned pages.
+  words with their boxes and angle, its straight drawn lines and its filled boxes (`Page::words`, `Page::rules`, `Page::fills`, from
+  the reading lines and the measurement geometry, `crates/engine/src/compare.rs`); lines that touch make a grid (clipped to the
+  page), a box with no line on a side joins its neighbour (a merged cell), each upright word goes to the box that holds its middle (a
+  turned watermark or stamp stays out), and a cell's line running past the table's edge stays with the cell. A grid is left to the
+  text layout when it is not a table: an inner line drawn in fewer than half its rows or columns (a header's lines over a body
+  without them), every cell of a band holding several lines side by side (columns ruled, rows not), one box larger than all the
+  others together (a frame round a drawing), text in fewer than two columns (a chart's gridlines), or under the agreed table size
+  (D1). A single ruled row is a table only beside a drawn table with the same columns on the page before or after (the row a page
+  break carried over). A cell keeps its lines in order (lines set close together are not run into one; a superscript joins its
+  line; a word broken with a hyphen joins up). Word, the web page and PowerPoint keep the table's borders and each cell's fill (a
+  header's white text stays on its dark fill). No new number: lines are exactly level or plumb, and the agreed column tolerance
+  (`COL_TOL`) joins them; a page whose drawing runs past what the measurement reads says so (`export.table_lines`) and its tables
+  are read from the text layout. Every export and the read (`export_markdown`) use it. Measured against the sources (cells found
+  in their rows): a priced bill printed to one page width 60% → 100%, a lookahead report 97% → 100%, a report's tables from Word
+  85% → 95%, a contract schedule 35% → 69% (the rest a borderless label/value list).
+- **Pages with no text layer are read by OCR first** (`crates/automation/src/whiq/edit.rs`, `export_office`), as Acrobat's export
+  recognises text if needed: their text was missing from the export without a word. The pages are those the read OCRs too (no text
+  layer: a scan, or words drawn as shapes). The recognised text is added under a checkpoint (taken only when OCR runs) and taken out
+  again once the file is written, so the PDF is left as it was; the answer names the pages read (`ocr_pages`) with a note to check
+  their figures against the page, and the pages OCR could not read (`ocr_skipped`). `ocr: "force"` reads every page; `ocr: "off"`
+  exports the text layer only and names the pages left without text (`no_text_pages`). The arguments (`path` and its format,
+  `pages`, `ocr`, an unknown parameter) are checked before any page is read; a stop or a failure while pages are read says that
+  nothing was exported and that the document is as it was (or, if it could not be put back, what to do); a failed `save_to` names
+  the file the export wrote. In a batch the export takes the document as it stands, names the pages without text and says that
+  `force` was not run.
 - **`pages`**: only the pages asked for, in that order (`Document::export_office_pages`): Acrobat exports a whole file, and an
   agent after one table of a 300-page file exported all 300.

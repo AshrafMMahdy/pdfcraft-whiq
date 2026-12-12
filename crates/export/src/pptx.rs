@@ -69,12 +69,18 @@ fn pptx_table(shape_id: usize, t: &Table, x: i64, y: i64, content_w: i64) -> (St
         grid_cols.push_str(&format!("<a:gridCol w=\"{w}\"/>"));
     }
 
-    const TC_PR: &str = "<a:tcPr>\
-<a:lnL w=\"12700\" cmpd=\"s\"><a:solidFill><a:srgbClr val=\"999999\"/></a:solidFill></a:lnL>\
+    // every cell's borders, then (WHIQ, item 75) the fill a table read from its drawn borders gives the cell
+    const LINES: &str = "<a:lnL w=\"12700\" cmpd=\"s\"><a:solidFill><a:srgbClr val=\"999999\"/></a:solidFill></a:lnL>\
 <a:lnR w=\"12700\" cmpd=\"s\"><a:solidFill><a:srgbClr val=\"999999\"/></a:solidFill></a:lnR>\
 <a:lnT w=\"12700\" cmpd=\"s\"><a:solidFill><a:srgbClr val=\"999999\"/></a:solidFill></a:lnT>\
-<a:lnB w=\"12700\" cmpd=\"s\"><a:solidFill><a:srgbClr val=\"999999\"/></a:solidFill></a:lnB>\
-</a:tcPr>";
+<a:lnB w=\"12700\" cmpd=\"s\"><a:solidFill><a:srgbClr val=\"999999\"/></a:solidFill></a:lnB>";
+    let tc_pr = |fill: Option<[f64; 3]>| {
+        let fill = fill.map_or(String::new(), |f| {
+            let [red, green, blue] = crate::as_docx::rgb8(f);
+            format!("<a:solidFill><a:srgbClr val=\"{red:02X}{green:02X}{blue:02X}\"/></a:solidFill>")
+        });
+        format!("<a:tcPr>{LINES}{fill}</a:tcPr>")
+    };
 
     let mut rows_xml = String::new();
     for row in &t.rows {
@@ -82,18 +88,19 @@ fn pptx_table(shape_id: usize, t: &Table, x: i64, y: i64, content_w: i64) -> (St
         for c in row {
             let span = c.span.max(1);
             let run = run_drawingml(&c.text, c.size, c.bold, c.italic, c.color);
+            let pr = tc_pr(c.fill);
             if span > 1 {
-                rows_xml.push_str(&format!("<a:tc gridSpan=\"{span}\"><a:txBody><a:bodyPr/><a:lstStyle/><a:p>{run}</a:p></a:txBody>{TC_PR}</a:tc>"));
+                rows_xml.push_str(&format!("<a:tc gridSpan=\"{span}\"><a:txBody><a:bodyPr/><a:lstStyle/><a:p>{run}</a:p></a:txBody>{pr}</a:tc>"));
                 for _ in 1..span {
-                    rows_xml.push_str(&format!("<a:tc hMerge=\"1\"><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody>{TC_PR}</a:tc>"));
+                    rows_xml.push_str(&format!("<a:tc hMerge=\"1\"><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody>{pr}</a:tc>"));
                 }
             } else {
-                rows_xml.push_str(&format!("<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p>{run}</a:p></a:txBody>{TC_PR}</a:tc>"));
+                rows_xml.push_str(&format!("<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p>{run}</a:p></a:txBody>{pr}</a:tc>"));
             }
         }
         let used: usize = row.iter().map(|c| c.span).sum();
         for _ in used..t.cols.len() {
-            rows_xml.push_str(&format!("<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody>{TC_PR}</a:tc>"));
+            rows_xml.push_str(&format!("<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody>{}</a:tc>", tc_pr(None)));
         }
         rows_xml.push_str("</a:tr>");
     }
@@ -127,8 +134,9 @@ pub fn pptx(pages: &[Page], title: &str) -> Vec<u8> {
     let mut slides: Vec<(String, String)> = Vec::new(); // (slide_xml, slide_rels)
     let body = crate::layout::body_size(pages);
 
+    let mut found = crate::layout::pages_tables(pages).into_iter();
     for p in pages {
-        let (tables, consumed) = crate::layout::page_tables(p);
+        let (tables, consumed) = found.next().unwrap_or_default();
         let title_idx = p
             .blocks
             .iter()
