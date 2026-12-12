@@ -14,7 +14,7 @@ fn varied_page(n: usize) -> Page {
             space_around: [false; 2],
         })
         .collect();
-    Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None }
+    Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, ..Default::default() }
 }
 
 fn lookup_steps(f: impl FnOnce()) -> usize {
@@ -69,6 +69,7 @@ fn page() -> Page {
             rotation: 0.0,
         }],
         background: None,
+        ..Default::default()
     }
 }
 
@@ -342,6 +343,7 @@ fn table_page() -> Page {
         ],
         images: Vec::new(),
         background: None,
+        ..Default::default()
     }
 }
 
@@ -433,6 +435,7 @@ fn word_opens_tables_up_to_its_column_limit() {
             .collect(),
         images: Vec::new(),
         background: None,
+        ..Default::default()
     };
     let grid_cols = |p: &Page| part(&docx(std::slice::from_ref(p), "Grid"), "word/document.xml").matches("<w:gridCol ").count();
     assert_eq!(grid_cols(&grid(63)), 63, "63 columns is still a table");
@@ -468,6 +471,7 @@ fn a_link_inside_a_sentence_is_not_a_table_column() {
         ],
         images: Vec::new(),
         background: None,
+        ..Default::default()
     };
     let h = html(std::slice::from_ref(&p), "Regulations");
     assert!(!h.contains("<table>"), "running text became a table: {h}");
@@ -489,7 +493,7 @@ fn sentences_that_run_on_into_links_are_not_a_table() {
         blocks.push(block(lead, 72.0, y, 211.0, y + 12.0));
         blocks.push(blue("https://example.org/event", 212.5, y, 360.0, y + 12.0));
     }
-    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None };
+    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, ..Default::default() };
     let h = html(std::slice::from_ref(&p), "Event");
     assert!(!h.contains("<table>"), "sentences became a table: {h}");
     assert_eq!(h.matches("https://example.org/event").count(), 3, "{h}");
@@ -540,7 +544,7 @@ fn a_superscript_beside_a_number_keeps_its_table() {
         blocks.push(Block { size: 8.0, ..block(sup, 106.0, y + 5.0, 113.0, y + 13.0) });
         blocks.push(block(&format!("{},000", 30 - 5 * n), 300.0, y, 340.0, y + 12.0));
     }
-    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None };
+    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, ..Default::default() };
     let h = html(std::slice::from_ref(&p), "Prizes");
     assert!(h.contains("<table>"), "the prize table was lost: {h}");
     assert!(h.contains("30,000") && h.contains("15,000"), "{h}");
@@ -573,6 +577,7 @@ fn two_column_body_text_is_not_mistaken_for_a_table() {
         ],
         images: Vec::new(),
         background: None,
+        ..Default::default()
     };
     let h = html(&[p], "Paper");
     assert!(!h.contains("<table>"), "tall two-column text must stay paragraphs: {h}");
@@ -657,7 +662,7 @@ fn italic_sentence() -> Vec<Block> {
 fn an_italic_word_stays_in_its_sentence() {
     let mut blocks = italic_sentence();
     blocks.push(block("The next line is a paragraph of its own.", 72.0, 684.0, 300.0, 696.0));
-    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None };
+    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, ..Default::default() };
     let xml = part(&docx(std::slice::from_ref(&p), "Opinion"), "word/document.xml");
     assert_eq!(
         word_paragraphs(&xml),
@@ -682,7 +687,7 @@ fn an_italic_word_stays_in_its_sentence() {
 fn a_sentence_keeps_its_reading_order() {
     let mut blocks = vec![block("Then the next line.", 72.0, 684.0, 200.0, 696.0)];
     blocks.extend(italic_sentence().into_iter().rev());
-    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None };
+    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, ..Default::default() };
     let xml = part(&docx(std::slice::from_ref(&p), "Opinion"), "word/document.xml");
     assert_eq!(
         word_paragraphs(&xml),
@@ -703,7 +708,7 @@ fn runs_keep_the_spaces_the_source_had_between_them() {
         block("E = mc", 72.0, 660.0, 110.0, 672.0),
         Block { size: 8.0, ..block("2", 110.0, 665.0, 115.0, 673.0) },
     ];
-    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None };
+    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, ..Default::default() };
     let xml = part(&docx(std::slice::from_ref(&p), "Spaces"), "word/document.xml");
     assert_eq!(
         word_paragraphs(&xml),
@@ -715,7 +720,7 @@ fn runs_keep_the_spaces_the_source_had_between_them() {
 #[test]
 fn turned_text_is_not_a_run_of_the_line_beside_it() {
     let blocks = vec![block("Before", 72.0, 700.0, 110.0, 712.0), Block { rotation: 90.0, ..block("SIDE", 111.0, 690.0, 123.0, 720.0) }];
-    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None };
+    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, ..Default::default() };
     let h = html(std::slice::from_ref(&p), "Turned");
     assert!(h.contains("<p>Before</p>") && h.contains("<p>SIDE</p>"), "{h}");
 }
@@ -726,7 +731,7 @@ fn a_block_on_the_next_line_starts_a_paragraph() {
         block("The first line ends here", 72.0, 700.0, 190.0, 712.0),
         Block { italic: true, ..block("and the next starts there.", 190.5, 690.0, 320.0, 702.0) },
     ];
-    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None };
+    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, ..Default::default() };
     let xml = part(&docx(std::slice::from_ref(&p), "Lines"), "word/document.xml");
     assert_eq!(word_paragraphs(&xml), vec![runs(&[("The first line ends here", false)]), runs(&[("and the next starts there.", true)])], "{xml}");
 }
@@ -743,7 +748,7 @@ fn table_cells_are_not_runs_of_a_paragraph() {
         blocks.push(block(&format!("{},000", 30 - 5 * n), 300.0, y, 340.0, y + 12.0));
     }
     blocks.extend(italic_sentence().into_iter().map(|b| Block { rect: [b.rect[0], b.rect[1] - 200.0, b.rect[2], b.rect[3] - 200.0], ..b }));
-    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None };
+    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, ..Default::default() };
     let xml = part(&docx(std::slice::from_ref(&p), "Prizes"), "word/document.xml");
     assert_eq!(xml.matches("<w:tbl>").count(), 1, "{xml}");
     for cell in ["st", "nd", "rd", "30,000"] {
@@ -763,7 +768,7 @@ fn a_paragraph_is_a_heading_only_when_its_text_is() {
         Block { bold: true, ..block("Summary", 72.0, 700.0, 125.0, 712.0) },
         block("the year closed with more members than it opened with, and fewer debts.", 128.0, 700.0, 540.0, 712.0),
     ];
-    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None };
+    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, ..Default::default() };
     let xml = part(&docx(std::slice::from_ref(&p), "Report"), "word/document.xml");
     assert_eq!(xml.matches("<w:pStyle w:val=\"Heading1\"/>").count(), 1, "{xml}");
     assert!(!xml.contains("Heading2"), "the lead-in made its paragraph a heading: {xml}");
@@ -812,6 +817,7 @@ fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
         ],
         images: Vec::new(),
         background: None,
+        ..Default::default()
     };
     let md = markdown(&[p]);
     assert!(md.contains("\\- not a list item"), "{md}");
@@ -863,6 +869,7 @@ fn two_columns_are_read_column_by_column_after_a_title_across_both() {
         ],
         images: Vec::new(),
         background: None,
+        ..Default::default()
     };
     let md = markdown(&[page]);
     let at = |s: &str| md.find(s).unwrap_or_else(|| panic!("{s} missing: {md}"));
@@ -1137,10 +1144,7 @@ fn a_long_bulleted_list_keeps_every_bullet_with_its_item() {
 #[test]
 fn a_right_to_left_line_reads_its_runs_right_to_left() {
     let p = Page {
-        width: 612.0,
-        height: 792.0,
-        blocks: vec![line("نص", 250.0, 295.0, 700.0), line("عربي", 300.0, 400.0, 700.0)],
-        ..Page::default()
+        width: 612.0, height: 792.0, blocks: vec![line("نص", 250.0, 295.0, 700.0), line("عربي", 300.0, 400.0, 700.0)], ..Page::default()
     };
     let md = markdown(&[p]);
     assert!(md.contains("عربي نص"), "{md}");
@@ -1196,7 +1200,9 @@ fn a_line_reads_in_the_direction_of_most_of_its_letters() {
     // The word space drawn after "PDF" (its right, the Arabic's left) and nothing between the boxes.
     let mut latin = line("PDF", 200.0, 225.0, 700.0);
     latin.space_around = [false, true];
-    let p = Page { width: 612.0, height: 792.0, blocks: vec![latin, line("يمكن تحويل الملف إلى", 225.0, 400.0, 700.0)], ..Page::default() };
+    let p = Page {
+        width: 612.0, height: 792.0, blocks: vec![latin, line("يمكن تحويل الملف إلى", 225.0, 400.0, 700.0)], ..Page::default()
+    };
     let md = markdown(&[p]);
     assert!(md.contains("يمكن تحويل الملف إلى PDF"), "{md}");
     // Two Arabic runs: each one's flags are for its text's own ends (its start on its right), so
@@ -1213,7 +1219,8 @@ fn a_line_reads_in_the_direction_of_most_of_its_letters() {
 #[test]
 fn a_right_to_left_bulleted_list_is_paragraphs() {
     let mut blocks = Vec::new();
-    for (n, (text, start)) in [("السلالم والممرات", 400.0), ("الفناء المشترك وبوابته", 370.0), ("الحاويات كل أسبوع", 390.0)].into_iter().enumerate() {
+    for (n, (text, start)) in [("السلالم والممرات", 400.0), ("الفناء المشترك وبوابته", 370.0), ("الحاويات كل أسبوع", 390.0)].into_iter().enumerate()
+    {
         let y = 686.0 - 14.0 * n as f64;
         blocks.push(line("•", 517.4, 522.0, y));
         blocks.push(line(text, start, 504.0, y));
@@ -1222,4 +1229,96 @@ fn a_right_to_left_bulleted_list_is_paragraphs() {
     let (found, _) = tables(&p.blocks);
     assert!(found.is_empty(), "{found:?}");
     assert_eq!(word_texts(p.blocks.clone()), ["• السلالم والممرات", "• الفناء المشترك وبوابته", "• الحاويات كل أسبوع"].map(String::from).to_vec());
+}
+
+// WHIQ (item 75): a table drawn with its cell borders is read from the borders, each word in the cell that holds it.
+fn word(t: &str, x0: f64, y0: f64, x1: f64, y1: f64, line: usize) -> Word {
+    Word { text: t.into(), rect: [x0, y0, x1, y1], size: 10.0, bold: false, italic: false, color: [0.0; 3], line }
+}
+
+/// The lines of a grid: verticals at `xs`, horizontals at `ys` (top to bottom), each a segment as a PDF draws it.
+fn grid_rules(xs: &[f64], ys: &[f64]) -> Vec<[f64; 4]> {
+    let (top, bottom, left, right) = (ys[0], ys[ys.len() - 1], xs[0], xs[xs.len() - 1]);
+    let mut r: Vec<[f64; 4]> = xs.iter().map(|&x| [x, bottom, x, top]).collect();
+    r.extend(ys.iter().map(|&y| [left, y, right, y]));
+    r
+}
+
+#[test]
+fn a_ruled_table_is_read_from_its_borders() {
+    // columns 50|100|300|360, rows 700|680|650|630 (top to bottom)
+    let xs = [50.0, 100.0, 300.0, 360.0];
+    let ys = [700.0, 680.0, 650.0, 630.0];
+    let words = vec![
+        word("Item", 52.0, 684.0, 70.0, 694.0, 0),
+        word("Description", 150.0, 684.0, 200.0, 694.0, 0), // centred
+        word("Qty", 330.0, 684.0, 345.0, 694.0, 0),
+        word("C.01.1", 52.0, 666.0, 80.0, 676.0, 1),
+        // a description that wraps onto a second line
+        word("Pre-fab", 102.0, 666.0, 130.0, 676.0, 2),
+        word("column,", 132.0, 666.0, 160.0, 676.0, 2),
+        word("perimeter", 102.0, 653.0, 140.0, 663.0, 3),
+        word("104", 340.0, 659.0, 358.0, 669.0, 4), // right aligned, between the two lines
+        // one text line across two cells: "2 Data Hall 2"
+        word("2", 52.0, 635.0, 58.0, 645.0, 5),
+        word("Data", 102.0, 635.0, 120.0, 645.0, 5),
+        word("Hall", 122.0, 635.0, 138.0, 645.0, 5),
+        word("2", 140.0, 635.0, 146.0, 645.0, 5),
+        word("1,200.50", 320.0, 635.0, 358.0, 645.0, 6),
+    ];
+    let p = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &ys), ..Default::default() };
+    let t = layout::ruled_tables(&p);
+    assert_eq!(t.len(), 1);
+    let rows: Vec<Vec<&str>> = t[0].rows.iter().map(|r| r.iter().map(|c| c.text.as_str()).collect()).collect();
+    assert_eq!(rows, [vec!["Item", "Description", "Qty"], vec!["C.01.1", "Pre-fab column, perimeter", "104"], vec!["2", "Data Hall 2", "1,200.50"]]);
+    assert_eq!(t[0].cols, vec![50.0, 100.0, 300.0]);
+}
+
+#[test]
+fn a_ruled_table_keeps_merged_cells_and_its_blocks_leave_the_flow() {
+    // a title band across the three columns (no inner lines in it), then two rows; a paragraph below the table
+    let xs = [50.0, 100.0, 200.0, 300.0];
+    let ys = [700.0, 680.0, 660.0, 640.0];
+    let mut rules: Vec<[f64; 4]> = ys.iter().map(|&y| [50.0, y, 300.0, y]).collect();
+    rules.push([50.0, 640.0, 50.0, 700.0]);
+    rules.push([300.0, 640.0, 300.0, 700.0]);
+    for &x in &xs[1..3] {
+        rules.push([x, 640.0, x, 680.0]); // the inner verticals stop under the title band
+    }
+    let words = vec![
+        word("Section", 140.0, 684.0, 175.0, 694.0, 0),
+        word("C", 177.0, 684.0, 183.0, 694.0, 0),
+        word("a", 52.0, 664.0, 58.0, 674.0, 1),
+        word("b", 102.0, 664.0, 108.0, 674.0, 1),
+        word("c", 202.0, 664.0, 208.0, 674.0, 1),
+        word("d", 52.0, 644.0, 58.0, 654.0, 2),
+        word("e", 102.0, 644.0, 108.0, 654.0, 2),
+        word("f", 202.0, 644.0, 208.0, 654.0, 2),
+        word("Below", 50.0, 600.0, 80.0, 610.0, 3),
+    ];
+    let blocks = vec![
+        block("Section C", 140.0, 684.0, 183.0, 694.0),
+        block("a b c", 52.0, 664.0, 208.0, 674.0),
+        block("d e f", 52.0, 644.0, 208.0, 654.0),
+        block("Below the table.", 50.0, 600.0, 120.0, 610.0),
+    ];
+    let p = Page { width: 612.0, height: 792.0, blocks, words, rules, ..Default::default() };
+    let md = markdown(&[p]);
+    assert!(md.contains("| Section C |"), "{md}");
+    assert!(md.contains("| a | b | c |") && md.contains("| d | e | f |"), "{md}");
+    assert!(md.contains("Below the table.") && !md.contains("a b c"), "the table's blocks leave the paragraphs: {md}");
+}
+
+#[test]
+fn a_frame_round_the_page_is_not_a_table() {
+    // a drawing's border and its title block: one box larger than all the others together
+    let mut rules = grid_rules(&[20.0, 592.0], &[772.0, 20.0]);
+    rules.extend(grid_rules(&[400.0, 500.0, 592.0], &[80.0, 50.0, 20.0]));
+    let words =
+        vec![word("PLAN", 200.0, 400.0, 230.0, 410.0, 0), word("Title", 402.0, 60.0, 430.0, 70.0, 1), word("A1", 502.0, 60.0, 520.0, 70.0, 1)];
+    let p = Page { width: 612.0, height: 792.0, words, rules, ..Default::default() };
+    assert!(layout::ruled_tables(&p).is_empty());
+    // no words: nothing is read as a table
+    let empty = Page { width: 612.0, height: 792.0, rules: grid_rules(&[50.0, 100.0, 150.0], &[700.0, 680.0, 660.0]), ..Default::default() };
+    assert!(layout::ruled_tables(&empty).is_empty());
 }

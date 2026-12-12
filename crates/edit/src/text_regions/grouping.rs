@@ -370,9 +370,12 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         // typing order already, go right to left (WHIQ item 30: an Arabic row split where the
         // style or an ActualText run changes was read in pieces, reversed).
         let rtl = !mixed && {
-            let (r, l) = row.iter().filter_map(|i| lines.get(*i)).flat_map(|l| l.text.chars()).filter(|c| c.is_alphabetic()).fold((0, 0), |(r, l), c| {
-                if crate::bidi::is_rtl(c) { (r + 1, l) } else { (r, l + 1) }
-            });
+            let (r, l) = row
+                .iter()
+                .filter_map(|i| lines.get(*i))
+                .flat_map(|l| l.text.chars())
+                .filter(|c| c.is_alphabetic())
+                .fold((0, 0), |(r, l), c| if crate::bidi::is_rtl(c) { (r + 1, l) } else { (r, l + 1) });
             r > l
         };
         let ordered: Vec<usize> = if rtl { row.iter().rev().copied().collect() } else { row.clone() };

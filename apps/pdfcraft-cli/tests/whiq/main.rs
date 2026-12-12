@@ -346,8 +346,15 @@ fn no_route_runs_or_writes_a_pdfs_javascript() {
         let e = s.err("execute", json!({"command": cmd, "params": p}));
         assert!(e["code"] == "unsupported" && e["reason"].as_str().unwrap_or_default().contains("is not run as a command here"), "{cmd}: {e}");
     }
-    refused(&mut s, "execute", json!({"command": "form_set_script", "params": {"field": "Total", "event": "calculate", "script": "event.value = 1"}}));
-    assert_eq!(s.err("execute", json!({"command": "formSetScript", "params": {"field": "Total", "event": "calculate", "script": "x"}}))["code"], "not_found");
+    refused(
+        &mut s,
+        "execute",
+        json!({"command": "form_set_script", "params": {"field": "Total", "event": "calculate", "script": "event.value = 1"}}),
+    );
+    assert_eq!(
+        s.err("execute", json!({"command": "formSetScript", "params": {"field": "Total", "event": "calculate", "script": "x"}}))["code"],
+        "not_found"
+    );
     refused(&mut s, "execute", json!({"command": "js_enabled", "params": {"enabled": true}}));
     refused(&mut s, "execute", json!({"command": "js_set_document_script", "params": {"name": "x", "script": "1"}}));
     refused(
@@ -781,6 +788,21 @@ fn scanned_pages_are_read_by_ocr_and_ocr_makes_them_searchable() {
     // ocr off: no text, said so.
     let off = s.ok("export_markdown", json!({"document": scan["document"], "ocr": "off"}));
     assert_eq!(off["pages"][0]["no_text_layer"], json!(true));
+    // WHIQ (item 75): Export PDF reads the scanned page by OCR first (Acrobat's Recognize text if needed), says so, and leaves the
+    // PDF as it was; with ocr off the page's text is missing, said so (it was missing without a word)
+    let ex = s.ok("execute", json!({"document": scan["document"], "command": "doc_export_office", "params": {"path": "scan.md"}}));
+    assert_eq!(ex["ocr_pages"], json!([1]), "{ex}");
+    assert!(ex["note"].as_str().is_some_and(|n| n.starts_with("page 1 was read by OCR")), "{ex}");
+    let md = std::fs::read_to_string(s.out().join("scan.md")).unwrap().to_lowercase();
+    assert!(md.contains("inspection"), "{md}");
+    let after = s.ok("export_markdown", json!({"document": scan["document"], "ocr": "off"}));
+    assert_eq!(after["pages"][0]["no_text_layer"], json!(true), "the export left no text in the PDF");
+    let bare =
+        s.ok("execute", json!({"document": scan["document"], "command": "doc_export_office", "params": {"path": "scan-off.md", "ocr": "off"}}));
+    assert_eq!(bare["no_text_pages"], json!([1]), "{bare}");
+    assert!(bare["note"].as_str().is_some_and(|n| n.contains("its text is not in the export")), "{bare}");
+    let bad = s.err("execute", json!({"document": scan["document"], "command": "doc_export_office", "params": {"path": "x.md", "ocr": "maybe"}}));
+    assert!(bad.to_string().contains("`ocr` takes"), "{bad}");
     // The command ocr makes it searchable; save writes the searchable PDF.
     let o = s.ok("execute", json!({"document": scan["document"], "command": "ocr"}));
     assert!(o["words"].as_u64().unwrap() > 0, "{o}");
@@ -1639,4 +1661,3 @@ fn every_answer_says_what_it_did_to_the_documents() {
     let e = s.err("save", json!({"path": "t.docx"}));
     assert!(e["reason"].as_str().unwrap().contains("save writes PDF"), "{e}");
 }
-

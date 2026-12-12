@@ -37,10 +37,12 @@ pub use as_markdown::{markdown, markdown_pages};
 pub use as_rtf::rtf;
 #[cfg(test)]
 use flow::list_item;
-pub use layout::{Block, Cell, Image, Page, Table, reading_order};
+#[cfg(test)]
+pub(crate) use layout::tables;
+pub use layout::{Block, Cell, Image, Page, Table, Word, reading_order};
 #[cfg(test)]
 use layout::{LOOKUP_STEPS, MAX_COLS, body_size};
-pub(crate) use layout::{Run, flowing_paragraphs, tables};
+pub(crate) use layout::{Run, flowing_paragraphs};
 
 #[cfg(test)]
 mod tests;

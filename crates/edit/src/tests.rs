@@ -4309,7 +4309,8 @@ fn a_ligature_glyph_keeps_its_letters_in_typing_order_when_read() {
                 1 begincodespacerange <00> <FF> endcodespacerange 3 beginbfchar \
                 <41> <0633> <42> <0645> <58> <06440627> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
     let widths: Vec<_> = (65..=88).map(|_| "500").collect();
-    let font = format!("<< /Type /Font /Subtype /Type1 /BaseFont /FakeArabic /FirstChar 65 /LastChar 88 /Widths [{}] /ToUnicode 6 0 R >>", widths.join(" "));
+    let font =
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /FakeArabic /FirstChar 65 /LastChar 88 /Widths [{}] /ToUnicode 6 0 R >>", widths.join(" "));
     // سلام drawn left to right: م (B), the ligature لا (X), س (A).
     let doc = build(&[
         "<< /Type /Catalog /Pages 2 0 R >>",

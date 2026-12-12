@@ -128,7 +128,7 @@ pub fn pptx(pages: &[Page], title: &str) -> Vec<u8> {
     let body = crate::layout::body_size(pages);
 
     for p in pages {
-        let (tables, consumed) = crate::tables(&p.blocks);
+        let (tables, consumed) = crate::layout::page_tables(p);
         let title_idx = p
             .blocks
             .iter()

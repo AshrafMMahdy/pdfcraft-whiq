@@ -393,3 +393,28 @@ given, 3 control) and `evict`, the platform's. No old name answers (owner, 2026-
 - **Item 64.3 (owner, 2026-12-10).** list_commands takes `query`, `offset`, `limit` (and `continue_from`) and answers {items, total,
   offset}, each command with its full parameters (what `name` gave; `name` went), as the five engines now do. Test:
   `list_commands_names_every_command_with_its_schema`.
+
+## Item 75 (2026-12-12): a PDF's content into a workbook, a report or a deck — Export PDF as Acrobat's
+
+The agents carried a PDF's tables into other files by reading them into the conversation and typing every cell again. Export PDF
+(`doc_export_office`: Word, PowerPoint, web page, RTF, Markdown) already wrote them to a file; three things kept it from being the
+way:
+
+- **A table drawn with its cell borders is read from the borders** (`crates/export/src/layout.rs`, `ruled_tables`). The table finder
+  took columns only from text blocks that share a left edge, so a figure aligned right, a centred heading or a description that
+  wraps fell out of its row, and text blocks joined cells that sit side by side ("2 Data Hall 2"). Each export page now carries its
+  words with their boxes and its straight drawn lines (`Page::words`, `Page::rules`, from the reading lines and the measurement
+  geometry, `crates/engine/src/compare.rs`); lines that touch make a grid, a box with no line on a side joins its neighbour (a merged
+  cell), each word goes to the box that holds its middle. A grid needs two rows and two columns of cells; one whose largest box is
+  larger than all the others together is a frame round the page (a drawing's border and title block), left to the text layout. No
+  new number: lines are exactly level or plumb, and the agreed column tolerance (`COL_TOL`) joins them. Every export and the read
+  (`export_markdown`) use it. Measured against the sources (cells found in their rows): a priced bill printed to one page width 60%
+  → 100%, a lookahead report 97% → 100%, a report's tables from Word 85% → 95%, a contract schedule 35% → 61% (the rest a borderless
+  label/value list).
+- **Scanned pages are read by OCR first** (`crates/automation/src/whiq/edit.rs`, `export_office`), as Acrobat's export recognises
+  text if needed: their text was missing from the export without a word. The recognised text is added under a checkpoint and taken
+  out again once the file is written, so the PDF is left as it was; the answer names the pages read (`ocr_pages`) with a note to
+  check their figures. `ocr: "off"` exports the text layer only and names the scanned pages left without text (`no_text_pages`); a
+  blank page is not counted as scanned. In a batch the export takes the document as it stands and names the scanned pages.
+- **`pages`**: only the pages asked for, in that order (`Document::export_office_pages`): Acrobat exports a whole file, and an
+  agent after one table of a 300-page file exported all 300.

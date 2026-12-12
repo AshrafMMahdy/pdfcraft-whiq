@@ -330,6 +330,13 @@ pub fn reading_blocks_checked(doc: &Document, page: usize) -> Result<ReadingBloc
     Ok(ReadingBlocks { blocks: regions::group_reading_blocks(&lines), truncated })
 }
 
+/// WHIQ (item 75): [`reading_blocks_checked`] and the lines its blocks are made of, read once: the
+/// export reads a table drawn with its cell borders from the lines' words.
+pub fn reading_layout(doc: &Document, page: usize) -> Result<(ReadingBlocks, Vec<TextLine>), EditError> {
+    let (lines, truncated) = reading_lines(doc, page)?;
+    Ok((ReadingBlocks { blocks: regions::group_reading_blocks(&lines), truncated }, lines))
+}
+
 // An ideographic space carries intentional Japanese spacing, including paragraph indentation.
 // Keep other whitespace normalization unchanged.
 pub(crate) fn paragraph_separator(c: char) -> bool {

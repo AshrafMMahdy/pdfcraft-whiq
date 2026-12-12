@@ -226,7 +226,8 @@ impl crate::Document {
                 let crop_width = f64::from(info.crop[2] - info.crop[0]);
                 let display_width = f64::from(if info.rotation % 180 == 0 { info.width } else { info.height });
                 let unit = if crop_width > 0.0 && crop_width.is_finite() && display_width.is_finite() { display_width / crop_width } else { 1.0 };
-                let reading = pdfcraft_edit::reading_blocks_checked(cos, i).unwrap_or_default();
+                // WHIQ (item 75): the lines too, read once, for a table drawn with its borders
+                let (reading, lines) = pdfcraft_edit::reading_layout(cos, i).unwrap_or_default();
                 let forms_unread = reading.truncated;
                 let blocks = reading
                     .blocks
@@ -275,7 +276,44 @@ impl crate::Document {
                 }
                 // The page colour (Edit a PDF ▸ Background, a producer's page fill) for formats that keep one.
                 let background = pdfcraft_edit::page_background(cos, i).ok().flatten();
-                pdfcraft_export::Page { width: info.width as f64, height: info.height as f64, blocks, images, background }
+                // WHIQ (item 75): each line's words with their boxes (a line whose words cannot be matched to its word boxes, or
+                // that reads right to left, is one word), and the page's straight drawn lines, for a table drawn with its borders
+                let rtl = |s: &str| s.chars().any(|c| matches!(u32::from(c), 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFC));
+                let mut words = Vec::new();
+                for (li, l) in lines.iter().enumerate() {
+                    let parts: Vec<&str> = l.text.split_whitespace().collect();
+                    if parts.is_empty() {
+                        continue;
+                    }
+                    let f = l.base_font.to_ascii_lowercase();
+                    let word = |text: &str, r: [f64; 4]| pdfcraft_export::Word {
+                        text: text.to_string(),
+                        rect: visible_rect(r),
+                        size: l.size * unit,
+                        bold: l.bold || f.contains("bold") || f.contains("black") || f.contains("heavy"),
+                        italic: l.italic || f.contains("italic") || f.contains("oblique"),
+                        color: l.color,
+                        line: li,
+                    };
+                    if parts.len() == l.ink.len() && !rtl(&l.text) {
+                        words.extend(parts.iter().zip(&l.ink).map(|(t, r)| word(t, *r)));
+                    } else {
+                        words.push(word(l.text.trim(), l.rect));
+                    }
+                }
+                let rules = match pdfcraft_measure::snap::geometry(cos, i) {
+                    Ok(g) => g
+                        .segments
+                        .iter()
+                        .map(|[a, b]| {
+                            // a segment keeps its own two ends (visible_rect would order the corners)
+                            let (pa, pb) = (info.user_to_view(a[0] as f32, a[1] as f32), info.user_to_view(b[0] as f32, b[1] as f32));
+                            [pa[0] as f64, (info.height - pa[1]) as f64, pb[0] as f64, (info.height - pb[1]) as f64]
+                        })
+                        .collect(),
+                    Err(_) => Vec::new(),
+                };
+                pdfcraft_export::Page { width: info.width as f64, height: info.height as f64, blocks, images, background, words, rules }
             })
             .collect();
         (pages, truncated)
@@ -289,9 +327,21 @@ impl crate::Document {
     /// [`Self::export_office`], and the pages whose text it had to leave out
     /// ([`OfficeExport::truncated_pages`]).
     pub fn export_office_checked(&self, format: OfficeFormat) -> OfficeExport {
+        self.export_office_pages(format, None)
+    }
+
+    /// WHIQ (item 75): [`Self::export_office_checked`] of `pages` only (0-based, in the order given; `None` every page): Acrobat
+    /// exports a whole file, and an agent after one table of a 300-page file would export all 300.
+    pub fn export_office_pages(&self, format: OfficeFormat, pages: Option<&[usize]>) -> OfficeExport {
         // RTF and Markdown leave pictures out.
-        let (pages, truncated_pages) =
-            self.export_pages_checked(!matches!(format, OfficeFormat::Rtf | OfficeFormat::Markdown), MAX_EXPORT_IMAGE_BYTES);
+        let images = !matches!(format, OfficeFormat::Rtf | OfficeFormat::Markdown);
+        let (pages, truncated_pages) = match pages {
+            None => self.export_pages_checked(images, MAX_EXPORT_IMAGE_BYTES),
+            Some(list) => {
+                let all = self.info.pages.len();
+                self.export_pages_of(list.iter().copied().filter(|&p| p < all), images, MAX_EXPORT_IMAGE_BYTES)
+            }
+        };
         let title = self.info.title.clone().unwrap_or_else(|| self.name.trim_end_matches(".pdf").to_string());
         let bytes = match format {
             OfficeFormat::Docx => pdfcraft_export::docx(&pages, &title),

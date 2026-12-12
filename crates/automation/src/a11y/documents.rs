@@ -6,7 +6,9 @@ impl Automation {
         let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
         let format = pdfcraft_engine::compare::OfficeFormat::from_extension(&ext)
             .ok_or_else(|| ToolError::InvalidArgs(format!("unsupported extension {ext:?} (docx, pptx, html, rtf or md)")))?;
-        let export = self.doc_to_copy(a)?.export_office_checked(format);
+        // WHIQ (item 75): only the pages asked for
+        let pages = if a.get("pages").is_some_and(|v| !v.is_null()) { Some(self.pages(a, "pages")?) } else { None };
+        let export = self.doc_to_copy(a)?.export_office_pages(format, pages.as_deref());
         write_atomic(&path, &export.bytes)?;
         // Text left out to keep a hostile page bounded is said, not silent (#3120).
         let truncated: Vec<usize> = export.truncated_pages.iter().map(|p| p.saturating_add(1)).collect();

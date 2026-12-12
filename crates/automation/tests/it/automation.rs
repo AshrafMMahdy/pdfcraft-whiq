@@ -2841,7 +2841,10 @@ fn watermarks_move_from_the_page_centre_through_tools() {
     assert!((moved.0 - centred.0 - 30.0).abs() < 1.0, "right: {centred:?} → {moved:?}");
     assert!((centred.1 - moved.1 - 40.0).abs() < 1.0, "up is towards the top: {centred:?} → {moved:?}");
     // WHIQ (item 26 rule 1): a huge offset is refused in words (it was clamped), and so is a value that isn't a number.
-    assert!(matches!(a.call("doc_watermark", &json!({ "doc": doc, "pages": [1], "text": "DRAFT", "offset_y": 1e300, "replace": true })), Err(ToolError::InvalidArgs(_))));
+    assert!(matches!(
+        a.call("doc_watermark", &json!({ "doc": doc, "pages": [1], "text": "DRAFT", "offset_y": 1e300, "replace": true })),
+        Err(ToolError::InvalidArgs(_))
+    ));
     assert!(matches!(a.call("doc_watermark", &json!({ "doc": doc, "text": "X", "offset_x": "left" })), Err(ToolError::InvalidArgs(_))));
 }
 
@@ -7466,6 +7469,12 @@ fn exporting_to_word_html_and_rtf() {
     assert!(md.contains("Page 1") && md.contains("Page 3") && md.matches("\n---\n").count() == 2, "{md}");
     assert_eq!(ok(&mut a, "doc_export_office", json!({ "doc": doc, "path": "b.markdown" }))["format"], "md");
     assert!(a.call("doc_export_office", &json!({ "doc": doc, "path": "a.xyz" })).is_err());
+    // WHIQ (item 75): only the pages asked for, in that order; a page past the end is refused
+    ok(&mut a, "doc_export_office", json!({ "doc": doc, "path": "p.md", "pages": [3, 2] }));
+    let md = std::fs::read_to_string(dir.join("p.md")).unwrap();
+    assert!(md.contains("Page 3") && md.contains("Page 2") && !md.contains("Page 1"), "{md}");
+    assert!(md.find("Page 3") < md.find("Page 2"), "{md}");
+    assert!(a.call("doc_export_office", &json!({ "doc": doc, "path": "q.md", "pages": [9] })).is_err());
 }
 
 /// #3120: a PDF whose pages draw "Head", then a chain of `depths[page]` nested forms whose

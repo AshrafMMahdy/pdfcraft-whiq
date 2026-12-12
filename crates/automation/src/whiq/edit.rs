@@ -151,6 +151,9 @@ pub fn execute(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> 
         })?;
         return Ok(v.into());
     }
+    if raw == "doc_export_office" {
+        return export_office(e, id, a, params, ctx);
+    }
     e.batch = e.auto.session.batch_checkpoint(DocId(id)).map(|c| (id, c));
     ctx.stage("running the command", 1);
     let outcome = ctx.check().and_then(|()| run_op(e, id, &raw, params, ctx));
@@ -248,6 +251,29 @@ pub fn batch(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
                 let mut oa = params;
                 oa.insert("document".into(), json!(handle(id)));
                 e.ocr(&oa, ctx).map(|r| r.value)
+            } else if raw == "doc_export_office" {
+                // in a batch the export takes the document as it stands at that point (its own reading of scanned pages would
+                // undo the batch's changes): pages with no text are said
+                let mode = export_ocr_mode(&params)?;
+                let mut params = params;
+                params.remove("ocr");
+                let pages = parse_pages(params.get("pages").unwrap_or(&Value::Null), e.doc(id)?.info.pages.len())?;
+                let bare = bare_pages(e, id, &pages)?;
+                let mut v = run_op(e, id, &raw, params, ctx)?;
+                if !bare.is_empty() {
+                    let how = if mode == "off" {
+                        "send ocr: \"auto\" (in execute) to read them"
+                    } else {
+                        "run the export with execute (it reads them by OCR first), or put ocr before it in the batch"
+                    };
+                    v["no_text_pages"] = json!(one_based(&bare));
+                    let (n, have, their) = if bare.len() == 1 { ("page", "has", "its") } else { ("pages", "have", "their") };
+                    v["note"] = json!(format!(
+                        "{n} {} {have} no text layer (scanned): {their} text is not in the export; {how}",
+                        super::contract::page_spec(&one_based(&bare))
+                    ));
+                }
+                Ok(v)
             } else {
                 run_op(e, id, &raw, params, ctx)
             }
@@ -289,6 +315,116 @@ pub fn batch(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
     v["pages"] = s.get("pages").cloned().unwrap_or(Value::Null);
     v["dirty"] = s.get("dirty").cloned().unwrap_or(Value::Null);
     v["summary"] = s;
+    Ok(v.into())
+}
+
+/// WHIQ (item 75): Export PDF's `ocr` — auto (default: the pages with no text layer are read by OCR first, Acrobat's "Recognize
+/// text if needed"), off, or force (every page exported).
+fn export_ocr_mode(params: &Map<String, Value>) -> Res<String> {
+    match params.get("ocr") {
+        None | Some(Value::Null) => Ok("auto".into()),
+        Some(Value::String(s)) if matches!(s.as_str(), "auto" | "off" | "force") => Ok(s.clone()),
+        Some(v) => Err(WhiqError::invalid(
+            format!("`ocr` takes \"auto\", \"off\" or \"force\"; it was sent as {v}, so nothing was exported"),
+            "auto (the default) reads the scanned pages by OCR first; off exports what the pages' text layer holds; force reads every page by OCR",
+        )),
+    }
+}
+
+/// The pages of `pages` (0-based) a scan makes: a picture and no text layer (a blank page has neither, and is not one).
+fn bare_pages(e: &mut Engine, id: u64, pages: &[usize]) -> Res<Vec<usize>> {
+    let texts = e.auto.page_texts(DocId(id), pages).map_err(|err| classify(&err.to_string(), "doc_export_office"))?;
+    let doc = e.doc(id)?;
+    Ok(pages
+        .iter()
+        .zip(texts.iter())
+        .filter(|(p, t)| !t.glyphs.iter().any(|g| !g.text.trim().is_empty()) && !doc.page_images(**p).is_empty())
+        .map(|(p, _)| *p)
+        .collect())
+}
+
+/// WHIQ (item 75): Export PDF (`doc_export_office`) as Acrobat's: the pages with no text layer (scans) are read by OCR first, so
+/// their words and tables are in the export (they were missing without a word). The recognised text is added under a checkpoint and
+/// taken out again once the file is written: the document is left as it was (Acrobat's export does not change the PDF either).
+fn export_office(e: &mut Engine, id: u64, a: &Map<String, Value>, mut params: Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
+    let mode = export_ocr_mode(&params)?;
+    params.remove("ocr");
+    let count = e.doc(id)?.info.pages.len();
+    let pages = parse_pages(params.get("pages").unwrap_or(&Value::Null), count)?;
+    let bare = bare_pages(e, id, &pages)?;
+    let read: Vec<usize> = match mode.as_str() {
+        "off" => Vec::new(),
+        "force" => pages.clone(),
+        _ => bare.clone(),
+    };
+    let mut unread: Option<String> = (mode == "off" && !bare.is_empty()).then(|| "ocr is off".to_string());
+    let mut ocr_result = Value::Null;
+    e.batch = e.auto.session.batch_checkpoint(DocId(id)).map(|c| (id, c));
+    if !read.is_empty() {
+        if let Some(why) = e.doc(id)?.read_only_reason.clone() {
+            unread = Some(format!("this document cannot take recognised text ({why})"));
+        } else if e.batch.is_none() {
+            unread = Some("the document could not be set aside to read them".into());
+        } else {
+            ctx.stage("reading the scanned pages", read.len() as u64);
+            let mut oa = Map::new();
+            oa.insert("document".into(), json!(handle(id)));
+            oa.insert("pages".into(), json!(one_based(&read)));
+            match e.ocr(&oa, ctx) {
+                Ok(r) => ocr_result = r.value,
+                Err(err) if err.code == code::NOT_AVAILABLE => unread = Some(format!("OCR is not available here ({})", err.reason)),
+                Err(err) => {
+                    let rolled = restore(e);
+                    return Err(WhiqError::new(
+                        err.code,
+                        format!("reading the scanned pages failed, so nothing was exported: {}", err.reason),
+                        format!("{}; or export with ocr: \"off\" (the scanned pages' text is then left out)", err.next_step),
+                    )
+                    .with("rolled_back", rolled));
+                }
+            }
+        }
+    }
+    ctx.stage("exporting", 1);
+    let outcome = ctx.check().and_then(|()| run_op(e, id, "doc_export_office", params, ctx));
+    // the recognised text was for the export only
+    restore(e);
+    let mut v = outcome?;
+    if let Some(o) = v.as_object_mut() {
+        o.insert("document".into(), json!(handle(id)));
+    }
+    // save_to, as on any execute: the document as it is (the export changed nothing in it)
+    save_after(e, id, a, ctx, &mut v)?;
+    let done: Vec<usize> = ocr_result
+        .get("pages")
+        .and_then(Value::as_array)
+        .map(|ps| {
+            ps.iter()
+                .filter(|p| p.get("skipped").is_none_or(Value::is_null))
+                .filter_map(|p| p.get("page").and_then(Value::as_u64))
+                .map(|p| p as usize)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !done.is_empty() {
+        v["ocr_pages"] = json!(done);
+        let (n, were) = if done.len() == 1 { ("page", "was") } else { ("pages", "were") };
+        v["note"] = json!(format!(
+            "{n} {} {were} read by OCR (no text layer): check the figures against the page before relying on them; the PDF itself is unchanged",
+            super::contract::page_spec(&done)
+        ));
+    }
+    if let Some(why) = unread {
+        let missing = if mode == "off" { bare.clone() } else { read.clone() };
+        v["no_text_pages"] = json!(one_based(&missing));
+        let (n, have) = if missing.len() == 1 { ("page", "has") } else { ("pages", "have") };
+        v["note"] = json!(format!(
+            "{n} {} {have} no text layer (scanned) and {} not read by OCR ({why}): {} text is not in the export",
+            super::contract::page_spec(&one_based(&missing)),
+            if missing.len() == 1 { "was" } else { "were" },
+            if missing.len() == 1 { "its" } else { "their" }
+        ));
+    }
     Ok(v.into())
 }
 
@@ -404,7 +540,8 @@ fn run_op(e: &mut Engine, id: u64, raw: &str, params: Map<String, Value>, ctx: &
                     let props = crate::tools::find("redact_mark").and_then(|d| d.input_schema.get("properties").and_then(Value::as_object).cloned());
                     fix_pages(&mut check, count, props.as_ref())?;
                     let check = Value::Object(check);
-                    let (left, pages) = e.auto.redact_still_readable(&crate::json::Args(&check), &boxes).map_err(|err| e.tool_error("redact", err))?;
+                    let (left, pages) =
+                        e.auto.redact_still_readable(&crate::json::Args(&check), &boxes).map_err(|err| e.tool_error("redact", err))?;
                     if left > 0 {
                         let undone = before.is_some_and(|c| e.auto.session.batch_restore(DocId(id), c).is_ok());
                         return Err(WhiqError::new(
@@ -631,14 +768,22 @@ pub fn list_commands(a: &Map<String, Value>) -> Value {
     let covered = |tool: &str| NAMED.iter().any(|(_, t, _)| *t == tool);
     // the parameters the agent sends in `params` (the document is the call's: `doc` is not one)
     let props = |tool: &str| -> Value {
-        let mut p = all.iter().find(|d| d.name == tool).and_then(|d| d.input_schema.get("properties").and_then(Value::as_object).cloned()).unwrap_or_default();
+        let mut p = all
+            .iter()
+            .find(|d| d.name == tool)
+            .and_then(|d| d.input_schema.get("properties").and_then(Value::as_object).cloned())
+            .unwrap_or_default();
         p.remove("doc");
         Value::Object(p)
     };
     let params_of = |cmd: &str, tool: &str| -> Value {
         match cmd {
-            "ocr" => json!({"pages": {"type": ["string", "integer", "array"]}, "dpi": {"type": "number", "minimum": 72, "maximum": 600}, "skip_text_pages": {"type": "boolean"}}),
-            "set_metadata" => json!({"title": {"type": "string"}, "author": {"type": "string"}, "subject": {"type": "string"}, "keywords": {"type": ["string", "array"]}, "creator": {"type": "string"}, "producer": {"type": "string"}, "custom": {"type": "object"}}),
+            "ocr" => {
+                json!({"pages": {"type": ["string", "integer", "array"]}, "dpi": {"type": "number", "minimum": 72, "maximum": 600}, "skip_text_pages": {"type": "boolean"}})
+            }
+            "set_metadata" => {
+                json!({"title": {"type": "string"}, "author": {"type": "string"}, "subject": {"type": "string"}, "keywords": {"type": ["string", "array"]}, "creator": {"type": "string"}, "producer": {"type": "string"}, "custom": {"type": "object"}})
+            }
             _ => props(tool),
         }
     };
@@ -649,7 +794,16 @@ pub fn list_commands(a: &Map<String, Value>) -> Value {
     items.extend(
         all.iter()
             .filter(|d| !d.read_only && !covered(d.name) && hit(d.name, d.description))
-            .map(|d| json!({"command": d.name, "description": d.description, "params": props(d.name)})),
+            .map(|d| {
+                let mut params = props(d.name);
+                let mut description = d.description.to_string();
+                // WHIQ (item 75): Export PDF reads scanned pages by OCR first, as Acrobat's export does
+                if d.name == "doc_export_office" {
+                    params["ocr"] = json!({"type": "string", "enum": ["auto", "off", "force"], "description": "auto (default): the pages with no text layer (scans) are read by OCR first, as Acrobat's Recognize text if needed; off: only the text layer; force: every page read by OCR"});
+                    description.push_str(" Scanned pages are read by OCR first (ocr: auto) and named in ocr_pages; the PDF itself is not changed. A table drawn with its cell borders is read from the borders.");
+                }
+                json!({"command": d.name, "description": description, "params": params})
+            }),
     );
     let total = items.len();
     let offset = a.get("offset").or_else(|| a.get("continue_from")).and_then(Value::as_u64).unwrap_or(0) as usize;
