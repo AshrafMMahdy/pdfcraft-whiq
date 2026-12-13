@@ -1556,3 +1556,17 @@ fn an_ocr_word_read_across_a_border_is_parted_there_and_a_border_read_as_a_bar_l
     assert_eq!(rows[1][..2], ["C.01.1".to_string(), "4xH32".to_string()], "{rows:?}");
     assert_eq!(rows[2], ["2", "Pour", "4200"], "{rows:?}");
 }
+
+#[test]
+fn a_word_broken_by_a_hyphen_at_a_cells_line_end_joins_up() {
+    let xs = [50.0, 100.0, 200.0, 300.0];
+    let mut words = row_words(["Item", "Note", "Qty"], [52.0, 102.0, 202.0], 685.0, 0);
+    words.push(word("1", 52.0, 670.0, 58.0, 677.0, 1));
+    words.push(word("pre-", 102.0, 670.0, 120.0, 677.0, 1));
+    words.push(word("stressed", 102.0, 662.0, 140.0, 669.0, 2));
+    words.push(word("4", 202.0, 670.0, 208.0, 677.0, 1));
+    words.extend(row_words(["2", "Cure", "9"], [52.0, 102.0, 202.0], 645.0, 3));
+    let p = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &[700.0, 680.0, 660.0, 640.0]), ..Default::default() };
+    let t = layout::ruled_tables(&p);
+    assert_eq!(texts(&t[0].table)[1], ["1", "pre-stressed", "4"]);
+}
