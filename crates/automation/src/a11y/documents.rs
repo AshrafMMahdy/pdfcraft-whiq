@@ -18,6 +18,22 @@ impl Automation {
         let truncated: Vec<usize> = export.truncated_pages.iter().map(|p| p.saturating_add(1)).collect();
         let mut out = json!({ "path": path.to_string_lossy(), "bytes": export.bytes.len(), "format": format.extension(),
             "truncated": !truncated.is_empty(), "truncated_pages": truncated });
+        // WHIQ (item 79): where the headings came from; the running lines out of the text; the pictures the format leaves out
+        if !export.headings_from.is_empty() {
+            out["headings_from"] = json!(export.headings_from);
+        }
+        let mut notes = running_and_pictures(
+            &export.running_lines,
+            format == pdfcraft_engine::compare::OfficeFormat::Docx,
+            export.pictures_left_out,
+            if format == pdfcraft_engine::compare::OfficeFormat::Rtf { "an RTF file" } else { "a Markdown file" },
+        );
+        if !export.running_lines.is_empty() {
+            out["running_lines"] = json!(export.running_lines);
+        }
+        if !notes.is_empty() {
+            out["notes"] = json!(std::mem::take(&mut notes));
+        }
         if !export.truncated_pages.is_empty() {
             use pdfcraft_engine::compare::{MAX_FORM_DEPTH, MAX_FORM_VISITS};
             out["warnings"] = json!([format!(
@@ -62,6 +78,10 @@ impl Automation {
             out["decimal"] = json!(d.to_string());
         }
         let mut notes: Vec<String> = Vec::new();
+        if !export.running_lines.is_empty() {
+            out["running_lines"] = json!(export.running_lines);
+        }
+        notes.extend(running_and_pictures(&export.running_lines, false, export.pictures_left_out, "a workbook"));
         if w.ambiguous > 0 {
             notes.push(format!(
                 "{} {} (such as {:?}) stayed text: the document's figures do not show whether \",\" or \".\" is its decimal separator, and {} reads either way; send decimal \".\" or \",\" to read them as numbers",
@@ -87,8 +107,16 @@ impl Automation {
                 if w.long_cells == 1 { "text was" } else { "texts were" }
             ));
         }
-        for name in &w.continued {
-            notes.push(format!("worksheet {name:?} is longer than a worksheet holds (Excel's 1,048,576 rows): it goes on in \"{name} (2)\""));
+        if w.long_figures > 0 {
+            notes.push(format!(
+                "{} {} more digits than Excel keeps (15) and stayed text, so that no digit is lost (a reference or account number)",
+                w.long_figures,
+                if w.long_figures == 1 { "figure has" } else { "figures have" }
+            ));
+        }
+        for (name, more) in &w.continued {
+            let more: Vec<String> = more.iter().map(|m| format!("{m:?}")).collect();
+            notes.push(format!("worksheet {name:?} is longer than a worksheet holds (Excel's 1,048,576 rows): it goes on in {}", more.join(", ")));
         }
         if !notes.is_empty() {
             out["notes"] = json!(notes);
@@ -352,4 +380,26 @@ pub(crate) fn workbook_args(
         }
     };
     Ok(Some((layout, decimal)))
+}
+
+/// WHIQ (item 79): the notes on the running header and footer lines taken out of the text (`word`: into Word's header and footer)
+/// and on the pictures the format (`holder`: "a workbook" …) leaves out.
+fn running_and_pictures(running: &[String], word: bool, pictures: usize, holder: &str) -> Vec<String> {
+    let mut notes = Vec::new();
+    if !running.is_empty() {
+        let n = running.len();
+        let (lines, are) = if n == 1 { ("line", "is") } else { ("lines", "are") };
+        notes.push(if word {
+            format!("{n} {lines} repeated at the top or foot of the pages (running_lines) {are} Word's header and footer, not part of the text")
+        } else {
+            format!("{n} {lines} repeated at the top or foot of the pages (running_lines) {are} left out of the text")
+        });
+    }
+    if pictures > 0 {
+        let (p, are) = if pictures == 1 { ("picture", "is") } else { ("pictures", "are") };
+        notes.push(format!(
+            "{pictures} {p} on these pages (a scanned page's own picture among them) {are} not in {holder}: export to .docx or .html to keep them"
+        ));
+    }
+    notes
 }

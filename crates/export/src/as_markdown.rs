@@ -1,5 +1,5 @@
 use super::as_html::allowed;
-use super::layout::{Cell, Item, MAX_COLS, Page, items};
+use super::layout::{Cell, Item, MAX_COLS, Page, items, page_items};
 
 /// Markdown's deepest heading.
 pub(crate) const MAX_HEADING: u8 = 6;
@@ -112,20 +112,8 @@ pub fn markdown(pages: &[Page]) -> String {
 /// between pages, with heading levels measured against the body size of all the pages given (as
 /// [`markdown`] measures them). A page with no text is an empty string.
 pub fn markdown_pages(pages: &[Page]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::with_capacity(pages.len());
-    let mut blocks: Vec<String> = Vec::new();
-    for it in items(pages) {
-        if matches!(it, Item::PageBreak) {
-            out.push(blocks.join("\n\n"));
-            blocks.clear();
-        } else if let Some(b) = item_markdown(it) {
-            blocks.push(b);
-        }
-    }
-    if !pages.is_empty() {
-        out.push(blocks.join("\n\n"));
-    }
-    out
+    // WHIQ (item 79): each page its own (a table a page break cut stays in its two pages' parts; joined, the pages would shift)
+    page_items(pages).into_iter().map(|its| its.into_iter().filter_map(item_markdown).collect::<Vec<_>>().join("\n\n")).collect()
 }
 
 /// One paragraph, heading, table or page rule as Markdown; `None` for what Markdown leaves out.
@@ -141,7 +129,14 @@ fn item_markdown(it: Item<'_>) -> Option<String> {
             }
             Some(match lvl {
                 0 => block_start(text.to_string()),
-                l => format!("{} {text}", "#".repeat(usize::from(l.min(MAX_HEADING)))),
+                l => {
+                    if l > MAX_HEADING {
+                        pdfcraft_geom::limits::hit("export.markdown_heading_levels", || {
+                            "headings deeper than Markdown's six levels are sixth-level headings".into()
+                        });
+                    }
+                    format!("{} {text}", "#".repeat(usize::from(l.min(MAX_HEADING))))
+                }
             })
         }
         Item::Table(t) => {

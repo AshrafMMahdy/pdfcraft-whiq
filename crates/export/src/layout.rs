@@ -187,7 +187,7 @@ fn level(b: &Block, body: f64) -> u8 {
 
 /// How far two cell left edges may drift (points) and still be the same grid column.
 // AGREED LIMIT (owner, 2026-11-28): COL_TOL = 4.0 pt; INLINE_GAP = 0.5; CONTINUATION_PROBE = 64; WORD_GAP = 0.12; MIN_GUTTER = 4.0; MAX_CUT_DEPTH = 48 — reading order and table/column detection — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D2]
-const COL_TOL: f64 = 4.0;
+pub(crate) const COL_TOL: f64 = 4.0;
 
 /// More grid columns than this isn't a table. It is Word's limit: a .docx whose table has 64 or
 /// more columns doesn't open. It also bounds a table's size: every row is materialized to all
@@ -638,6 +638,12 @@ pub(crate) fn tables(blocks: &[Block]) -> (Vec<Table>, Vec<bool>) {
 /// (the rows a page break carried over, item 79) is read as rows when its columns are those of a drawn table on the page before
 /// or after.
 pub(crate) fn pages_tables(pages: &[Page]) -> Vec<(Vec<Table>, Vec<bool>)> {
+    pages_tables_without(pages, &[])
+}
+
+/// WHIQ (item 79): [`pages_tables`] with the blocks `out` marks (a page's running header and footer lines) taken by no table and
+/// marked as taken (no paragraph holds them either).
+pub(crate) fn pages_tables_without(pages: &[Page], out: &[Vec<bool>]) -> Vec<(Vec<Table>, Vec<bool>)> {
     let found: Vec<Vec<Ruled>> = pages.iter().map(ruled_tables).collect();
     // the pages either side in the document (a list of pages out of order, or a window, has them or not)
     let at: HashMap<usize, usize> = pages.iter().enumerate().map(|(i, p)| (p.number, i)).collect();
@@ -669,7 +675,7 @@ pub(crate) fn pages_tables(pages: &[Page]) -> Vec<(Vec<Table>, Vec<bool>)> {
             let near = cols_near(i);
             let kept: Vec<&Ruled> = found[i].iter().filter(|r| !r.part || near.iter().any(|t| same(t, &r.table))).collect();
             let strays: Vec<[f64; 4]> = kept.iter().flat_map(|r| r.strays.iter().copied()).collect();
-            with_text_tables(p, kept.into_iter().map(|r| r.table.clone()).collect(), &strays)
+            with_text_tables(p, kept.into_iter().map(|r| r.table.clone()).collect(), &strays, out.get(i).map_or(&[][..], Vec::as_slice))
         })
         .collect()
 }
@@ -677,10 +683,7 @@ pub(crate) fn pages_tables(pages: &[Page]) -> Vec<(Vec<Table>, Vec<bool>)> {
 /// The text-layout tables of `p` beside its drawn ones (`ruled`), and the blocks they took. A block is a drawn table's when its
 /// middle is in the table's height and it reaches into the table's width (a cell's line running past the table's edge is the
 /// cell's); a turned block (a watermark, a stamp) is not.
-fn with_text_tables(p: &Page, ruled: Vec<Table>, strays: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>) {
-    if ruled.is_empty() {
-        return tables(&p.blocks);
-    }
+fn with_text_tables(p: &Page, ruled: Vec<Table>, strays: &[[f64; 4]], left_out: &[bool]) -> (Vec<Table>, Vec<bool>) {
     let inside = |b: &Block| {
         let (x, y) = ((b.rect[0] + b.rect[2]) / 2.0, (b.rect[1] + b.rect[3]) / 2.0);
         // a block reaching out of the table is the table's only when no word of it was left out of the cells
@@ -697,7 +700,8 @@ fn with_text_tables(p: &Page, ruled: Vec<Table>, strays: &[[f64; 4]]) -> (Vec<Ta
                     && ((x >= t.rect[0] && x <= t.rect[2]) || !holds_stray)
             })
     };
-    let mut consumed: Vec<bool> = p.blocks.iter().map(inside).collect();
+    let mut consumed: Vec<bool> =
+        p.blocks.iter().enumerate().map(|(i, b)| left_out.get(i).copied().unwrap_or(false) || (!ruled.is_empty() && inside(b))).collect();
     let rest: Vec<usize> = (0..p.blocks.len()).filter(|&i| !consumed[i]).collect();
     let others: Vec<Block> = rest.iter().map(|&i| p.blocks[i].clone()).collect();
     let (more, taken) = tables(&others);
@@ -1209,20 +1213,32 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
 /// The paragraphs, tables and pictures of `pages`, in reading order, page after page: a table a page break cut is one table (no
 /// break between its parts), and a page break between the pages elsewhere.
 pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
+    items_without(pages, &running(pages))
+}
+
+/// WHIQ (item 79): [`items`] with the running header and footer lines `running` found (on these pages or a longer run of them)
+/// left out of the text, as Acrobat's export takes them out of the flowing text.
+pub(crate) fn items_without<'a>(pages: &'a [Page], running: &[Vec<Option<Furniture>>]) -> Vec<Item<'a>> {
+    let out_of_text: Vec<Vec<bool>> = running.iter().map(|r| r.iter().map(Option::is_some).collect()).collect();
     let mut out = Vec::new();
-    for (i, mut page_items) in page_items(pages).into_iter().enumerate() {
+    for (i, mut page_items) in layout_pages(pages, &out_of_text).into_iter().enumerate() {
         if i > 0 {
+            // only the page that follows in the document goes on with a table (a list of pages "1,7" joins nothing)
+            let follows = pages[i - 1].number.checked_add(1) == Some(pages[i].number);
             // WHIQ (item 79): a drawn table the page break cut — the page before ends with it and this one starts with the rest,
             // with the same columns — is one table; a header row the PDF repeats at the top of the new page is kept once, and a
             // row the break split is one row
-            let joins = matches!((out.last(), page_items.first()), (Some(Item::Table(a)), Some(Item::Table(b))) if continues(a, b));
-            if joins && let (Some(Item::Table(table)), Item::Table(rest)) = (out.last_mut(), page_items.remove(0)) {
-                // the wider part's columns (a title row over the first part can reach past the body's last column)
-                if rest.cols.len() > table.cols.len() {
-                    table.cols = rest.cols.clone();
-                }
-                table.rect[0] = table.rect[0].min(rest.rect[0]);
-                table.rect[2] = table.rect[2].max(rest.rect[2]);
+            let joins = follows && matches!((out.last(), page_items.first()), (Some(Item::Table(a)), Some(Item::Table(b))) if continues(a, b));
+            if joins && let (Some(Item::Table(table)), Item::Table(mut rest)) = (out.last_mut(), page_items.remove(0)) {
+                // one grid of columns for both parts: every column line of either (a title row over the first part can reach
+                // past the body's last column, a total row on the next split a column), each row's cells spanning the columns
+                // they cover in it
+                let edges = |t: &Table| t.cols.iter().copied().chain([t.rect[2]]).collect::<Vec<f64>>();
+                let mut lines: Vec<f64> = edges(table).into_iter().chain(edges(&rest)).collect();
+                lines.sort_by(f64::total_cmp);
+                lines.dedup_by(|b, a| (*b - *a).abs() <= COL_TOL);
+                regrid(table, &lines);
+                regrid(&mut rest, &lines);
                 let mut rows = rest.rows.into_iter().peekable();
                 // the header: the first row of the table above built as this page's first row (its cells and spans, an empty
                 // band beside it aside; a title row over it is not), with its text
@@ -1255,6 +1271,20 @@ pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
                     }
                 }
                 table.rows.extend(rows);
+            } else if follows
+                && matches!((out.last(), page_items.first()), (Some(Item::Para(a, 0)), Some(Item::Para(b, 0))) if runs_on(a, b))
+                && let (Some(Item::Para(a, _)), Item::Para(b, _)) = (out.last_mut(), page_items.remove(0))
+            {
+                // WHIQ (item 79): a sentence the page break cut is one paragraph, as in the flowing text of Acrobat's export: the
+                // page ends inside a sentence and the next page goes on in lower case
+                let hyphen = a.last().is_some_and(|r| r.text.trim_end().ends_with('-'));
+                if let Some(last) = a.last_mut()
+                    && !hyphen
+                    && !last.text.ends_with(char::is_whitespace)
+                {
+                    last.text.push(' ');
+                }
+                a.extend(b);
             } else {
                 out.push(Item::PageBreak);
             }
@@ -1264,12 +1294,25 @@ pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
     out
 }
 
+/// WHIQ (item 79): whether paragraph `b`, at the top of a page, goes on with `a`, at the foot of the page before: `a` ends inside
+/// a sentence (not after ".", "!", "?", ":" or ";") and `b` starts with a lower-case letter.
+fn runs_on(a: &[Run], b: &[Run]) -> bool {
+    let end = a.iter().rev().map(|r| r.text.trim_end()).find(|t| !t.is_empty()).and_then(|t| t.chars().last());
+    let start = b.iter().map(|r| r.text.trim_start()).find(|t| !t.is_empty()).and_then(|t| t.chars().next());
+    end.is_some_and(|c| !matches!(c, '.' | '!' | '?' | ':' | ';')) && start.is_some_and(char::is_lowercase)
+}
+
 /// WHIQ (item 79): [`items`] without joining the pages: each page's own (an export with a sheet for each page). Its tables are
 /// read with the pages either side in view (the rows a page break carried are rows).
 pub(crate) fn page_items(pages: &[Page]) -> Vec<Vec<Item<'_>>> {
+    layout_pages(pages, &[])
+}
+
+/// Each page's items, the blocks `out` marks left out.
+fn layout_pages<'a>(pages: &'a [Page], out: &[Vec<bool>]) -> Vec<Vec<Item<'a>>> {
     let body = body_size(pages);
     let mut by_page = Vec::new();
-    let mut found = pages_tables(pages).into_iter();
+    let mut found = pages_tables_without(pages, out).into_iter();
     for p in pages {
         let (tables, consumed) = found.next().unwrap_or_default();
         // Blocks and images by their top edge, top to bottom.
@@ -1296,6 +1339,126 @@ pub(crate) fn page_items(pages: &[Page]) -> Vec<Vec<Item<'_>>> {
         by_page.push(order.into_iter().filter_map(|i| slots.get_mut(i).and_then(Option::take)).collect());
     }
     by_page
+}
+
+/// WHIQ (item 79): a running header or footer line: which, and which of its digit runs ("Page 3 of 8": the 3) differ from
+/// page to page (a page number).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Furniture {
+    pub(crate) header: bool,
+    pub(crate) varies: Vec<bool>,
+}
+
+/// A line's text as its repeats are matched: its spaces collapsed, its digits as "#".
+fn running_key(t: &str) -> String {
+    t.split_whitespace().collect::<Vec<_>>().join(" ").chars().map(|c| if c.is_ascii_digit() { '#' } else { c }).collect()
+}
+
+/// A text's digit runs, in order.
+fn digit_runs(t: &str) -> Vec<&str> {
+    t.split(|c: char| !c.is_ascii_digit()).filter(|d| !d.is_empty()).collect()
+}
+
+/// WHIQ (item 79): the running header and footer lines of `pages`, per page and block, as Acrobat's export finds them to take
+/// them out of the flowing text: a line of text another page of these repeats at the same place (the same height and the same
+/// left, right or middle, within the agreed column tolerance; its digits aside, "Page 3 of 8"), above everything else on its page
+/// (a header) or below it (a footer). A page whose text all repeats (two copies of one page) has none: its text is its body.
+pub(crate) fn running(pages: &[Page]) -> Vec<Vec<Option<Furniture>>> {
+    let key = |b: &Block| running_key(&b.text);
+    let mut by_key: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+    for (i, p) in pages.iter().enumerate() {
+        for (k, b) in p.blocks.iter().enumerate() {
+            if upright(b.rotation) && !b.text.trim().is_empty() {
+                by_key.entry(key(b)).or_default().push((i, k));
+            }
+        }
+    }
+    let same_place = |a: &Block, b: &Block| {
+        let near = |x: f64, y: f64| (x - y).abs() <= COL_TOL;
+        near(a.rect[1], b.rect[1]) && (near(a.rect[0], b.rect[0]) || near(a.rect[2], b.rect[2]) || near(a.rect[0] + a.rect[2], b.rect[0] + b.rect[2]))
+    };
+    // each block repeated elsewhere, and which of its digit runs differ from a repeat's
+    let mut repeated: Vec<Vec<Option<Vec<bool>>>> = pages.iter().map(|p| vec![None; p.blocks.len()]).collect();
+    for spots in by_key.values_mut().filter(|v| v.iter().any(|s| s.0 != v[0].0)) {
+        // by height: only the spots at one height are compared (a figure's shape, "#,###", recurs thousands of times in a bill)
+        spots.sort_by(|a, b| pages[a.0].blocks[a.1].rect[1].total_cmp(&pages[b.0].blocks[b.1].rect[1]));
+        for (n, &(i, k)) in spots.iter().enumerate() {
+            let b = &pages[i].blocks[k];
+            let y = b.rect[1];
+            let from = spots[..n].iter().rposition(|s| pages[s.0].blocks[s.1].rect[1] < y - COL_TOL).map_or(0, |q| q + 1);
+            let near = spots[from..].iter().take_while(|s| pages[s.0].blocks[s.1].rect[1] <= y + COL_TOL);
+            for &(j, m) in near.filter(|s| s.0 != i) {
+                let o = &pages[j].blocks[m];
+                if same_place(b, o) {
+                    let (mine, theirs) = (digit_runs(&b.text), digit_runs(&o.text));
+                    let varies = repeated[i][k].get_or_insert_with(|| vec![false; mine.len()]);
+                    for (n, d) in mine.iter().enumerate() {
+                        if theirs.get(n) != Some(d) {
+                            varies[n] = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pages
+        .iter()
+        .zip(repeated)
+        .map(|(p, rep)| {
+            let body: Vec<&Block> =
+                p.blocks.iter().zip(&rep).filter(|(b, r)| r.is_none() && upright(b.rotation) && !b.text.trim().is_empty()).map(|(b, _)| b).collect();
+            if body.is_empty() {
+                return vec![None; p.blocks.len()];
+            }
+            let top = body.iter().map(|b| b.rect[3]).fold(f64::MIN, f64::max);
+            let bottom = body.iter().map(|b| b.rect[1]).fold(f64::MAX, f64::min);
+            p.blocks
+                .iter()
+                .zip(rep)
+                .map(|(b, r)| {
+                    let varies = r?;
+                    if b.rect[1] >= top {
+                        Some(Furniture { header: true, varies })
+                    } else if b.rect[3] <= bottom {
+                        Some(Furniture { header: false, varies })
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// WHIQ (item 79): the distinct texts of the running header and footer lines (as their first page prints them).
+pub fn running_lines(pages: &[Page]) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    for (p, r) in pages.iter().zip(running(pages)) {
+        for (b, f) in p.blocks.iter().zip(r) {
+            if f.is_some() && !seen.iter().any(|t| running_key(t) == running_key(&b.text)) {
+                seen.push(b.text.split_whitespace().collect::<Vec<_>>().join(" "));
+            }
+        }
+    }
+    seen
+}
+
+/// WHIQ (item 79): `t` on the column lines `lines` (each of its own among them, within the agreed column tolerance): each cell
+/// spans the columns of `lines` between its own edges.
+fn regrid(t: &mut Table, lines: &[f64]) {
+    let own: Vec<f64> = t.cols.iter().copied().chain([t.rect[2]]).collect();
+    let at = |x: f64| lines.iter().position(|l| (l - x).abs() <= COL_TOL).unwrap_or(lines.len() - 1);
+    for row in &mut t.rows {
+        let mut col = 0usize;
+        for c in row.iter_mut() {
+            let end = (col + c.span.max(1)).min(own.len() - 1);
+            c.span = at(own[end]).saturating_sub(at(own[col])).max(1);
+            col = end;
+        }
+    }
+    t.cols = lines[..lines.len() - 1].to_vec();
+    t.rect[0] = lines[0];
+    t.rect[2] = lines[lines.len() - 1];
 }
 
 /// WHIQ (item 79): whether `b`, at the top of a page, goes on with `a`, at the foot of the page before: both read from their drawn

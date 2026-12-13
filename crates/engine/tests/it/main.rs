@@ -4,6 +4,7 @@ mod support {
     pub mod font_fixture;
 }
 
+mod dbg_rep;
 mod document_fonts;
 mod form_rotation;
 mod marked_content_isolation;

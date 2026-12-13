@@ -1,6 +1,6 @@
 use super::Zip;
 use super::as_html::esc;
-use super::layout::{Align, Image, Item, Page, Run, Table, body_size, items};
+use super::layout::{Align, COL_TOL, Furniture, Image, Item, Page, Run, Table, body_size, items_without, running};
 
 /// A colour's 8-bit sRGB components (NaN and out-of-range values clamp; NaN reads as 0).
 pub(crate) fn rgb8(c: [f64; 3]) -> [u8; 3] {
@@ -227,11 +227,11 @@ fn word_page_size(page: &Page) -> (i64, i64) {
     (twips(page.width), twips(page.height))
 }
 
-fn section(page: &Page) -> String {
+fn section(page: &Page, refs: &str) -> String {
     let (pw, ph) = word_page_size(page);
     let (mx, my) = ((pw / 8).min(1440), (ph / 8).min(1440));
     format!(
-        "<w:sectPr><w:type w:val=\"nextPage\"/><w:pgSz w:w=\"{pw}\" w:h=\"{ph}\"/><w:pgMar w:top=\"{my}\" w:right=\"{mx}\" w:bottom=\"{my}\" w:left=\"{mx}\" w:header=\"{}\" w:footer=\"{}\" w:gutter=\"0\"/></w:sectPr>",
+        "<w:sectPr>{refs}<w:type w:val=\"nextPage\"/><w:pgSz w:w=\"{pw}\" w:h=\"{ph}\"/><w:pgMar w:top=\"{my}\" w:right=\"{mx}\" w:bottom=\"{my}\" w:left=\"{mx}\" w:header=\"{}\" w:footer=\"{}\" w:gutter=\"0\"/></w:sectPr>",
         my / 2,
         my / 2
     )
@@ -258,6 +258,25 @@ pub fn docx(pages: &[Page], title: &str) -> Vec<u8> {
     // WHIQ (item 79): the document flows, as Acrobat's export with "Retain Flowing Text": the pages that flow are laid out
     // together (a table a page break cut is one table) with no break between them, a section for each run of pages of one size;
     // a page laid out with positioned shapes (turned text, text over artwork) keeps a page of its own.
+    // WHIQ (item 79): the running header and footer lines, out of the text and into Word's header and footer (Acrobat's way);
+    // each section's from its first page that has them, a section without them an empty one (Word would show the last's)
+    let marks = running(pages);
+    let mut furniture: Vec<(String, bool)> = Vec::new(); // (part's content, header)
+    let refs_of = |from: &[Page], marks: &[Vec<Option<Furniture>>], furniture: &mut Vec<(String, bool)>| -> String {
+        let mut refs = String::new();
+        for header in [true, false] {
+            let content = from.iter().zip(marks).find_map(|(p, m)| furniture_paragraphs(p, m, header)).unwrap_or_else(|| "<w:p/>".into());
+            let part = (content, header);
+            let n = furniture.iter().position(|f| *f == part).unwrap_or_else(|| {
+                furniture.push(part);
+                furniture.len() - 1
+            });
+            let kind = if header { "header" } else { "footer" };
+            refs.push_str(&format!("<w:{kind}Reference w:type=\"default\" r:id=\"rIdHf{}\"/>", n + 1));
+        }
+        refs
+    };
+    let any_running = marks.iter().flatten().any(Option::is_some);
     let mut i = 0usize;
     while i < pages.len() {
         let page = &pages[i];
@@ -275,10 +294,15 @@ pub fn docx(pages: &[Page], title: &str) -> Vec<u8> {
             // Word needs a paragraph between adjacent tables and after the last one in the body.
             let mut after_table = false;
             let mut any = false;
-            for it in items(run) {
+            for it in items_without(run, &marks[i..j]) {
                 match &it {
                     Item::Para(runs, lvl) => {
                         // Word's nine heading levels
+                        if *lvl > 9 {
+                            pdfcraft_geom::limits::hit("export.word_heading_levels", || {
+                                "headings deeper than Word's nine levels are Heading 9 in the Word file".into()
+                            });
+                        }
                         let heading = (*lvl > 0).then(|| format!("<w:pStyle w:val=\"Heading{}\"/>", (*lvl).min(9)));
                         // a bulleted or numbered line is an item of a Word list (the bullet or the number is the list's, not typed)
                         let marker = if *lvl == 0 { list_marker(runs) } else { None };
@@ -286,15 +310,17 @@ pub fn docx(pages: &[Page], title: &str) -> Vec<u8> {
                             let id = match kind {
                                 List::Bullet(c) => lists.iter().position(|l| *l == List::Bullet(c)),
                                 // the next number of the list before goes on with it; any other starts a list at its number
-                                List::Numbered(n, delim) => numbered
-                                    .filter(|&(id, last)| last.checked_add(1) == Some(n) && matches!(lists[id], List::Numbered(_, d) if d == delim))
+                                List::Numbered(n, delim, zero) => numbered
+                                    .filter(|&(id, last)| {
+                                        last.checked_add(1) == Some(n) && matches!(lists[id], List::Numbered(_, d, z) if d == delim && z == zero)
+                                    })
                                     .map(|(id, _)| id),
                             }
                             .unwrap_or_else(|| {
                                 lists.push(kind);
                                 lists.len() - 1
                             });
-                            if let List::Numbered(n, _) = kind {
+                            if let List::Numbered(n, _, _) = kind {
                                 numbered = Some((id, n));
                             }
                             format!("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"{}\"/></w:numPr>", id + 1)
@@ -353,14 +379,22 @@ pub fn docx(pages: &[Page], title: &str) -> Vec<u8> {
             }
             (j, page)
         };
-        // A section carries its first page's size; the last section must be a direct child of the body (OOXML 17.6.17).
+        // A section carries its first page's size; the last section must be a direct child of the body (OOXML 17.6.17). A
+        // positioned page draws its own header and footer lines: its section's are empty.
+        let refs = if !any_running {
+            String::new()
+        } else if positioned(page) {
+            refs_of(&[], &[], &mut furniture)
+        } else {
+            refs_of(&pages[i..run_end], &marks[i..run_end], &mut furniture)
+        };
         if run_end < pages.len() {
             body.push_str(&format!(
                 "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"20\" w:lineRule=\"exact\"/>{}</w:pPr></w:p>",
-                section(last_page)
+                section(last_page, &refs)
             ));
         } else {
-            body.push_str(&section(last_page));
+            body.push_str(&section(last_page, &refs));
         }
         i = run_end;
     }
@@ -381,6 +415,13 @@ xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawin
 <Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>\
 <Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/>",
     );
+    for (n, (_, header)) in furniture.iter().enumerate() {
+        let kind = if *header { "header" } else { "footer" };
+        types.push_str(&format!(
+            "<Override PartName=\"/word/hf{}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml\"/>",
+            n + 1
+        ));
+    }
     if !lists.is_empty() {
         types.push_str("<Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>");
     }
@@ -405,6 +446,13 @@ xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawin
     }
     if page_colour.is_some() {
         doc_rels.push_str("<Relationship Id=\"rIdSettings\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings\" Target=\"settings.xml\"/>");
+    }
+    for (n, (_, header)) in furniture.iter().enumerate() {
+        let kind = if *header { "header" } else { "footer" };
+        doc_rels.push_str(&format!(
+            "<Relationship Id=\"rIdHf{0}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}\" Target=\"hf{0}.xml\"/>",
+            n + 1
+        ));
     }
     if !lists.is_empty() {
         doc_rels.push_str("<Relationship Id=\"rIdNumbering\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering\" Target=\"numbering.xml\"/>");
@@ -434,6 +482,13 @@ xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawin
     if !lists.is_empty() {
         z.add("word/numbering.xml", numbering(&lists).as_bytes(), true);
     }
+    for (n, (content, header)) in furniture.iter().enumerate() {
+        let tag = if *header { "hdr" } else { "ftr" };
+        let part = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:{tag} xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">{content}</w:{tag}>"
+        );
+        z.add(&format!("word/hf{}.xml", n + 1), part.as_bytes(), true);
+    }
     if page_colour.is_some() {
         z.add("word/settings.xml", b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:displayBackgroundShape/></w:settings>", true);
     }
@@ -447,7 +502,8 @@ xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawin
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum List {
     Bullet(char),
-    Numbered(u64, char),
+    /// Its first number, the mark after it, and whether its numbers are written with a leading zero ("01.", Word's decimalZero).
+    Numbered(u64, char, bool),
 }
 
 /// WHIQ (item 79): a paragraph that is an item of a list — its first run a bullet or a dash, or a number and "." or ")", alone or
@@ -462,7 +518,12 @@ fn list_marker(runs: &[Run]) -> Option<(List, usize)> {
             let delim = t[digits..].chars().next().filter(|d| matches!(d, '.' | ')'))?;
             // a number Word cannot start a list at (above 32767, the largest its "Set Numbering Value" takes) stays typed text
             let n: u64 = t[..digits].parse().ok().filter(|n| *n <= 32767)?;
-            (List::Numbered(n, delim), &t[digits + 1..])
+            // "01." is Word's numbering with a leading zero; a longer one ("001.") Word has no numbering for: typed text
+            let zero = digits > 1 && t.starts_with('0');
+            if zero && digits > 2 {
+                return None;
+            }
+            (List::Numbered(n, delim, zero), &t[digits + 1..])
         }
         _ => return None,
     };
@@ -505,7 +566,7 @@ fn numbering(lists: &[List]) -> String {
                     _ => "",
                 },
             ),
-            List::Numbered(n, delim) => (n, "decimal", format!("%1{delim}"), ""),
+            List::Numbered(n, delim, zero) => (n, if zero { "decimalZero" } else { "decimal" }, format!("%1{delim}"), ""),
         };
         s.push_str(&format!(
             "<w:abstractNum w:abstractNumId=\"{i}\"><w:multiLevelType w:val=\"singleLevel\"/><w:lvl w:ilvl=\"0\"><w:start w:val=\"{start}\"/><w:numFmt w:val=\"{format}\"/><w:lvlText w:val=\"{text}\"/><w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr>{font}</w:lvl></w:abstractNum>"
@@ -516,4 +577,81 @@ fn numbering(lists: &[List]) -> String {
     }
     s.push_str("</w:numbering>");
     s
+}
+
+/// WHIQ (item 79): a page's running header (`header`) or footer lines as Word's header or footer paragraphs: a paragraph a line, its
+/// texts at the left, the middle or the right (Word's centre and right tab stops of the text width), a page number (a digit run
+/// that differs from page to page) as Word's PAGE field. `None` when the page has none.
+fn furniture_paragraphs(page: &Page, marks: &[Option<Furniture>], header: bool) -> Option<String> {
+    let mut lines: Vec<Vec<(&crate::layout::Block, &Furniture)>> = Vec::new();
+    let mut mine: Vec<(&crate::layout::Block, &Furniture)> =
+        page.blocks.iter().zip(marks).filter_map(|(b, m)| m.as_ref().filter(|f| f.header == header).map(|f| (b, f))).collect();
+    if mine.is_empty() {
+        return None;
+    }
+    mine.sort_by(|a, b| b.0.rect[1].total_cmp(&a.0.rect[1]).then(a.0.rect[0].total_cmp(&b.0.rect[0])));
+    for m in mine {
+        match lines.last_mut() {
+            Some(l) if (l[0].0.rect[1] - m.0.rect[1]).abs() <= COL_TOL => l.push(m),
+            _ => lines.push(vec![m]),
+        }
+    }
+    let (pw, _) = word_page_size(page);
+    let text_w = pw - 2 * (pw / 8).min(1440);
+    let middle = page.width / 2.0;
+    let mut out = String::new();
+    for mut line in lines {
+        line.sort_by(|a, b| a.0.rect[0].total_cmp(&b.0.rect[0]));
+        out.push_str(&format!(
+            "<w:p><w:pPr><w:tabs><w:tab w:val=\"center\" w:pos=\"{}\"/><w:tab w:val=\"right\" w:pos=\"{text_w}\"/></w:tabs><w:spacing w:after=\"0\"/></w:pPr>",
+            text_w / 2
+        ));
+        // 0 left, 1 middle, 2 right
+        let mut at = 0u8;
+        let mut last: Option<u8> = None;
+        for (b, f) in line {
+            let place = if ((b.rect[0] + b.rect[2]) / 2.0 - middle).abs() <= COL_TOL {
+                1
+            } else if b.rect[0] > middle {
+                2
+            } else {
+                0
+            };
+            while at < place {
+                out.push_str("<w:r><w:tab/></w:r>");
+                at += 1;
+            }
+            // two texts at one place: a word space between them
+            if last == Some(place) {
+                out.push_str(&run_xml(" ", b.size, b.bold, b.italic, b.color));
+            }
+            last = Some(place);
+            // the text, its page number Word's own
+            let text = b.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let mut rest = text.as_str();
+            let mut n = 0usize;
+            while !rest.is_empty() {
+                let start = rest.find(|c: char| c.is_ascii_digit()).unwrap_or(rest.len());
+                if start > 0 {
+                    out.push_str(&run_xml(&rest[..start], b.size, b.bold, b.italic, b.color));
+                }
+                rest = &rest[start..];
+                if rest.is_empty() {
+                    break;
+                }
+                let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+                let digits = &rest[..end];
+                let run = run_xml(digits, b.size, b.bold, b.italic, b.color);
+                if f.varies.get(n).copied().unwrap_or(false) {
+                    out.push_str(&format!("<w:fldSimple w:instr=\" PAGE \">{run}</w:fldSimple>"));
+                } else {
+                    out.push_str(&run);
+                }
+                n += 1;
+                rest = &rest[end..];
+            }
+        }
+        out.push_str("</w:p>");
+    }
+    Some(out)
 }

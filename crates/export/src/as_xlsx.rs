@@ -36,8 +36,11 @@ pub struct Workbook {
     pub text_left_out: usize,
     /// Cells longer than a cell holds (Excel's 32,767 characters): their text goes on in the cells below.
     pub long_cells: usize,
-    /// Worksheets longer than a worksheet holds (Excel's 1,048,576 rows): they go on in a worksheet named "… (2)".
-    pub continued: Vec<String>,
+    /// Figures with more digits than Excel keeps (15): text, so that no digit is lost.
+    pub long_figures: usize,
+    /// Worksheets longer than a worksheet holds (Excel's 1,048,576 rows): each one's name and those of the worksheets it goes
+    /// on in.
+    pub continued: Vec<(String, Vec<String>)>,
 }
 
 /// Excel's most characters in a cell (its specification's limit): a longer text goes on in the cells below, and the answer says so.
@@ -56,6 +59,8 @@ enum Figure {
     /// A figure whose one separator reads either way ("1,234": a thousand, or one and a bit), when the decimal separator is not
     /// known.
     Either,
+    /// A figure with more digits than Excel keeps (an account or reference number): text, so that no digit is lost; counted.
+    Long,
     Text,
 }
 
@@ -138,21 +143,21 @@ fn figure(text: &str, decimal: Option<char>) -> Figure {
         return Figure::Text;
     }
     let digits: String = groups.concat();
-    // an item code ("007") is text, as a reference with more digits than Excel keeps
-    if (digits.len() > 1 && digits.starts_with('0') && !grouped && frac.is_none())
-        || digits.trim_start_matches('0').len() + frac.map_or(0, str::len) > DIGITS
-    {
+    // an item code ("007") is text
+    if digits.len() > 1 && digits.starts_with('0') && !grouped && frac.is_none() {
         return Figure::Text;
     }
+    if digits.trim_start_matches('0').len() + frac.map_or(0, str::len) > DIGITS {
+        return Figure::Long;
+    }
     let places = frac.map_or(0, str::len);
-    let Ok(mut value) = format!("{}.{}", if digits.is_empty() { "0" } else { &digits }, frac.unwrap_or("0")).parse::<f64>() else {
+    // a percentage read as its hundredth in one step ("0.07%" is 0.0007, not 0.07 / 100 with a float's last-digit noise)
+    let whole = if digits.is_empty() { "0" } else { &digits };
+    let Ok(mut value) = format!("{whole}.{}e{}", frac.unwrap_or("0"), if percent { "-2" } else { "0" }).parse::<f64>() else {
         return Figure::Text;
     };
     if negative {
         value = -value;
-    }
-    if percent {
-        value /= 100.0;
     }
     // shown as the PDF shows it: its grouping, its decimal places, its percent sign, its brackets
     let mut shown = String::from(if grouped { "#,##0" } else { "0" });
@@ -165,6 +170,9 @@ fn figure(text: &str, decimal: Option<char>) -> Figure {
     }
     if bracketed {
         shown = format!("{shown};({shown})");
+    } else if t.starts_with('+') {
+        // a sign the PDF prints on a positive figure is shown
+        shown = format!("+{shown};-{shown};{shown}");
     }
     let shown = if shown == "0" { String::new() } else { shown };
     Figure::Number(value, shown)
@@ -173,7 +181,8 @@ fn figure(text: &str, decimal: Option<char>) -> Figure {
 /// The decimal separator the document's own figures show: the one every figure that can only be read one way shows (`None` when
 /// none does, or they show both).
 fn document_decimal(cells: &[&str]) -> Option<char> {
-    let mut seen = cells.iter().filter_map(|t| figure_core(t).and_then(shows_decimal));
+    // only a figure read as one with it ("1.1.1", an item's number, and "12.05.2026", a date, show nothing)
+    let mut seen = cells.iter().filter_map(|t| figure_core(t).and_then(shows_decimal).filter(|c| matches!(figure(t, Some(*c)), Figure::Number(..))));
     let first = seen.next()?;
     seen.all(|c| c == first).then_some(first)
 }
@@ -201,23 +210,26 @@ struct Looks {
 }
 
 impl Looks {
+    /// The looks with Excel's Normal first (look 0; a workbook's styles hold it even when no cell is written).
+    fn new() -> Self {
+        let mut looks = Looks::default();
+        let normal = Look {
+            format: String::new(),
+            half_points: 22,
+            bold: false,
+            italic: false,
+            color: None,
+            fill: None,
+            border: false,
+            align: 0,
+            wrap: false,
+        };
+        looks.index.insert(normal.clone(), 0);
+        looks.all.push(normal);
+        looks
+    }
+
     fn of(&mut self, look: Look) -> usize {
-        // the first look (0) is Excel's Normal
-        if self.all.is_empty() {
-            let normal = Look {
-                format: String::new(),
-                half_points: 22,
-                bold: false,
-                italic: false,
-                color: None,
-                fill: None,
-                border: false,
-                align: 0,
-                wrap: false,
-            };
-            self.index.insert(normal.clone(), 0);
-            self.all.push(normal);
-        }
         if let Some(i) = self.index.get(&look) {
             return *i;
         }
@@ -442,6 +454,8 @@ impl Builder {
                     out.push((*col, v, *style));
                     if *span > 1 && k == 0 {
                         sheet.merges.push((first, *col, col + span - 1));
+                        // every cell of a merged range carries its look: Excel draws the range's borders and fill from them all
+                        out.extend((col + 1..col + span).map(|c| (c, Value::Text(String::new()), *style)));
                     }
                 }
                 sheet.rows.push(out);
@@ -456,6 +470,10 @@ impl Builder {
             Figure::Either => {
                 self.report.ambiguous += 1;
                 self.report.ambiguous_first.get_or_insert_with(|| c.text.trim().to_string());
+                (Value::Text(c.text.clone()), String::new())
+            }
+            Figure::Long => {
+                self.report.long_figures += 1;
                 (Value::Text(c.text.clone()), String::new())
             }
             Figure::Text => (Value::Text(c.text.clone()), String::new()),
@@ -523,7 +541,7 @@ pub fn xlsx(pages: &[Page], sheets: Sheets, decimal: Option<char>, title: &str) 
         texts.extend(per_page.iter().flat_map(|(_, its)| cell_texts(its)));
         document_decimal(&texts)
     });
-    let mut b = Builder { sheets: Vec::new(), looks: Looks::default(), decimal, report: Workbook { decimal, ..Workbook::default() } };
+    let mut b = Builder { sheets: Vec::new(), looks: Looks::new(), decimal, report: Workbook { decimal, ..Workbook::default() } };
     match sheets {
         Sheets::Table => {
             let mut n = 0;
@@ -556,7 +574,6 @@ pub fn xlsx(pages: &[Page], sheets: Sheets, decimal: Option<char>, title: &str) 
     }
     // a worksheet longer than Excel's rows goes on in another
     let (mut sheets_out, continued) = split_long(b.sheets, SHEET_ROWS);
-    report.continued = continued;
     // each worksheet's name its own (a page asked for twice, a worksheet continued): Excel refuses a workbook with two of one name
     let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
     for s in &mut sheets_out {
@@ -568,25 +585,24 @@ pub fn xlsx(pages: &[Page], sheets: Sheets, decimal: Option<char>, title: &str) 
         }
     }
     report.sheets = sheets_out.iter().map(|s| s.name.clone()).collect();
+    report.continued = continued.iter().map(|&(at, parts)| (report.sheets[at].clone(), report.sheets[at + 1..at + parts].to_vec())).collect();
     report.bytes = package(&sheets_out, &b.looks, title);
     report
 }
 
-/// The worksheets with each one longer than `limit` rows split into worksheets of `limit` rows, named "… (2)", "… (3)" …; and the
-/// names of the worksheets split.
-fn split_long(sheets: Vec<Sheet>, limit: usize) -> (Vec<Sheet>, Vec<String>) {
+/// The worksheets with each one longer than `limit` rows split into worksheets of `limit` rows, named "… (2)", "… (3)" …; and, for
+/// each one split, where its first part is and how many parts it has.
+fn split_long(sheets: Vec<Sheet>, limit: usize) -> (Vec<Sheet>, Vec<(usize, usize)>) {
     let mut out: Vec<Sheet> = Vec::new();
     let mut continued = Vec::new();
     for mut sheet in sheets {
         let base = sheet.name.clone();
+        let first = out.len();
         let mut part = 1;
         while sheet.rows.len() > limit {
             let rest = sheet.rows.split_off(limit);
             let (keep, moved): (Vec<_>, Vec<_>) = sheet.merges.into_iter().partition(|m| m.0 < limit);
             part += 1;
-            if part == 2 {
-                continued.push(base.clone());
-            }
             let next = Sheet {
                 name: format!("{base} ({part})"),
                 rows: rest,
@@ -598,6 +614,9 @@ fn split_long(sheets: Vec<Sheet>, limit: usize) -> (Vec<Sheet>, Vec<String>) {
             sheet = next;
         }
         out.push(sheet);
+        if part > 1 {
+            continued.push((first, part));
+        }
     }
     (out, continued)
 }
@@ -729,7 +748,7 @@ mod figure_tests {
         assert_eq!(names, ["Sheet1", "Sheet1 (2)", "Sheet1 (3)", "Table 2"]);
         assert_eq!(out.iter().map(|s| s.rows.len()).collect::<Vec<_>>(), [2, 2, 1, 2]);
         assert_eq!((out[0].merges.clone(), out[1].merges.clone()), (vec![(0, 0, 1)], vec![(1, 0, 1)]));
-        assert_eq!(continued, ["Sheet1"]);
+        assert_eq!(continued, [(0, 3)]);
         assert!(matches!(out[2].rows[0][0].1, Value::Number(n) if n == 4.0));
     }
 
@@ -751,10 +770,19 @@ mod figure_tests {
         assert_eq!(num("1,234", Some(',')), (1.234, "0.000".into()));
         // a figure only the other way is no figure of this document
         assert_eq!(figure("12,5", Some('.')), Figure::Text);
-        // text: an item code, a reference longer than Excel keeps, a date, words, a currency amount
-        for t in ["007", "1234567890123456", "2027-05-02", "C.01.1", "Item 4", "€39,830,000", "1,23,4", ""] {
+        // text: an item code, a date, words, a currency amount, an item's number
+        for t in ["007", "2027-05-02", "C.01.1", "Item 4", "€39,830,000", "1,23,4", "", "1.1.1", "12.05.2026"] {
             assert_eq!(figure(t, Some('.')), Figure::Text, "{t}");
         }
+        // more digits than Excel keeps: text, counted
+        assert_eq!(figure("1234567890123456", Some('.')), Figure::Long);
+        // a sign on a positive figure is shown; a percentage is its exact hundredth
+        assert_eq!(num("+5", None), (5.0, "+0;-0;0".into()));
+        assert_eq!(num("0.07%", None), (0.0007, "0.00%".into()));
+        assert_eq!(num("1.1%", None), (0.011, "0.0%".into()));
+        // an item's number or a date settles nothing: with them and "12,000" alone, the separator stays unknown
+        assert_eq!(document_decimal(&["1.1.1", "1.1.2", "12.05.2026", "12,000", "1,500"]), None);
+        assert_eq!(document_decimal(&["1.1.1", "12,000", "4,850.50"]), Some('.'));
         assert_eq!(document_decimal(&["1,234.50", "Item", "12"]), Some('.'));
         assert_eq!(document_decimal(&["1,234", "12"]), None);
         assert_eq!(document_decimal(&["1,234.50", "1.234,50"]), None);

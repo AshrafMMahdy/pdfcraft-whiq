@@ -74,6 +74,11 @@ table{{border-collapse:collapse;margin:1em 0}}td,th{{border:1px solid #999;paddi
                     0 => s.push_str(&format!("<p{style}>{t}</p>\n")),
                     // HTML has six heading levels, as Markdown: a deeper outline level is a sixth-level heading
                     l => {
+                        if l > crate::as_markdown::MAX_HEADING {
+                            pdfcraft_geom::limits::hit("export.html_heading_levels", || {
+                                "headings deeper than HTML's six levels are sixth-level headings".into()
+                            });
+                        }
                         let l = l.min(crate::as_markdown::MAX_HEADING);
                         s.push_str(&format!("<h{l}{style}>{t}</h{l}>\n"))
                     }

@@ -2117,3 +2117,115 @@ fn rtf_keeps_cell_alignment_and_right_to_left_paragraphs() {
     assert_eq!((r.matches("\\intbl\\qc").count(), r.matches("\\intbl\\qr").count()), (3, 3), "{r}");
     assert_eq!(r.matches("\\pard\\rtlpar\\qr").count(), 1, "{r}");
 }
+
+/// WHIQ (item 79, blind review): the per-page read keeps each page its own though the export joins a table over the break; a page
+/// that does not follow in the document joins nothing; parts whose column lines differ are put on one grid of columns.
+#[test]
+fn the_read_keeps_its_pages_and_only_following_pages_join() {
+    let pages = bill_pages();
+    let md = markdown_pages(&pages);
+    assert_eq!(md.len(), 2, "{md:?}");
+    assert!(md[0].contains("| 2 | 16 |") && !md[0].contains("| 3 |") && md[1].contains("| 3 | 2.5 | 12% |"), "{md:?}");
+    // a page that is page 6 of the document: not joined (it has three rows, a table of its own)
+    let [first, _] = bill_pages();
+    let cols = [52.0, 102.0, 202.0];
+    let mut words = row_words(["3", "2.5", "12%"], cols, 735.0, 0);
+    words.extend(row_words(["4", "1", "8"], cols, 715.0, 1));
+    words.extend(row_words(["5", "2", "9"], cols, 695.0, 2));
+    let far = Page {
+        number: 5,
+        width: 612.0,
+        height: 792.0,
+        words,
+        rules: grid_rules(&[50.0, 100.0, 200.0, 300.0], &[750.0, 730.0, 710.0, 690.0]),
+        ..Default::default()
+    };
+    assert_eq!(xlsx(&[first.clone(), far], Sheets::Table, None, "T").sheets, ["Table 1", "Table 2"]);
+    // the next page's last row splits the second column at 150: the first page's rows span it, the columns stay aligned
+    let cols = [52.0, 102.0, 202.0];
+    let mut words = row_words(["3", "2.5", "30"], cols, 735.0, 0);
+    words.extend([
+        word("Total", 52.0, 715.0, 80.0, 725.0, 1),
+        word("x", 102.0, 715.0, 110.0, 725.0, 1),
+        word("y", 152.0, 715.0, 160.0, 725.0, 1),
+        word("99", 202.0, 715.0, 215.0, 725.0, 1),
+    ]);
+    let mut rules = grid_rules(&[50.0, 100.0, 200.0, 300.0], &[750.0, 730.0, 710.0]);
+    rules.push([150.0, 710.0, 150.0, 730.0]);
+    let next = Page { number: 1, width: 612.0, height: 792.0, words, rules, ..Default::default() };
+    let w = xlsx(&[first, next], Sheets::Table, None, "T");
+    assert_eq!(w.sheets, ["Table 1"]);
+    let sheet = part(&w.bytes, "xl/worksheets/sheet1.xml");
+    let cells = sheet_cells(&sheet);
+    let at = |r: &str| cells.iter().find(|c| c.0 == r).map(|c| c.1.clone()).unwrap_or_default();
+    // Amount in column D on every row (the Qty cells of the first page span B:C)
+    assert_eq!((at("D2"), at("D4"), at("D5"), at("C5")), ("=4850.5".to_string(), "=30".to_string(), "=99".to_string(), "y".to_string()), "{cells:?}");
+    assert!(sheet.contains("<mergeCell ref=\"B2:C2\"/>"), "{sheet}");
+}
+
+/// WHIQ (item 79, blind review): a workbook's styles hold Excel's Normal even when no cell is written; a merged range's every
+/// cell carries its look (Excel draws the range's borders from them all).
+#[test]
+fn a_workbook_styles_every_cell_of_a_merged_range() {
+    let blank = Page { width: 612.0, height: 792.0, ..Default::default() };
+    let styles = part(&xlsx(std::slice::from_ref(&blank), Sheets::Page, None, "B").bytes, "xl/styles.xml");
+    assert!(styles.contains("<cellXfs count=\"1\"><xf "), "{styles}");
+    let mut rules: Vec<[f64; 4]> = [50.0, 350.0].iter().map(|&x| [x, 640.0, x, 720.0]).collect();
+    rules.extend([150.0, 250.0].iter().map(|&x| [x, 640.0, x, 700.0]));
+    rules.extend([720.0, 700.0, 680.0, 660.0, 640.0].iter().map(|&y| [50.0, y, 350.0, y]));
+    let mut words = vec![word("Schedule", 180.0, 705.0, 220.0, 715.0, 0)];
+    words.extend(row_words(["a", "b", "c"], [52.0, 152.0, 252.0], 685.0, 1));
+    words.extend(row_words(["d", "e", "f"], [52.0, 152.0, 252.0], 665.0, 2));
+    words.extend(row_words(["g", "h", "i"], [52.0, 152.0, 252.0], 645.0, 3));
+    let p = Page { width: 612.0, height: 792.0, words, rules, ..Default::default() };
+    let w = xlsx(std::slice::from_ref(&p), Sheets::Table, None, "T");
+    let cells = sheet_cells(&part(&w.bytes, "xl/worksheets/sheet1.xml"));
+    let style = |r: &str| cells.iter().find(|c| c.0 == r).map(|c| c.2);
+    assert!(style("A1").is_some() && style("A1") == style("B1") && style("B1") == style("C1"), "{cells:?}");
+}
+
+/// WHIQ (item 79, blind review): a running header and footer (repeated at the same place on each page, the page number aside) are
+/// out of the flowing text — in Word's header and footer, the page number Word's PAGE field — so a sentence the page break cut is
+/// one paragraph and a table the break cut is one table; the per-page read keeps them.
+#[test]
+fn running_headers_and_footers_leave_the_flowing_text() {
+    let page = |n: usize, body: Vec<Block>| {
+        let mut blocks = vec![line("Project X - Specification", 72.0, 230.0, 760.0)];
+        blocks.extend(body);
+        blocks.push(line(&format!("Page {} of 2", n + 1), 280.0, 332.0, 40.0));
+        Page { number: n, width: 612.0, height: 792.0, blocks, ..Page::default() }
+    };
+    let pages = [
+        page(0, vec![line("The slab is poured in one go and left to cure for seven days before the", 72.0, 540.0, 700.0)]),
+        page(1, vec![line("formwork is struck.", 72.0, 200.0, 740.0), line("Rent is paid monthly.", 72.0, 200.0, 700.0)]),
+    ];
+    assert_eq!(running_lines(&pages), ["Project X - Specification", "Page 1 of 2"]);
+    let file = docx(&pages, "T");
+    let xml = part(&file, "word/document.xml");
+    let paras: Vec<String> = word_paragraphs(&xml).into_iter().map(|r| r.into_iter().map(|(t, _)| t).collect()).collect();
+    assert_eq!(paras, ["The slab is poured in one go and left to cure for seven days before the formwork is struck.", "Rent is paid monthly."]);
+    assert!(
+        xml.contains("<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdHf1\"/><w:footerReference w:type=\"default\" r:id=\"rIdHf2\"/>"),
+        "{xml}"
+    );
+    let header = part(&file, "word/hf1.xml");
+    let footer = part(&file, "word/hf2.xml");
+    assert!(header.starts_with("<?xml") && header.contains("<w:hdr ") && header.contains("Project X - Specification"), "{header}");
+    assert!(footer.contains("<w:ftr ") && footer.contains("<w:fldSimple w:instr=\" PAGE \">") && footer.contains(">Page </w:t>"), "{footer}");
+    assert!(footer.contains(">2</w:t>") && footer.contains("<w:tab/>"), "the total stays as printed, the line in the middle: {footer}");
+    let types = part(&file, "[Content_Types].xml");
+    assert!(types.contains("/word/hf1.xml") && types.contains("wordprocessingml.header+xml") && types.contains("wordprocessingml.footer+xml"));
+    // the other flowing formats leave them out; the per-page read keeps them
+    let md = markdown(&pages);
+    assert!(!md.contains("Page 1 of 2") && !md.contains("Project X") && md.contains("before the formwork is struck."), "{md}");
+    let read = markdown_pages(&pages);
+    assert!(read[0].contains("Page 1 of 2") && read[1].contains("Project X"), "{read:?}");
+    // a table the break cut, a footer under it and a header over the next part: one table
+    let [mut first, mut next] = bill_pages();
+    first.blocks.push(line("Page 1 of 2", 280.0, 332.0, 40.0));
+    first.blocks.push(line("Bill No. 3", 72.0, 150.0, 770.0));
+    next.blocks =
+        vec![line("Bill No. 3", 72.0, 150.0, 770.0), line("Page 2 of 2", 280.0, 332.0, 40.0), line("Total carried to summary", 50.0, 250.0, 600.0)];
+    assert_eq!(xlsx(&[first.clone(), next.clone()], Sheets::Table, None, "T").sheets, ["Table 1"]);
+    assert_eq!(part(&docx(&[first, next], "T"), "word/document.xml").matches("<w:tbl>").count(), 1);
+}

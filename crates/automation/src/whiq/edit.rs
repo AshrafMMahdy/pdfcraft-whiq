@@ -264,8 +264,8 @@ pub fn batch(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
                 params.remove("ocr");
                 let bare = bare_pages(e, id, &pages)?;
                 let mut v = run_op(e, id, &raw, params, ctx)?;
-                // the export's own notes (a workbook's cells left as text …) first, this layer's after them
-                let mut notes = notes_of(&v);
+                // this layer's notes, then the export's own (a workbook's cells left as text …)
+                let mut notes = Vec::new();
                 if !bare.is_empty() {
                     let (n, have, their) = if bare.len() == 1 { ("page", "has", "its") } else { ("pages", "have", "their") };
                     notes.push(if mode == "off" {
@@ -284,6 +284,7 @@ pub fn batch(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
                 if mode == "force" {
                     notes.push("ocr: \"force\" was not run (a batch exports the document as it stands): put ocr {skip_text_pages: false} before the export in the batch, or export with execute".into());
                 }
+                notes.extend(notes_of(&v));
                 if !notes.is_empty() {
                     v["notes"] = json!(notes);
                 }
@@ -373,7 +374,8 @@ fn export_args(e: &mut Engine, id: u64, params: &Map<String, Value>) -> Res<(Str
         ));
     }
     // a workbook's layout and decimal separator (item 79), checked now: a refusal after a long OCR run would cost the run
-    let text = |k: &str| params.get(k).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
+    // (null is not sent, as for every parameter)
+    let text = |k: &str| params.get(k).filter(|v| !v.is_null()).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
     let (sheets, decimal) = (text("sheets"), text("decimal"));
     crate::a11y::workbook_args(&ext, sheets.as_deref(), decimal.as_deref()).map_err(|err| classify(&err.to_string(), "doc_export_office"))?;
     // where it will be written, checked now (a refusal after a long OCR run would cost the run): as the write does it
@@ -492,8 +494,8 @@ fn export_office(e: &mut Engine, id: u64, a: &Map<String, Value>, mut params: Ma
     if let Some(o) = v.as_object_mut() {
         o.insert("document".into(), json!(handle(id)));
     }
-    // the export's own notes (a workbook's cells left as text …) first, the OCR's after them
-    let mut notes: Vec<String> = notes_of(&v);
+    // the OCR's notes, then the export's own (a workbook's cells left as text …)
+    let mut notes: Vec<String> = Vec::new();
     let results: Vec<Value> = ocr_result.get("pages").and_then(Value::as_array).cloned().unwrap_or_default();
     // the pages OCR read: those where it found words, those where it found none, and (force) those whose text layer already held
     // every word it read
@@ -565,6 +567,7 @@ fn export_office(e: &mut Engine, id: u64, a: &Map<String, Value>, mut params: Ma
         notes.push(not_put_back.into());
         v["rolled_back"] = json!(false);
     }
+    notes.extend(notes_of(&v));
     if !notes.is_empty() {
         v["notes"] = json!(notes);
     }

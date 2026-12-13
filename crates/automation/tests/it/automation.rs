@@ -7818,6 +7818,21 @@ fn exporting_to_a_workbook_lays_it_out_as_asked() {
     let out = ok(&mut a, "doc_export_office", json!({ "doc": doc, "path": "all.xlsx", "sheets": "document" }));
     assert!(out.get("notes").is_none(), "{out}");
     assert!(word_part(&dir.join("all.xlsx"), "xl/worksheets/sheet1.xml").contains(">Bill of quantities</t>"));
+    // null is not sent: a .docx with sheets null exports; the Word answer says where its headings came from
+    let out = ok(&mut a, "doc_export_office", json!({ "doc": doc, "path": "bill.docx", "sheets": null, "decimal": null }));
+    assert_eq!(out["headings_from"], json!("type sizes"), "{out}");
+    // a figure that reads either way stays text, said; no table with sheets "table": refused, nothing written
+    let either = "BT /F1 10 Tf 74 706 Td (Qty) Tj ET BT /F1 10 Tf 174 706 Td (Amount) Tj ET\n\
+BT /F1 10 Tf 74 686 Td (1) Tj ET BT /F1 10 Tf 174 686 Td (1,234) Tj ET\nBT /F1 10 Tf 74 666 Td (2) Tj ET BT /F1 10 Tf 174 666 Td (18,000) Tj ET\n\
+0 G 72 660 m 72 720 l S 172 660 m 172 720 l S 372 660 m 372 720 l S 72 720 m 372 720 l S 72 700 m 372 700 l S 72 680 m 372 680 l S 72 660 m 372 660 l S";
+    std::fs::write(dir.join("either.pdf"), standard_fonts_pdf(either, &[("Helvetica", None)])).unwrap();
+    let doc2 = ok(&mut a, "doc_open", json!({ "path": "either.pdf" }))["doc"].as_u64().unwrap();
+    let out = ok(&mut a, "doc_export_office", json!({ "doc": doc2, "path": "either.xlsx", "sheets": "table" }));
+    assert!(out["notes"].to_string().contains("2 cells (such as \\\"1,234\\\") stayed text"), "{out}");
+    std::fs::write(dir.join("words.pdf"), standard_fonts_pdf("BT /F1 12 Tf 72 740 Td (Notes only) Tj ET", &[("Helvetica", None)])).unwrap();
+    let doc3 = ok(&mut a, "doc_open", json!({ "path": "words.pdf" }))["doc"].as_u64().unwrap();
+    let e = err(&mut a, "doc_export_office", json!({ "doc": doc3, "path": "words.xlsx", "sheets": "table" })).to_string();
+    assert!(e.contains("the pages hold no table") && !dir.join("words.xlsx").exists(), "{e}");
 }
 
 /// Hundreds of calculations run on opening and again after a change through the tools. The
