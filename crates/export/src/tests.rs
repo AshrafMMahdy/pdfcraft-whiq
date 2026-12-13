@@ -1372,7 +1372,14 @@ fn a_grid_that_draws_only_its_columns_or_only_its_header_is_left_to_the_text_lay
         rules: grid_rules(&[50.0, 150.0, 250.0, 350.0], &[700.0, 640.0]),
         ..Default::default()
     };
-    assert!(layout::ruled_tables(&p).is_empty());
+    // one band: a single ruled row, a table only beside a table with the same columns on the page before or after
+    assert!(layout::pages_tables(std::slice::from_ref(&p))[0].0.is_empty());
+    // a header line over it: the body band, every cell holding its lines side by side, is not one row
+    let mut with_header = p.clone();
+    with_header.rules.push([50.0, 670.0, 350.0, 670.0]);
+    with_header.words.retain(|w| w.rect[1] < 670.0);
+    with_header.words.extend(row_words(["Item", "Name", "Qty"], [52.0, 152.0, 252.0], 685.0, 9));
+    assert!(layout::ruled_tables(&with_header).is_empty());
     // rows ruled, but the inner column lines drawn in the header band only
     let ys = [700.0, 677.0, 657.0, 642.0, 620.0];
     let mut rules: Vec<[f64; 4]> = ys.iter().map(|&y| [50.0, y, 350.0, y]).collect();
@@ -1409,6 +1416,7 @@ fn a_drawn_tables_row_carried_onto_the_next_page_is_read_as_a_row() {
     words.extend(row_words(["2", "Cure", "9"], [52.0, 102.0, 202.0], 645.0, 2));
     let first = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &[700.0, 680.0, 660.0, 640.0]), ..Default::default() };
     let carried = Page {
+        number: 1,
         width: 612.0,
         height: 792.0,
         words: row_words(["3", "Strip", "2"], [52.0, 102.0, 202.0], 735.0, 0),
@@ -1470,4 +1478,81 @@ fn a_cells_lines_set_close_together_stay_in_their_order() {
     let p = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &[700.0, 675.0, 660.0, 640.0]), ..Default::default() };
     let t = layout::ruled_tables(&p);
     assert_eq!(texts(&t[0].table)[0], ["Item", "Time for Completion (months)", "Area m2"]);
+}
+
+#[test]
+fn a_header_whose_cells_all_wrap_is_a_header() {
+    // every header cell on two lines: "Item / No." | "Description / of work" | "Amount / (EUR)"
+    let xs = [50.0, 100.0, 200.0, 300.0];
+    let mut words = vec![
+        word("Item", 52.0, 690.0, 70.0, 697.0, 0),
+        word("No.", 52.0, 682.0, 66.0, 689.0, 1),
+        word("Description", 102.0, 690.0, 150.0, 697.0, 0),
+        word("of", 102.0, 682.0, 110.0, 689.0, 1),
+        word("work", 112.0, 682.0, 130.0, 689.0, 1),
+        word("Amount", 202.0, 690.0, 240.0, 697.0, 0),
+        word("(EUR)", 202.0, 682.0, 230.0, 689.0, 1),
+    ];
+    words.extend(row_words(["1", "Pour", "400"], [52.0, 102.0, 202.0], 665.0, 2));
+    words.extend(row_words(["2", "Cure", "900"], [52.0, 102.0, 202.0], 645.0, 3));
+    let p = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &[700.0, 678.0, 660.0, 640.0]), ..Default::default() };
+    let t = layout::ruled_tables(&p);
+    assert_eq!(t.len(), 1);
+    assert_eq!(texts(&t[0].table), [["Item No.", "Description of work", "Amount (EUR)"], ["1", "Pour", "400"], ["2", "Cure", "900"]]);
+}
+
+#[test]
+fn a_note_beside_a_table_that_starts_inside_its_edge_stays_a_paragraph() {
+    let xs = [50.0, 100.0, 200.0, 300.0];
+    let mut words = row_words(["Item", "Note", "Qty"], [52.0, 102.0, 202.0], 685.0, 0);
+    words.extend(row_words(["1", "Pour", "4"], [52.0, 102.0, 202.0], 665.0, 1));
+    words.extend(row_words(["2", "Cure", "9"], [52.0, 102.0, 202.0], 645.0, 2));
+    // a margin note of its own line, from 4 pt inside the right border out into the margin
+    words.push(word("Revised", 296.0, 655.0, 340.0, 663.0, 3));
+    words.push(word("12/03", 342.0, 655.0, 370.0, 663.0, 3));
+    let blocks = vec![
+        block("Item Note Qty", 52.0, 685.0, 212.0, 695.0),
+        block("1 Pour 4", 52.0, 665.0, 212.0, 675.0),
+        block("2 Cure 9", 52.0, 645.0, 212.0, 655.0),
+        block("Revised 12/03", 296.0, 655.0, 370.0, 663.0),
+    ];
+    let p = Page { width: 612.0, height: 792.0, blocks, words, rules: grid_rules(&xs, &[700.0, 680.0, 660.0, 640.0]), ..Default::default() };
+    let md = markdown(&[p]);
+    assert!(md.contains("| 2 | Cure | 9 |"), "{md}");
+    assert!(md.contains("Revised 12/03"), "the note is kept: {md}");
+}
+
+#[test]
+fn an_ocr_word_read_across_a_border_is_parted_there_and_a_border_read_as_a_bar_left_out() {
+    let xs = [50.0, 100.0, 200.0, 300.0];
+    // Helvetica's advances (per 1,000 em), as the engine gives an OCR word
+    let advance = |c: char| match c {
+        'C' | 'H' => 722.0,
+        '.' => 278.0,
+        'x' => 500.0,
+        '|' => 260.0,
+        _ => 556.0,
+    };
+    let ocr = |t: &str, x0: f64, x1: f64, y: f64, line: usize| {
+        let mut w = word(t, x0, y, x1, y + 8.0, line);
+        w.ocr = true;
+        w.widths = t.chars().map(advance).collect();
+        w
+    };
+    let mut words = row_words(["Item", "Spec", "Rate"], [52.0, 102.0, 202.0], 685.0, 0);
+    // "C.01.1" in the first column and "4xH32" in the second, read as one word across the border at x = 100
+    let code: f64 = "C.01.1".chars().map(advance).sum();
+    let all: f64 = "C.01.14xH32".chars().map(advance).sum();
+    let x0 = 100.0 - 60.0 * code / all;
+    words.push(ocr("C.01.14xH32", x0, x0 + 60.0, 665.0, 1));
+    words.push(ocr("2", 52.0, 58.0, 645.0, 2));
+    words.push(ocr("Pour", 102.0, 130.0, 645.0, 2));
+    // the border at x = 200 read as a bar before the rate
+    let bar = advance('|') / "|4200".chars().map(advance).sum::<f64>() * 31.0;
+    words.push(ocr("|4200", 200.0 - bar / 2.0, 231.0 - bar / 2.0, 645.0, 2));
+    let p = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &[700.0, 680.0, 660.0, 640.0]), ..Default::default() };
+    let t = layout::ruled_tables(&p);
+    let rows = texts(&t[0].table);
+    assert_eq!(rows[1][..2], ["C.01.1".to_string(), "4xH32".to_string()], "{rows:?}");
+    assert_eq!(rows[2], ["2", "Pour", "4200"], "{rows:?}");
 }

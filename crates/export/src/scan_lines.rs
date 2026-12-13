@@ -134,7 +134,7 @@ pub fn scan_lines(rgba: &[u8], width: usize, height: usize, scale: f64, page_hei
         hist[g as usize] += 1;
     }
     let Some(light) = otsu(&hist, 0, 256) else { return none };
-    let around = box_mean(&grey, width, height, half);
+    let light_ground = lighter_around(&grey, width, height, half, light);
     // on dark ground a line is a light thin mark (a white top-hat: the page less the page opened over the same square): the
     // separators of a header printed white on a dark band
     let opened = {
@@ -144,10 +144,9 @@ pub fn scan_lines(rgba: &[u8], width: usize, height: usize, scale: f64, page_hei
     let white: Vec<u8> = grey.iter().zip(&opened).map(|(g, o)| g.saturating_sub(*o)).collect();
     drop(opened);
     let white_split = feature_split(&white);
-    let feature: Vec<bool> = (0..grey.len())
-        .map(|i| if around[i] >= f64::from(light) { tophat[i] >= split } else { white_split.is_some_and(|s| white[i] >= s) })
-        .collect();
-    drop((tophat, around, white));
+    let feature: Vec<bool> =
+        (0..grey.len()).map(|i| if light_ground[i] { tophat[i] >= split } else { white_split.is_some_and(|s| white[i] >= s) }).collect();
+    drop((tophat, light_ground, white));
     // and where dark ground meets light, the band's edge is a line too (the dark pixel at the meeting)
     let dark = |i: usize| grey[i] < light;
     let edge_level = |x: usize, y: usize| {
@@ -246,31 +245,31 @@ fn otsu(hist: &[u64; 256], from: usize, to: usize) -> Option<u8> {
     best.map(|(_, first, last)| ((first + last) / 2) as u8)
 }
 
-/// The mean grey within `half` pixels each side of each pixel (a square window, cut at the page's edges).
-fn box_mean(grey: &[u8], width: usize, height: usize, half: usize) -> Vec<f64> {
-    // sums along rows, then down columns, with the count of pixels each window holds
-    let mut rows = vec![0u64; grey.len()];
+/// Whether the mean grey within `half` pixels each side of each pixel (a square window, cut at the page's edges) is `light` or
+/// lighter: integer sums along rows, then down one column at a time, so a large page costs a few bytes a pixel.
+fn lighter_around(grey: &[u8], width: usize, height: usize, half: usize, light: u8) -> Vec<bool> {
+    let mut rows = vec![0u32; grey.len()];
+    let mut prefix = vec![0u64; width.max(height) + 1];
     for y in 0..height {
         let line = &grey[y * width..(y + 1) * width];
-        let mut prefix = vec![0u64; width + 1];
         for x in 0..width {
             prefix[x + 1] = prefix[x] + u64::from(line[x]);
         }
         for x in 0..width {
             let (lo, hi) = (x.saturating_sub(half), (x + half + 1).min(width));
-            rows[y * width + x] = prefix[hi] - prefix[lo];
+            // at most 255 × the window's width
+            rows[y * width + x] = u32::try_from(prefix[hi] - prefix[lo]).unwrap_or(u32::MAX);
         }
     }
-    let mut out = vec![0f64; grey.len()];
-    let mut prefix = vec![0u64; height + 1];
+    let mut out = vec![false; grey.len()];
     for x in 0..width {
         for y in 0..height {
-            prefix[y + 1] = prefix[y] + rows[y * width + x];
+            prefix[y + 1] = prefix[y] + u64::from(rows[y * width + x]);
         }
-        let (xlo, xhi) = (x.saturating_sub(half), (x + half + 1).min(width));
+        let across = ((x + half + 1).min(width) - x.saturating_sub(half)) as u64;
         for y in 0..height {
             let (lo, hi) = (y.saturating_sub(half), (y + half + 1).min(height));
-            out[y * width + x] = (prefix[hi] - prefix[lo]) as f64 / ((hi - lo) * (xhi - xlo)) as f64;
+            out[y * width + x] = prefix[hi] - prefix[lo] >= u64::from(light) * across * (hi - lo) as u64;
         }
     }
     out

@@ -808,6 +808,7 @@ fn scanned_pages_are_read_by_ocr_and_ocr_makes_them_searchable() {
         (json!({"path": "x.txt"}), "does not end in a format Export PDF writes"),
         (json!({"pages": "1"}), "needs `path`"),
         (json!({"path": "x.md", "dpi": 300}), "`dpi` is not a parameter (it takes path, pages, ocr, overwrite, caller)"),
+        (json!({"path": "/etc/x.md"}), "cannot be written"),
     ] {
         let bad = s.err("execute", json!({"document": scan["document"], "command": "doc_export_office", "params": params}));
         assert!(bad.to_string().contains(says), "{bad}");
@@ -842,7 +843,9 @@ fn scanned_pages_are_read_by_ocr_and_ocr_makes_them_searchable() {
     let typed = s.ok("convert", json!({"markdown": "# Typed page\n\nPoured on Monday.\n", "path": "typed.pdf"}));
     let forced =
         s.ok("execute", json!({"document": typed["document"], "command": "doc_export_office", "params": {"path": "typed.md", "ocr": "force"}}));
-    assert_eq!(forced["ocr_pages"], json!([1]), "{forced}");
+    // its text layer already held every word: nothing added, said so (not "read by OCR: check its figures")
+    assert!(forced.get("ocr_pages").is_none(), "{forced}");
+    assert!(forced["notes"].to_string().contains("already has every word OCR read"), "{forced}");
     // in a batch the export takes the document as it stands: force is said not run, the page with no text is named
     let b = s.ok(
         "batch",
@@ -851,6 +854,11 @@ fn scanned_pages_are_read_by_ocr_and_ocr_makes_them_searchable() {
     let r = &b["results"][0]["result"];
     assert_eq!(r["no_text_pages"], json!([1]), "{b}");
     assert!(r["notes"].to_string().contains("ocr: \\\"force\\\" was not run"), "{b}");
+    let off = s.ok(
+        "batch",
+        json!({"document": scan["document"], "commands": [{"command": "doc_export_office", "params": {"path": "b2.md", "ocr": "off"}}]}),
+    );
+    assert_eq!(off["results"][0]["result"]["no_text_pages"], json!([1]), "{off}");
     // The command ocr makes it searchable; save writes the searchable PDF.
     let o = s.ok("execute", json!({"document": scan["document"], "command": "ocr"}));
     assert!(o["words"].as_u64().unwrap() > 0, "{o}");

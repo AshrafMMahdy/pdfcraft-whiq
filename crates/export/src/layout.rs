@@ -55,6 +55,14 @@ pub struct Page {
     /// WHIQ (item 75): the page draws more lines than are read (the measurement geometry's bounds): its tables are read from the
     /// text layout, not from lines that are only partly known.
     pub rules_cut: bool,
+    /// WHIQ (item 75): the page's place in its document (0-based): a drawn table's row carried over a page break is matched with
+    /// the tables of the pages either side of it.
+    pub number: usize,
+}
+
+/// The export's rule for upright text (as a page's turned text is told apart for the layout): within a tenth of a degree of level.
+pub(crate) fn upright(rotation: f64) -> bool {
+    rotation.abs() <= 0.1
 }
 
 /// WHIQ (item 75): a word of a page and its box, for a table read from its drawn cell borders.
@@ -595,11 +603,15 @@ pub(crate) fn tables(blocks: &[Block]) -> (Vec<Table>, Vec<bool>) {
 /// row a page break carried over) is read as a row when its columns are those of a drawn table on the page before or after.
 pub(crate) fn pages_tables(pages: &[Page]) -> Vec<(Vec<Table>, Vec<bool>)> {
     let found: Vec<Vec<Ruled>> = pages.iter().map(ruled_tables).collect();
+    // the pages either side in the document (a list of pages out of order, or a window, has them or not)
+    let at: HashMap<usize, usize> = pages.iter().enumerate().map(|(i, p)| (p.number, i)).collect();
     let cols_near = |i: usize| -> Vec<&Vec<f64>> {
-        [i.checked_sub(1), i.checked_add(1)]
+        let n = pages[i].number;
+        [n.checked_sub(1), n.checked_add(1)]
             .into_iter()
             .flatten()
-            .filter_map(|j| found.get(j))
+            .filter_map(|m| at.get(&m))
+            .filter_map(|&j| found.get(j))
             .flatten()
             .filter(|r| !r.single)
             .map(|r| &r.table.cols)
@@ -611,9 +623,9 @@ pub(crate) fn pages_tables(pages: &[Page]) -> Vec<(Vec<Table>, Vec<bool>)> {
         .enumerate()
         .map(|(i, p)| {
             let near = cols_near(i);
-            let ruled: Vec<Table> =
-                found[i].iter().filter(|r| !r.single || near.iter().any(|c| same(c, &r.table.cols))).map(|r| r.table.clone()).collect();
-            with_text_tables(p, ruled)
+            let kept: Vec<&Ruled> = found[i].iter().filter(|r| !r.single || near.iter().any(|c| same(c, &r.table.cols))).collect();
+            let strays: Vec<[f64; 4]> = kept.iter().flat_map(|r| r.strays.iter().copied()).collect();
+            with_text_tables(p, kept.into_iter().map(|r| r.table.clone()).collect(), &strays)
         })
         .collect()
 }
@@ -621,13 +633,25 @@ pub(crate) fn pages_tables(pages: &[Page]) -> Vec<(Vec<Table>, Vec<bool>)> {
 /// The text-layout tables of `p` beside its drawn ones (`ruled`), and the blocks they took. A block is a drawn table's when its
 /// middle is in the table's height and it reaches into the table's width (a cell's line running past the table's edge is the
 /// cell's); a turned block (a watermark, a stamp) is not.
-fn with_text_tables(p: &Page, ruled: Vec<Table>) -> (Vec<Table>, Vec<bool>) {
+fn with_text_tables(p: &Page, ruled: Vec<Table>, strays: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>) {
     if ruled.is_empty() {
         return tables(&p.blocks);
     }
     let inside = |b: &Block| {
-        let y = (b.rect[1] + b.rect[3]) / 2.0;
-        b.rotation == 0.0 && ruled.iter().any(|t| y >= t.rect[1] && y <= t.rect[3] && b.rect[2] > t.rect[0] && b.rect[0] < t.rect[2])
+        let (x, y) = ((b.rect[0] + b.rect[2]) / 2.0, (b.rect[1] + b.rect[3]) / 2.0);
+        // a block reaching out of the table is the table's only when no word of it was left out of the cells
+        let holds_stray = strays.iter().any(|w| {
+            let (wx, wy) = ((w[0] + w[2]) / 2.0, (w[1] + w[3]) / 2.0);
+            wx >= b.rect[0] && wx <= b.rect[2] && wy >= b.rect[1] && wy <= b.rect[3]
+        });
+        upright(b.rotation)
+            && ruled.iter().any(|t| {
+                y >= t.rect[1]
+                    && y <= t.rect[3]
+                    && b.rect[2] > t.rect[0]
+                    && b.rect[0] < t.rect[2]
+                    && ((x >= t.rect[0] && x <= t.rect[2]) || !holds_stray)
+            })
     };
     let mut consumed: Vec<bool> = p.blocks.iter().map(inside).collect();
     let rest: Vec<usize> = (0..p.blocks.len()).filter(|&i| !consumed[i]).collect();
@@ -702,6 +726,9 @@ fn find(parent: &mut [usize], mut i: usize) -> usize {
 pub(crate) struct Ruled {
     pub(crate) table: Table,
     pub(crate) single: bool,
+    /// The boxes of the words beside the table that no cell took (a note in the margin that starts inside the table's edge):
+    /// the text block that holds one stays in the paragraphs.
+    pub(crate) strays: Vec<[f64; 4]>,
 }
 
 /// WHIQ (item 75): the tables a page draws with their cell borders. The borders are the page's straight lines that are exactly
@@ -718,7 +745,7 @@ pub(crate) fn ruled_tables(p: &Page) -> Vec<Ruled> {
     }
     if p.rules_cut {
         pdfcraft_geom::limits::hit("export.table_lines", || {
-            "a page draws more lines than are read, so its tables were read from the text layout, not from their borders".into()
+            format!("page {} draws more lines than are read, so its tables were read from the text layout, not from their borders", p.number + 1)
         });
         return Vec::new();
     }
@@ -896,7 +923,14 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
     let xs = clustered(vs.iter().map(|v| v[0]).collect());
     let mut ys = clustered(hs.iter().map(|h| h[0]).collect());
     ys.reverse(); // top to bottom
-    if xs.len() < 3 || ys.len() < 2 || xs.len() - 1 > MAX_COLS {
+    if xs.len() < 3 || ys.len() < 2 {
+        return None;
+    }
+    // the agreed size of a table (D1): wider than Word's 63 columns it is read as lines, and said
+    if xs.len() - 1 > MAX_COLS {
+        pdfcraft_geom::limits::hit("export.table_cols", || {
+            "grids wider than 63 columns (Word's most) were read as plain lines, not as a Markdown table".into()
+        });
         return None;
     }
     let (nr, nc) = (ys.len() - 1, xs.len() - 1);
@@ -909,18 +943,13 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
         let mid = (left + right) / 2.0;
         hs.iter().any(|h| (h[0] - y).abs() <= COL_TOL && h[1] <= mid && h[2] >= mid)
     };
-    // an inner line missing from more of the grid than it is drawn in: the grid does not draw that column or row (a header's
-    // lines over a body without them); its cells are left to the text layout
-    for k in 1..nc {
-        let drawn = (0..nr).filter(|&r| has_v(xs[k], ys[r], ys[r + 1])).count();
-        if drawn * 2 < nr {
-            return None;
-        }
-    }
-    for k in 1..nr {
-        let drawn = (0..nc).filter(|&c| has_h(ys[k], xs[c], xs[c + 1])).count();
-        if drawn * 2 < nc {
-            return None;
+    // a column line drawn in the top band only (a header's lines over a body without them): the grid does not draw that column,
+    // and its body is left to the text layout (a line missing from some rows is a merged cell, as in a grouped header)
+    if nr > 1 {
+        for k in 1..nc {
+            if has_v(xs[k], ys[0], ys[1]) && !(1..nr).any(|r| has_v(xs[k], ys[r], ys[r + 1])) {
+                return None;
+            }
         }
     }
     let at = |r: usize, c: usize| r * nc + c;
@@ -954,7 +983,7 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
     let mut all: Vec<Word> = Vec::with_capacity(p.words.len());
     for w in &p.words {
         let y = (w.rect[1] + w.rect[3]) / 2.0;
-        let cuts: Vec<f64> = if w.ocr && w.rotation == 0.0 && y <= ys[0] && y >= ys[nr] {
+        let cuts: Vec<f64> = if w.ocr && upright(w.rotation) && y <= ys[0] && y >= ys[nr] {
             let r = ys.partition_point(|e| *e > y).saturating_sub(1).min(nr - 1);
             xs.iter().copied().filter(|&x| x > w.rect[0] - COL_TOL && x < w.rect[2] + COL_TOL && has_v(x, ys[r], ys[r + 1])).collect()
         } else {
@@ -963,10 +992,11 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
         all.extend(parted(w, &cuts));
     }
     // each upright word in the box that holds its middle (a turned one, a watermark or a stamp, stays in the paragraphs)
-    let turned: std::collections::HashSet<usize> = all.iter().filter(|w| w.rotation != 0.0).map(|w| w.line).collect();
+    let turned: std::collections::HashSet<usize> = all.iter().filter(|w| !upright(w.rotation)).map(|w| w.line).collect();
     let mut words: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut placed: Vec<Option<usize>> = vec![None; all.len()];
     let mut past: Vec<usize> = Vec::new();
+    let mut strays: Vec<[f64; 4]> = Vec::new();
     for (wi, w) in all.iter().enumerate() {
         if turned.contains(&w.line) {
             continue;
@@ -993,33 +1023,41 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
         let near = (0..all.len())
             .filter(|&o| placed[o].is_some() && all[o].line == w.line)
             .min_by(|&a, &b| (all[a].rect[0] - w.rect[0]).abs().total_cmp(&(all[b].rect[0] - w.rect[0]).abs()));
-        if let Some(reg) = near.and_then(|o| placed[o]) {
-            words.entry(reg).or_default().push(wi);
+        match near.and_then(|o| placed[o]) {
+            Some(reg) => words.entry(reg).or_default().push(wi),
+            None => strays.push(w.rect),
         }
     }
-    // rows without lines between them (columns ruled, rows not): every cell of the band holds several lines, side by side at the
-    // same heights. A real row has a cell of one line (its item, its quantity) beside the cells that wrap.
-    for r in 0..nr {
+    // rows without lines between them (columns ruled, rows not): every cell of a band below the top one holds more than one line,
+    // side by side at the same heights. A real row has a cell of one line (its item, its quantity) beside the cells that wrap; the
+    // top band is a header, whose cells may all wrap ("Item / No." beside "Amount / (EUR)"). "More than one" is what wrapping is.
+    for r in 1..nr {
         let mids: Vec<Vec<f64>> = (0..nc)
             .filter(|&c| c == 0 || region[at(r, c)] != region[at(r, c - 1)])
             .filter_map(|c| words.get(&region[at(r, c)]))
             .map(|ws| clustered(ws.iter().map(|&w| (all[w].rect[1] + all[w].rect[3]) / 2.0).collect()))
             .collect();
-        let shared = |a: &Vec<f64>, b: &Vec<f64>| a.iter().filter(|y| b.iter().any(|z| (*y - *z).abs() <= COL_TOL)).count() >= 2;
-        if mids.len() >= 2 && mids.iter().all(|m| m.len() >= 2) && mids.windows(2).all(|w| shared(&w[0], &w[1])) {
+        let shared = |a: &Vec<f64>, b: &Vec<f64>| a.iter().filter(|y| b.iter().any(|z| (*y - *z).abs() <= COL_TOL)).count() > 1;
+        if mids.len() > 1 && mids.iter().all(|m| m.len() > 1) && mids.windows(2).all(|w| shared(&w[0], &w[1])) {
             return None;
         }
     }
-    // the fill a cell shows: the smallest filled box round the middle of its first box, no larger than the table (a page's
-    // background is not a cell's); white is none
+    // the fill a cell shows: the smallest filled box that covers its first box (the agreed column tolerance at its edges), no
+    // larger than the table (a page's background is not a cell's); white is none
     let grid_area = (xs[nc] - xs[0]) * (ys[0] - ys[nr]);
     let fill_of = |reg: usize| -> Option<[f64; 3]> {
         let k = (0..nr * nc).find(|&k| region[k] == reg)?;
         let (r, c) = (k / nc, k % nc);
-        let (x, y) = ((xs[c] + xs[c + 1]) / 2.0, (ys[r] + ys[r + 1]) / 2.0);
+        let cell = [xs[c], ys[r + 1], xs[c + 1], ys[r]];
         p.fills
             .iter()
-            .filter(|(b, _)| b[0] <= x && x <= b[2] && b[1] <= y && y <= b[3] && (b[2] - b[0]) * (b[3] - b[1]) <= grid_area)
+            .filter(|(b, _)| {
+                b[0] <= cell[0] + COL_TOL
+                    && b[1] <= cell[1] + COL_TOL
+                    && b[2] >= cell[2] - COL_TOL
+                    && b[3] >= cell[3] - COL_TOL
+                    && (b[2] - b[0]) * (b[3] - b[1]) <= grid_area
+            })
             .min_by(|a, b| ((a.0[2] - a.0[0]) * (a.0[3] - a.0[1])).total_cmp(&((b.0[2] - b.0[0]) * (b.0[3] - b.0[1]))))
             .map(|(_, colour)| *colour)
             .filter(|colour| colour.iter().any(|v| *v < 1.0))
@@ -1078,7 +1116,7 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
         return None;
     }
     let single = rows.len() == 1;
-    Some(Ruled { table: Table { rect: [xs[0], ys[nr], xs[nc], ys[0]], cols: xs[..nc].to_vec(), rows, ruled: true }, single })
+    Some(Ruled { table: Table { rect: [xs[0], ys[nr], xs[nc], ys[0]], cols: xs[..nc].to_vec(), rows, ruled: true }, single, strays })
 }
 
 pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {

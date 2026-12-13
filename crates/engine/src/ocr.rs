@@ -203,8 +203,13 @@ pub(crate) fn read_scale(native: Option<f32>, info: &PageInfo, dpi: f32) -> f32 
     // A scan whose page is larger than a sheet (often a box given in pixels, one point per
     // pixel, #1848) is measured as if shrunk to one: otherwise 1 px/pt is already its full
     // image, and no "Downsample to" choice could ask for less.
-    let fit = (SHEET / info.width.max(info.height).max(1e-3)).min(1.0);
+    let fit = sheet_fit(info);
     native.clamp(fit, wanted * fit)
+}
+
+/// How much a page larger than a sheet is shrunk to be measured as one (1 for a sheet or smaller).
+pub(crate) fn sheet_fit(info: &PageInfo) -> f32 {
+    (SHEET / info.width.max(info.height).max(1e-3)).min(1.0)
 }
 
 impl Session {

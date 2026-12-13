@@ -461,3 +461,22 @@ fn a_stream_over_the_byte_budget_uses_it_up_once() {
     assert!(g.truncated);
     assert_eq!(g.segments.len(), 1, "the parts before it still snap");
 }
+
+/// WHIQ (item 75): the boxes a page fills, with their device colour; a ring (a box with a hole cut by another of the same path)
+/// fills a frame, not its inside; a fill in a colour space read from a resource has no known colour; a form keeps its caller's.
+#[test]
+fn filled_boxes_carry_their_device_colour_and_rings_are_left_out() {
+    let body = "0 300 50 20 re f";
+    let form = format!("<< /Type /XObject /Subtype /Form /BBox [0 0 600 600] /Length {} >>\nstream\n{body}\nendstream", body.len());
+    let content = [
+        "0.5 g 0 100 200 20 re f",                      // a grey band
+        "0 g 0 0 200 100 re 10 10 180 80 re f*",        // an even-odd ring
+        "0 0 0 rg 300 0 100 100 re 310 90 80 -80 re f", // a nonzero ring: the inner box turns the other way
+        "/CS0 cs 1 scn 0 200 50 50 re f",               // a spot colour (Separation): colour unknown
+        "0.2 0.4 0.6 rg /Nested Do",                    // a form filling in its caller's colour
+    ]
+    .join(" ");
+    let d = fixture(&content, "", &[&form]);
+    let fills = snap::geometry(&d, 0).unwrap().fills;
+    assert_eq!(fills, vec![([0.0, 100.0, 200.0, 120.0], [0.5; 3]), ([0.0, 300.0, 50.0, 320.0], [0.2, 0.4, 0.6])], "{fills:?}");
+}

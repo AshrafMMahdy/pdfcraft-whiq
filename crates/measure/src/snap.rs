@@ -13,9 +13,10 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 pub struct Geometry {
     pub segments: Vec<[Point; 2]>,
     /// WHIQ (item 75): the rectangles (`re`) the page fills, as `[x0, y0, x1, y1]` in user space,
-    /// with their fill colour as sRGB in 0..=1 (DeviceGray, RGB or CMYK; another colour space is
-    /// not read): the export gives a table's cells their fill. A rectangle turned off the axes is
-    /// left out.
+    /// with their fill colour as sRGB in 0..=1: the export gives a table's cells their fill. Only a
+    /// colour set in DeviceGray, DeviceRGB or DeviceCMYK is read (a fill in another colour space is
+    /// left out, its colour unknown); a rectangle turned off the axes is left out, and so is a ring
+    /// (a rectangle with a hole cut by another of the same path), which fills a frame, not its inside.
     pub fills: Vec<([f64; 4], [f64; 3])>,
     pub endpoints: Vec<Point>,
     pub midpoints: Vec<Point>,
@@ -200,6 +201,17 @@ struct Walker<'a> {
     seen: HashSet<ObjRef>,
     bytes: usize,
     streams: usize,
+    /// WHIQ (item 75): the fill colour and its space a form starts with (its caller's).
+    fill_in: (Option<[f64; 3]>, Space),
+}
+
+/// WHIQ (item 75): the fill colour space, for reading `sc`/`scn` (a device space only).
+#[derive(Clone, Copy, PartialEq)]
+enum Space {
+    Gray,
+    Rgb,
+    Cmyk,
+    Other,
 }
 impl Walker<'_> {
     fn walk(&mut self, object: &Object, resources: &Dict, initial: Matrix, depth: usize) -> Result<()> {
@@ -257,10 +269,12 @@ impl Walker<'_> {
         self.streams = self.streams.saturating_add(1);
         let mut matrix = initial;
         let mut stack = Vec::new();
-        // WHIQ (item 75): the fill colour (q/Q keep it with the matrix) and the rectangles of the path being built
-        let mut fill: Option<[f64; 3]> = Some([0.0; 3]);
-        let mut fills_stack: Vec<Option<[f64; 3]>> = Vec::new();
-        let mut boxes: Vec<[f64; 4]> = Vec::new();
+        // WHIQ (item 75): the fill colour and its space (q/Q keep them with the matrix; a form starts with its caller's), and the
+        // rectangles of the path being built, each with the way it turns (a ring's hole turns against its frame)
+        let initial_fill = self.fill_in;
+        let (mut fill, mut space) = initial_fill;
+        let mut fills_stack: Vec<(Option<[f64; 3]>, Space)> = Vec::new();
+        let mut boxes: Vec<([f64; 4], bool)> = Vec::new();
         let mut start = None;
         let mut current = None;
         let mut closures = Vec::new();
@@ -281,7 +295,7 @@ impl Walker<'_> {
             match String::from_utf8_lossy(&op.op).as_ref() {
                 "q" => {
                     if stack.len() < 256 {
-                        fills_stack.push(fill);
+                        fills_stack.push((fill, space));
                         stack.push(matrix);
                     } else {
                         // Later transforms can't be tracked reliably; keep what was found.
@@ -291,7 +305,7 @@ impl Walker<'_> {
                 }
                 "Q" => {
                     matrix = stack.pop().unwrap_or(initial);
-                    fill = fills_stack.pop().unwrap_or(Some([0.0; 3]));
+                    (fill, space) = fills_stack.pop().unwrap_or(initial_fill);
                 }
                 "cm" => {
                     if let Some(m) = Matrix::from_operands(&op.operands) {
@@ -346,17 +360,29 @@ impl Walker<'_> {
                         current = Some(b);
                     }
                 }
-                "g" => fill = op.nums::<1>().map(|[v]| [v; 3]),
-                "rg" => fill = op.nums::<3>(),
-                "k" => fill = op.nums::<4>().map(|[c, m, y, k]| [(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)]),
-                // a colour space set anew starts at its initial colour; only gray, RGB and CMYK values are read
-                "cs" => fill = Some([0.0; 3]),
+                "g" => (fill, space) = (op.nums::<1>().map(|[v]| [v; 3]), Space::Gray),
+                "rg" => (fill, space) = (op.nums::<3>(), Space::Rgb),
+                "k" => {
+                    (fill, space) =
+                        (op.nums::<4>().map(|[c, m, y, k]| [(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)]), Space::Cmyk)
+                }
+                // a colour space set anew starts at its initial colour (black in the device spaces); a space named by a
+                // resource (ICC, Separation, Indexed, Lab…) is not read: its fills' colour is unknown
+                "cs" => {
+                    space = match op.name(0) {
+                        Some(b"DeviceGray") | Some(b"G") => Space::Gray,
+                        Some(b"DeviceRGB") | Some(b"RGB") => Space::Rgb,
+                        Some(b"DeviceCMYK") | Some(b"CMYK") => Space::Cmyk,
+                        _ => Space::Other,
+                    };
+                    fill = (space != Space::Other).then_some([0.0; 3]);
+                }
                 "sc" | "scn" => {
                     let nums: Vec<f64> = op.operands.iter().filter_map(|o| o.as_f64()).collect();
-                    fill = match nums.as_slice() {
-                        [v] => Some([*v; 3]),
-                        [r, g, b] => Some([*r, *g, *b]),
-                        [c, m, y, k] => Some([(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)]),
+                    fill = match (space, nums.as_slice()) {
+                        (Space::Gray, [v]) => Some([*v; 3]),
+                        (Space::Rgb, [r, g, b]) => Some([*r, *g, *b]),
+                        (Space::Cmyk, [c, m, y, k]) => Some([(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)]),
                         _ => None,
                     };
                 }
@@ -367,7 +393,9 @@ impl Walker<'_> {
                         let (b, d) = (point(matrix, x + w, y), point(matrix, x, y + h));
                         let square = (a[1] == b[1] && a[0] == d[0]) || (a[0] == b[0] && a[1] == d[1]);
                         if square && [a, c].iter().flatten().all(|v| v.is_finite()) {
-                            boxes.push([a[0].min(c[0]), a[1].min(c[1]), a[0].max(c[0]), a[1].max(c[1])]);
+                            // the way it turns: the sign of its area as drawn (a → b → c → d)
+                            let turn = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > 0.0;
+                            boxes.push(([a[0].min(c[0]), a[1].min(c[1]), a[0].max(c[0]), a[1].max(c[1])], turn));
                         }
                         if !remember_close(&mut closures, current, start) {
                             self.geometry.truncated = true;
@@ -388,12 +416,18 @@ impl Walker<'_> {
                     let paint = String::from_utf8_lossy(&op.op);
                     if paint != "S" && paint != "s" {
                         if let Some(colour) = fill.filter(|c| c.iter().all(|v| v.is_finite())) {
-                            for r in boxes.drain(..) {
-                                if self.geometry.fills.len() >= MAX_SEGMENTS {
-                                    self.geometry.truncated = true;
-                                    break;
+                            // a box holding another of the same path is a ring with it (even-odd, or turning the other way
+                            // under nonzero): the frame is filled, not the inside, so neither is a fill of what lies within
+                            let even_odd = paint.ends_with('*');
+                            let inside = |i: &[f64; 4], o: &[f64; 4]| i != o && i[0] >= o[0] && i[1] >= o[1] && i[2] <= o[2] && i[3] <= o[3];
+                            let ring: Vec<bool> = boxes
+                                .iter()
+                                .map(|(r, t)| boxes.iter().any(|(o, u)| (inside(r, o) || inside(o, r)) && (even_odd || t != u)))
+                                .collect();
+                            for ((r, _), ring) in boxes.iter().zip(ring) {
+                                if !ring {
+                                    self.geometry.fills.push((*r, colour.map(|v| v.clamp(0.0, 1.0))));
                                 }
-                                self.geometry.fills.push((r, colour.map(|v| v.clamp(0.0, 1.0))));
                             }
                         }
                     }
@@ -463,7 +497,10 @@ impl Walker<'_> {
                                 if let Some(r) = r {
                                     self.seen.insert(r);
                                 }
-                                self.walk(o, res, m, depth + 1)?;
+                                let caller = std::mem::replace(&mut self.fill_in, (fill, space));
+                                let walked = self.walk(o, res, m, depth + 1);
+                                self.fill_in = caller;
+                                walked?;
                                 if let Some(r) = r {
                                     self.seen.remove(&r);
                                 }
@@ -488,7 +525,8 @@ pub fn geometry(doc: &Document, page_index: usize) -> Result<Geometry> {
     let resources = p.dict.get(b"Resources").map(|o| doc.resolve(o));
     let empty = Dict::new();
     let resources = resources.as_ref().and_then(|o| o.as_dict()).unwrap_or(&empty);
-    let mut walker = Walker { doc, geometry: Geometry::default(), seen: HashSet::new(), bytes: 0, streams: 0 };
+    let mut walker =
+        Walker { doc, geometry: Geometry::default(), seen: HashSet::new(), bytes: 0, streams: 0, fill_in: (Some([0.0; 3]), Space::Gray) };
     // Extraction is lenient: limits and unreadable streams are reported in the geometry.
     if let Some(contents) = p.dict.get(b"Contents") {
         walker.walk(contents, resources, Matrix::IDENTITY, 0)?;

@@ -59,7 +59,7 @@ const NAMED: &[(&str, &str, &str)] = &[
     (
         "search",
         "text_find",
-        "Find a phrase (case-insensitive, whitespace-normalised): every match in page order with its page and rectangles in points from the top-left of the displayed page, and the line it is on. query; limit (default 500); start_page and skip from next to continue.",
+        "Find a phrase (case-insensitive, whitespace-normalised): every match in page order with its page, its text and its rectangles in points from the top-left of the displayed page. query; limit (default 500); start_page and skip from next to continue.",
     ),
     ("attach", "attachment_add", "Attach file to the document (name, description)."),
     ("undo", "edit_undo", "Undo the last change."),
@@ -262,15 +262,22 @@ pub fn batch(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
                 let (mode, pages) = export_args(e, id, &params)?;
                 let mut params = params;
                 params.remove("ocr");
-                let bare = if mode == "off" { Vec::new() } else { bare_pages(e, id, &pages)? };
+                let bare = bare_pages(e, id, &pages)?;
                 let mut v = run_op(e, id, &raw, params, ctx)?;
                 let mut notes = Vec::new();
                 if !bare.is_empty() {
                     let (n, have, their) = if bare.len() == 1 { ("page", "has", "its") } else { ("pages", "have", "their") };
-                    notes.push(format!(
-                        "{n} {} {have} no text layer and {their} text is not in the export (a batch exports the document as it stands): put ocr before the export in the batch, or export with execute, which reads them by OCR first",
-                        super::contract::page_spec(&one_based(&bare))
-                    ));
+                    notes.push(if mode == "off" {
+                        format!(
+                            "{n} {} {have} no text layer and ocr is off, so {their} text is not in the export: put ocr before the export in the batch, or export with execute and ocr: \"auto\"",
+                            super::contract::page_spec(&one_based(&bare))
+                        )
+                    } else {
+                        format!(
+                            "{n} {} {have} no text layer and {their} text is not in the export (a batch exports the document as it stands): put ocr before the export in the batch, or export with execute, which reads them by OCR first",
+                            super::contract::page_spec(&one_based(&bare))
+                        )
+                    });
                     v["no_text_pages"] = json!(one_based(&bare));
                 }
                 if mode == "force" {
@@ -356,6 +363,17 @@ fn export_args(e: &mut Engine, id: u64, params: &Map<String, Value>) -> Res<(Str
         return Err(WhiqError::invalid(
             format!("`path` {path:?} does not end in a format Export PDF writes, so nothing was exported"),
             "end path in .docx (Word), .pptx (PowerPoint), .html, .rtf or .md (Markdown)",
+        ));
+    }
+    // where it will be written, checked now (a refusal after a long OCR run would cost the run): as the write does it
+    let target = match (&e.settings.write_root, std::path::Path::new(path).is_absolute()) {
+        (Some(root), false) => root.join(path),
+        _ => std::path::PathBuf::from(path),
+    };
+    if let Err(err) = e.auto.resolve(&target.to_string_lossy(), true) {
+        return Err(WhiqError::invalid(
+            format!("`path` {path:?} cannot be written ({err}), so nothing was exported"),
+            "name a file inside the folder files are written to, as a relative path (e.g. \"exports/bill.md\")",
         ));
     }
     let count = e.doc(id)?.info.pages.len();
@@ -465,12 +483,33 @@ fn export_office(e: &mut Engine, id: u64, a: &Map<String, Value>, mut params: Ma
     }
     let mut notes: Vec<String> = Vec::new();
     let results: Vec<Value> = ocr_result.get("pages").and_then(Value::as_array).cloned().unwrap_or_default();
-    let done: Vec<usize> = results
-        .iter()
-        .filter(|p| p.get("skipped").is_none_or(Value::is_null))
-        .filter_map(|p| p.get("page").and_then(Value::as_u64))
-        .map(|p| p as usize)
-        .collect();
+    // the pages OCR read: those where it found words, those where it found none, and (force) those whose text layer already held
+    // every word it read
+    let read_pages = |words: bool, already: bool| -> Vec<usize> {
+        results
+            .iter()
+            .filter(|p| p.get("skipped").is_none_or(Value::is_null))
+            .filter(|p| (p.get("words").and_then(Value::as_u64).unwrap_or(0) > 0) == words)
+            .filter(|p| words || (p.get("already_on_page").and_then(Value::as_u64).unwrap_or(0) > 0) == already)
+            .filter_map(|p| p.get("page").and_then(Value::as_u64))
+            .map(|p| p as usize)
+            .collect()
+    };
+    let (done, blank, known) = (read_pages(true, false), read_pages(false, false), read_pages(false, true));
+    if !blank.is_empty() {
+        let (n, they) = if blank.len() == 1 { ("page", "it") } else { ("pages", "them") };
+        notes.push(format!(
+            "OCR found no words on {n} {} (blank, or pictures only): nothing of {they} is in the export as text",
+            super::contract::page_spec(&blank)
+        ));
+    }
+    if !known.is_empty() {
+        let (n, has, its) = if known.len() == 1 { ("page", "has", "its") } else { ("pages", "have", "their") };
+        notes.push(format!(
+            "{n} {} already {has} every word OCR read in {its} text layer: the export has that text",
+            super::contract::page_spec(&known)
+        ));
+    }
     if !done.is_empty() {
         v["ocr_pages"] = json!(done);
         let (n, were) = if done.len() == 1 { ("page", "was") } else { ("pages", "were") };
@@ -573,13 +612,7 @@ fn run_op(e: &mut Engine, id: u64, raw: &str, params: Map<String, Value>, ctx: &
     }
     // The tools open, save and close a document (and count its saves: documents_touched); a desktop command id is a second name for
     // a command that has its own (item 29.9, blind review).
-    let own = match name.as_str() {
-        "doc_save" => Some("the tool save (or save_to on execute and batch)"),
-        "doc_close" => Some("the tool close"),
-        "command_run" => Some("execute with the command's own name (list_commands names them)"),
-        "command_batch" => Some("batch with the commands' own names (list_commands names them)"),
-        n => TOOL_READS.iter().find(|(c, _)| *c == n).map(|(_, t)| *t),
-    };
+    let own = TOOL_READS.iter().find(|(c, _)| *c == name).map(|(_, t)| *t);
     if let Some(use_instead) = own {
         return Err(WhiqError::new(code::UNSUPPORTED, format!("`{name}` is not run as a command here"), format!("use {use_instead}")));
     }
@@ -909,10 +942,14 @@ pub fn list_commands(a: &Map<String, Value>) -> Value {
     json!({"items": items.into_iter().skip(offset).take(limit).collect::<Vec<_>>(), "total": total, "offset": offset})
 }
 
-/// WHIQ (item 75): the commands that only read and that one of this server's own tools does (one name for one action, as
-/// item 29.9): refused through execute with the tool to use, and not listed. The other read-only commands (Column select's
-/// `text_extract` with `rect`, `text_lines`, `form_fields`, the measurements, the checks…) are listed and run as any command.
+/// The commands one of this server's own tools does (one name for one action, item 29.9): refused through execute with the
+/// tool to use, and (WHIQ item 75) not listed. The commands that only read otherwise (Column select's `text_extract` with
+/// `rect`, `text_lines`, `form_fields`, the measurements, the checks…) are listed and run as any command.
 const TOOL_READS: &[(&str, &str)] = &[
+    ("doc_save", "the tool save (or save_to on execute and batch)"),
+    ("doc_close", "the tool close"),
+    ("command_run", "execute with the command's own name (list_commands names them)"),
+    ("command_batch", "batch with the commands' own names (list_commands names them)"),
     ("doc_open", "the tool open"),
     ("doc_list", "the tool server_status (its open documents)"),
     ("doc_info", "the tool inspect"),

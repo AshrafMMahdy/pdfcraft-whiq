@@ -211,16 +211,18 @@ impl crate::Document {
     }
 
     fn export_pages_of(&self, which: impl Iterator<Item = usize>, images: bool, image_budget: usize) -> (Vec<pdfcraft_export::Page>, Vec<usize>) {
-        let (pages, truncated, _) = self.export_pages_read(which, images, image_budget);
+        let (pages, truncated, _) = self.export_pages_read(which, images, image_budget, false);
         (pages, truncated)
     }
 
-    /// [`Self::export_pages_of`], and the scanned pages whose picture could not be rendered to find their table lines.
+    /// [`Self::export_pages_of`]; with `scans`, a searchable scan's pages are rendered to find the table lines their picture
+    /// prints (Export PDF: a read of the text does not pay for it), and the pages whose picture could not be rendered are named.
     fn export_pages_read(
         &self,
         which: impl Iterator<Item = usize>,
         images: bool,
         image_budget: usize,
+        scans: bool,
     ) -> (Vec<pdfcraft_export::Page>, Vec<usize>, Vec<usize>) {
         let Some(cos) = self.editor.as_ref().map(|e| &e.cos) else { return (Vec::new(), Vec::new(), Vec::new()) };
         let mut truncated = Vec::new();
@@ -255,7 +257,7 @@ impl crate::Document {
                 for b in &reading.blocks {
                     for &l in &b.lines {
                         if let Some(t) = turn.get_mut(l) {
-                            *t = b.rotation - f64::from(info.rotation);
+                            *t = turned(b.rotation - f64::from(info.rotation));
                         }
                         if let Some(v) = invisible.get_mut(l) {
                             *v = b.invisible;
@@ -278,7 +280,7 @@ impl crate::Document {
                             bold: f.contains("bold") || f.contains("black") || f.contains("heavy"),
                             italic: f.contains("italic") || f.contains("oblique"),
                             color: b.color,
-                            rotation: b.rotation - f64::from(info.rotation),
+                            rotation: turned(b.rotation - f64::from(info.rotation)),
                         }
                     })
                     .collect();
@@ -300,7 +302,7 @@ impl crate::Document {
                             bytes,
                             rect: visible_rect(im.rect),
                             size: [im.matrix[0].hypot(im.matrix[1]) * unit, im.matrix[2].hypot(im.matrix[3]) * unit],
-                            rotation: im.matrix[1].atan2(im.matrix[0]).to_degrees() - f64::from(info.rotation),
+                            rotation: turned(im.matrix[1].atan2(im.matrix[0]).to_degrees() - f64::from(info.rotation)),
                         })
                     })
                     .collect();
@@ -362,7 +364,7 @@ impl crate::Document {
                 };
                 // WHIQ (item 75): a searchable scan's table is printed in its picture: the lines are found in the page as OCR reads
                 // it (the same picture, at the same resolution), and the words turned as the lines were if the page lies askew
-                if ocr_layer && !words.is_empty() {
+                if scans && ocr_layer && !words.is_empty() {
                     match self.scan_page(&mut scan, i) {
                         Ok(Some(shot)) => {
                             let scale = shot.width as f64 / f64::from(info.width).max(1e-3);
@@ -390,6 +392,7 @@ impl crate::Document {
                     rules,
                     fills,
                     rules_cut,
+                    number: i,
                 }
             })
             .collect();
@@ -407,7 +410,11 @@ impl crate::Document {
         });
         let Some(renderer) = renderer.as_mut() else { return Err("the document could not be written to render its pages".into()) };
         let Some(info) = self.info.pages.get(i) else { return Ok(None) };
-        let scale = crate::ocr::read_scale(crate::ocr::native_scale(self, i), info, crate::ocr::OcrSettings::default().dpi);
+        // as OCR reads it: the scan's own resolution, at most OCR's; a page with no picture (words drawn as shapes) is measured as
+        // if shrunk to a sheet, as OCR measures a scan larger than one
+        let native = crate::ocr::native_scale(self, i);
+        let scale = crate::ocr::read_scale(native, info, crate::ocr::OcrSettings::default().dpi)
+            * if native.is_none() { crate::ocr::sheet_fit(info) } else { 1.0 };
         let shot = crate::guard(|| renderer.render(pdfcraft_render::RenderRequest { page: i, scale, ..Default::default() }))?;
         match shot.error {
             Some(e) => Err(e),
@@ -433,8 +440,8 @@ impl crate::Document {
         let images = !matches!(format, OfficeFormat::Rtf | OfficeFormat::Markdown);
         let all = self.info.pages.len();
         let (pages, truncated_pages, lines_unread) = match pages {
-            None => self.export_pages_read(0..all, images, MAX_EXPORT_IMAGE_BYTES),
-            Some(list) => self.export_pages_read(list.iter().copied().filter(|&p| p < all), images, MAX_EXPORT_IMAGE_BYTES),
+            None => self.export_pages_read(0..all, images, MAX_EXPORT_IMAGE_BYTES, true),
+            Some(list) => self.export_pages_read(list.iter().copied().filter(|&p| p < all), images, MAX_EXPORT_IMAGE_BYTES, true),
         };
         let title = self.info.title.clone().unwrap_or_else(|| self.name.trim_end_matches(".pdf").to_string());
         let bytes = match format {
@@ -445,5 +452,24 @@ impl crate::Document {
             OfficeFormat::Markdown => pdfcraft_export::markdown(&pages).into_bytes(),
         };
         OfficeExport { bytes, truncated_pages, lines_unread }
+    }
+}
+
+/// WHIQ (item 75): an angle in degrees as the turn it is, in (-180, 180] (text on a page shown turned by 270° is upright at 0,
+/// not at -360).
+fn turned(degrees: f64) -> f64 {
+    let r = degrees.rem_euclid(360.0);
+    if r > 180.0 { r - 360.0 } else { r }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    /// Text on a page shown turned by 270° is upright (its matrix's -90° less the page's 270° is -360°, a whole turn).
+    #[test]
+    fn a_whole_turn_is_upright() {
+        assert_eq!(super::turned(-90.0 - 270.0), 0.0);
+        assert_eq!(super::turned(270.0), -90.0);
+        assert_eq!(super::turned(-180.0), 180.0);
+        assert_eq!(super::turned(45.0 - 360.0), 45.0);
     }
 }

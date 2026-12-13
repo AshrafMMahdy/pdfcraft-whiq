@@ -430,7 +430,7 @@ way:
   `force` was not run.
 - **A scanned table printed with its borders is read from them** (`crates/export/src/scan_lines.rs`, owner 2026-12-13: "go with A").
   On a page with an OCR layer (invisible text over a picture), the page is rendered as OCR reads it (its scan's own resolution, at
-  most OCR's agreed 300 dpi: `ocr::read_scale`) and the lines its picture prints are found and given to the bordered-table reader,
+  most the resolution OCR reads at: `ocr::read_scale`) and the lines its picture prints are found and given to the bordered-table reader,
   so a scanned bill is read row by row and cell by cell like a digital one (Acrobat's export recognises tables on scans). Every
   measure is the page's own, no new number: a black top-hat over a square of the words' middle height picks out what is darker
   and thinner than text (lines, also where they cross; tinted rows and bands are taller than their text and drop out), Otsu's
@@ -442,6 +442,20 @@ way:
   (`lines_unread_pages`, a warning). Measured (cells found in their rows, exact / within OCR's letter errors): a scanned bill 19%
   → 29% / 29% → 57%, a scanned contract schedule 27% → 47% / 45% → 65%, a scanned lookahead 73% / 86%; a small bordered table
   scanned and read whole. What remains is OCR's own letters (a comma read as a dot, a dropped digit, a two-letter word missed).
+- **After the second blind review and the simulator** (2026-12-13): a header whose cells all wrap is a header (the rows-without-lines
+  test skips the top band); text beside a table that no cell took (a margin note starting inside its edge) stays in the
+  paragraphs; a ring (a box with a hole cut by another of the same path, even-odd or turning the other way) is no fill, a fill
+  must cover the whole cell, and only a DeviceGray/RGB/CMYK colour is read (a resource colour space — ICC, Separation, Indexed,
+  Lab — has no known colour), a form starting with its caller's; filled boxes are no longer held to the segment cap; text on a
+  page shown turned 270° is upright (angles taken as the turn they are, the export's existing upright rule of a tenth of a
+  degree); a grid wider than 63 columns says so again (D1); a page whose drawing runs past what is read is named; a row carried
+  over a page break is matched with the pages either side in the document (not the neighbours in a list); the scan line finder
+  runs in Export PDF only (a read of a searchable scan rendered every page: 17 pages 11.9 s → 0.4 s for three reads), counts in
+  integers (a few bytes a pixel), and measures a page with no picture as if shrunk to a sheet, as OCR measures a large scan (an
+  A1 page: 1,034 MB → 117 MB); Export PDF checks that its `path` can be written before any OCR; the OCR notes name the pages
+  where OCR found words, those where it found none, and (force) those whose text layer already held every word; a batch with
+  `ocr: "off"` names its pages without text; `list_commands` leaves out every command `execute` refuses as a second name
+  (`doc_save`, `doc_close`, `command_run`, `command_batch` too); `search`'s description says what a match carries.
 - **Read-only commands are listed** (`list_commands`): they ran through `execute` but no listing showed them, so the agent could
   not find Column select (`text_extract` with `rect`: a marked rectangle as rows, cells split by tabs), `text_lines`,
   `form_fields`, the measurements or the checks. Those one of the server's own tools does (`doc_open`, `doc_list`, `doc_info`,
