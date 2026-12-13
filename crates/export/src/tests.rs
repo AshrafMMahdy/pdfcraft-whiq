@@ -2228,4 +2228,21 @@ fn running_headers_and_footers_leave_the_flowing_text() {
         vec![line("Bill No. 3", 72.0, 150.0, 770.0), line("Page 2 of 2", 280.0, 332.0, 40.0), line("Total carried to summary", 50.0, 250.0, 600.0)];
     assert_eq!(xlsx(&[first.clone(), next.clone()], Sheets::Table, None, "T").sheets, ["Table 1"]);
     assert_eq!(part(&docx(&[first, next], "T"), "word/document.xml").matches("<w:tbl>").count(), 1);
+    // a total carried forward at each page's foot is the page's text, not a footer (its digits do not count the pages); a page
+    // number under it is
+    let foot = |n: usize, total: &str| Page {
+        number: n,
+        width: 612.0,
+        height: 792.0,
+        blocks: vec![
+            line(["The slab is poured in one go.", "The walls are cast in two lifts.", "The roof is laid last."][n], 72.0, 400.0, 700.0),
+            line(&format!("Carried forward {total}"), 72.0, 250.0, 80.0),
+            line(&format!("{}", n + 1), 300.0, 306.0, 40.0),
+        ],
+        ..Page::default()
+    };
+    let pages = [foot(0, "1,555,921"), foot(1, "1,643,947"), foot(2, "1,702,118")];
+    assert_eq!(running_lines(&pages), ["1"]);
+    let md = markdown(&pages);
+    assert!(md.contains("Carried forward 1,555,921") && md.contains("Carried forward 1,702,118"), "{md}");
 }

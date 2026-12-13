@@ -638,12 +638,6 @@ pub(crate) fn tables(blocks: &[Block]) -> (Vec<Table>, Vec<bool>) {
 /// (the rows a page break carried over, item 79) is read as rows when its columns are those of a drawn table on the page before
 /// or after.
 pub(crate) fn pages_tables(pages: &[Page]) -> Vec<(Vec<Table>, Vec<bool>)> {
-    pages_tables_without(pages, &[])
-}
-
-/// WHIQ (item 79): [`pages_tables`] with the blocks `out` marks (a page's running header and footer lines) taken by no table and
-/// marked as taken (no paragraph holds them either).
-pub(crate) fn pages_tables_without(pages: &[Page], out: &[Vec<bool>]) -> Vec<(Vec<Table>, Vec<bool>)> {
     let found: Vec<Vec<Ruled>> = pages.iter().map(ruled_tables).collect();
     // the pages either side in the document (a list of pages out of order, or a window, has them or not)
     let at: HashMap<usize, usize> = pages.iter().enumerate().map(|(i, p)| (p.number, i)).collect();
@@ -675,7 +669,7 @@ pub(crate) fn pages_tables_without(pages: &[Page], out: &[Vec<bool>]) -> Vec<(Ve
             let near = cols_near(i);
             let kept: Vec<&Ruled> = found[i].iter().filter(|r| !r.part || near.iter().any(|t| same(t, &r.table))).collect();
             let strays: Vec<[f64; 4]> = kept.iter().flat_map(|r| r.strays.iter().copied()).collect();
-            with_text_tables(p, kept.into_iter().map(|r| r.table.clone()).collect(), &strays, out.get(i).map_or(&[][..], Vec::as_slice))
+            with_text_tables(p, kept.into_iter().map(|r| r.table.clone()).collect(), &strays)
         })
         .collect()
 }
@@ -683,7 +677,7 @@ pub(crate) fn pages_tables_without(pages: &[Page], out: &[Vec<bool>]) -> Vec<(Ve
 /// The text-layout tables of `p` beside its drawn ones (`ruled`), and the blocks they took. A block is a drawn table's when its
 /// middle is in the table's height and it reaches into the table's width (a cell's line running past the table's edge is the
 /// cell's); a turned block (a watermark, a stamp) is not.
-fn with_text_tables(p: &Page, ruled: Vec<Table>, strays: &[[f64; 4]], left_out: &[bool]) -> (Vec<Table>, Vec<bool>) {
+fn with_text_tables(p: &Page, ruled: Vec<Table>, strays: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>) {
     let inside = |b: &Block| {
         let (x, y) = ((b.rect[0] + b.rect[2]) / 2.0, (b.rect[1] + b.rect[3]) / 2.0);
         // a block reaching out of the table is the table's only when no word of it was left out of the cells
@@ -700,8 +694,7 @@ fn with_text_tables(p: &Page, ruled: Vec<Table>, strays: &[[f64; 4]], left_out: 
                     && ((x >= t.rect[0] && x <= t.rect[2]) || !holds_stray)
             })
     };
-    let mut consumed: Vec<bool> =
-        p.blocks.iter().enumerate().map(|(i, b)| left_out.get(i).copied().unwrap_or(false) || (!ruled.is_empty() && inside(b))).collect();
+    let mut consumed: Vec<bool> = p.blocks.iter().map(|b| !ruled.is_empty() && inside(b)).collect();
     let rest: Vec<usize> = (0..p.blocks.len()).filter(|&i| !consumed[i]).collect();
     let others: Vec<Block> = rest.iter().map(|&i| p.blocks[i].clone()).collect();
     let (more, taken) = tables(&others);
@@ -1213,15 +1206,27 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
 /// The paragraphs, tables and pictures of `pages`, in reading order, page after page: a table a page break cut is one table (no
 /// break between its parts), and a page break between the pages elsewhere.
 pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
-    items_without(pages, &running(pages))
+    let found = pages_tables(pages);
+    let marks = running_in(pages, &found);
+    items_from(pages, found, &marks)
 }
 
 /// WHIQ (item 79): [`items`] with the running header and footer lines `running` found (on these pages or a longer run of them)
 /// left out of the text, as Acrobat's export takes them out of the flowing text.
 pub(crate) fn items_without<'a>(pages: &'a [Page], running: &[Vec<Option<Furniture>>]) -> Vec<Item<'a>> {
-    let out_of_text: Vec<Vec<bool>> = running.iter().map(|r| r.iter().map(Option::is_some).collect()).collect();
+    items_from(pages, pages_tables(pages), running)
+}
+
+/// [`items_without`] with the pages' tables found.
+fn items_from<'a>(pages: &'a [Page], mut found: Vec<(Vec<Table>, Vec<bool>)>, running: &[Vec<Option<Furniture>>]) -> Vec<Item<'a>> {
+    // a running line is held by no table (those are found first): taken out, the tables stay as they are
+    for ((_, consumed), marks) in found.iter_mut().zip(running) {
+        for (c, m) in consumed.iter_mut().zip(marks) {
+            *c |= m.is_some();
+        }
+    }
     let mut out = Vec::new();
-    for (i, mut page_items) in layout_pages(pages, &out_of_text).into_iter().enumerate() {
+    for (i, mut page_items) in layout_pages(pages, found).into_iter().enumerate() {
         if i > 0 {
             // only the page that follows in the document goes on with a table (a list of pages "1,7" joins nothing)
             let follows = pages[i - 1].number.checked_add(1) == Some(pages[i].number);
@@ -1305,14 +1310,14 @@ fn runs_on(a: &[Run], b: &[Run]) -> bool {
 /// WHIQ (item 79): [`items`] without joining the pages: each page's own (an export with a sheet for each page). Its tables are
 /// read with the pages either side in view (the rows a page break carried are rows).
 pub(crate) fn page_items(pages: &[Page]) -> Vec<Vec<Item<'_>>> {
-    layout_pages(pages, &[])
+    layout_pages(pages, pages_tables(pages))
 }
 
-/// Each page's items, the blocks `out` marks left out.
-fn layout_pages<'a>(pages: &'a [Page], out: &[Vec<bool>]) -> Vec<Vec<Item<'a>>> {
+/// Each page's items, with its tables and the blocks they (or a running line) took.
+fn layout_pages(pages: &[Page], found: Vec<(Vec<Table>, Vec<bool>)>) -> Vec<Vec<Item<'_>>> {
     let body = body_size(pages);
     let mut by_page = Vec::new();
-    let mut found = pages_tables_without(pages, out).into_iter();
+    let mut found = found.into_iter();
     for p in pages {
         let (tables, consumed) = found.next().unwrap_or_default();
         // Blocks and images by their top edge, top to bottom.
@@ -1364,11 +1369,17 @@ fn digit_runs(t: &str) -> Vec<&str> {
 /// left, right or middle, within the agreed column tolerance; its digits aside, "Page 3 of 8"), above everything else on its page
 /// (a header) or below it (a footer). A page whose text all repeats (two copies of one page) has none: its text is its body.
 pub(crate) fn running(pages: &[Page]) -> Vec<Vec<Option<Furniture>>> {
+    running_in(pages, &pages_tables(pages))
+}
+
+/// [`running`] with the pages' tables found: a block a table holds is the table's, never a running line.
+fn running_in(pages: &[Page], found: &[(Vec<Table>, Vec<bool>)]) -> Vec<Vec<Option<Furniture>>> {
     let key = |b: &Block| running_key(&b.text);
+    let taken = |i: usize, k: usize| found.get(i).and_then(|f| f.1.get(k)).copied().unwrap_or(false);
     let mut by_key: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
     for (i, p) in pages.iter().enumerate() {
         for (k, b) in p.blocks.iter().enumerate() {
-            if upright(b.rotation) && !b.text.trim().is_empty() {
+            if upright(b.rotation) && !b.text.trim().is_empty() && !taken(i, k) {
                 by_key.entry(key(b)).or_default().push((i, k));
             }
         }
@@ -1389,11 +1400,15 @@ pub(crate) fn running(pages: &[Page]) -> Vec<Vec<Option<Furniture>>> {
             let near = spots[from..].iter().take_while(|s| pages[s.0].blocks[s.1].rect[1] <= y + COL_TOL);
             for &(j, m) in near.filter(|s| s.0 != i) {
                 let o = &pages[j].blocks[m];
-                if same_place(b, o) {
-                    let (mine, theirs) = (digit_runs(&b.text), digit_runs(&o.text));
+                // a repeat: each digit run the same, or a page number (it goes up as the pages do: a carried-forward total at a
+                // page's foot is the page's own text)
+                let (mine, theirs) = (digit_runs(&b.text), digit_runs(&o.text));
+                let step = i64::try_from(pages[i].number).ok().zip(i64::try_from(pages[j].number).ok()).map(|(a, b)| a - b);
+                let counts = |x: &str, y: &str| x.parse::<i64>().ok().zip(y.parse::<i64>().ok()).zip(step).is_some_and(|((x, y), s)| x - y == s);
+                if same_place(b, o) && mine.len() == theirs.len() && mine.iter().zip(&theirs).all(|(x, y)| x == y || counts(x, y)) {
                     let varies = repeated[i][k].get_or_insert_with(|| vec![false; mine.len()]);
-                    for (n, d) in mine.iter().enumerate() {
-                        if theirs.get(n) != Some(d) {
+                    for (n, (x, y)) in mine.iter().zip(&theirs).enumerate() {
+                        if x != y {
                             varies[n] = true;
                         }
                     }
