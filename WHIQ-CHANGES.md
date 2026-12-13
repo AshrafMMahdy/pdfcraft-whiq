@@ -495,3 +495,14 @@ Agreed by the owner 2026-12-13 from item 75.8: "lets do (a) and (b) not (c)".
   (51 guessed before), 8 pages as one section (13 before), its tables whole over the breaks, 99% of its table cells (96% before).
 - **The heading-tag reader** (`a11y::headings_where`) reads only the exported pages' text, and its four bounds (10,000 headings,
   1,000,000 tree entries, 256 levels, 256-character titles) say when they stop it.
+- **After the blind review** (2026-12-13): the per-page read lays each page out on its own again (a table joined over a page
+  break had shifted the read's pages); the lines repeated at the same place at the top or foot of the pages (a running header or
+  footer: never a table's text, its changing digits counting the pages) leave the flowing text as in Acrobat's export — Word's
+  header and footer hold them (a page number as Word's PAGE field), HTML, Markdown, RTF and the workbook leave them out and the
+  answer names them (`running_lines`), the per-page read and page sheets keep them — and a sentence a page break cut is one
+  paragraph; tables join only over following pages, on one grid of both parts' column lines; the decimal separator is read only
+  from figures valid with it (item numbers "1.1.1" and dates decide nothing); a workbook's styles always hold Normal, every cell of
+  a merged range carries its look, "+5" keeps its sign, a percentage is its exact hundredth, figures over Excel's 15 digits are
+  counted, a continued sheet's real names are given; "01." is Word's leading-zero numbering; heading levels past Word's nine (HTML's
+  and Markdown's six) are said when hit; the answer gives `headings_from` (tags, bookmarks or type sizes) and counts the pictures a
+  Markdown, RTF or workbook export leaves out; a JSON `null` is not sent; the OCR layer adds its notes to the export's.
