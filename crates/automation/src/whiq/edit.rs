@@ -264,7 +264,8 @@ pub fn batch(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
                 params.remove("ocr");
                 let bare = bare_pages(e, id, &pages)?;
                 let mut v = run_op(e, id, &raw, params, ctx)?;
-                let mut notes = Vec::new();
+                // the export's own notes (a workbook's cells left as text …) first, this layer's after them
+                let mut notes = notes_of(&v);
                 if !bare.is_empty() {
                     let (n, have, their) = if bare.len() == 1 { ("page", "has", "its") } else { ("pages", "have", "their") };
                     notes.push(if mode == "off" {
@@ -342,6 +343,11 @@ fn export_ocr_mode(params: &Map<String, Value>) -> Res<String> {
             "auto (the default) reads the pages with no text layer by OCR first; off exports what the pages' text layer holds; force reads every page by OCR",
         )),
     }
+}
+
+/// WHIQ (item 79): the notes an answer already carries.
+fn notes_of(v: &Value) -> Vec<String> {
+    v.get("notes").and_then(Value::as_array).map(|a| a.iter().filter_map(|n| n.as_str().map(String::from)).collect()).unwrap_or_default()
 }
 
 /// The parameters Export PDF takes here (`ocr` is this layer's; `overwrite` every written file's; `caller` every command's; `sheets`
@@ -486,7 +492,8 @@ fn export_office(e: &mut Engine, id: u64, a: &Map<String, Value>, mut params: Ma
     if let Some(o) = v.as_object_mut() {
         o.insert("document".into(), json!(handle(id)));
     }
-    let mut notes: Vec<String> = Vec::new();
+    // the export's own notes (a workbook's cells left as text …) first, the OCR's after them
+    let mut notes: Vec<String> = notes_of(&v);
     let results: Vec<Value> = ocr_result.get("pages").and_then(Value::as_array).cloned().unwrap_or_default();
     // the pages OCR read: those where it found words, those where it found none, and (force) those whose text layer already held
     // every word it read

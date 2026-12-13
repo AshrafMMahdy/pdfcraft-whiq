@@ -843,6 +843,23 @@ fn scanned_pages_are_read_by_ocr_and_ocr_makes_them_searchable() {
     for row in ["| Item | Qty | Rate |", "| Concrete | 104 | 4850 |", "| Steel | 156 | 4200 |", "| Formwork | 286 | 680 |"] {
         assert!(md.contains(row), "{row} in {md}");
     }
+    // (item 79) the same scanned table into a workbook: the workbook's own note (the heading outside the table) and OCR's both said
+    let wb = s.ok(
+        "execute",
+        json!({"document": tscan["document"], "command": "doc_export_office", "params": {"path": "table-scan.xlsx", "sheets": "table"}}),
+    );
+    let notes: Vec<&str> = wb["notes"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(notes.iter().any(|n| n.starts_with("1 paragraph of text outside the tables")), "{wb}");
+    assert!(notes.iter().any(|n| n.starts_with("page 1 was read by OCR")), "{wb}");
+    assert_eq!(wb["sheets"], json!(["Table 1"]), "{wb}");
+    // and in a batch (the page as it stands: no text layer, said beside the workbook's own note)
+    let b = s.ok(
+        "batch",
+        json!({"document": tscan["document"], "commands": [{"command": "doc_export_office", "params": {"path": "b.xlsx", "sheets": "page", "ocr": "off"}}]}),
+    );
+    let step = &b["results"][0]["result"];
+    assert_eq!(step["sheets"], json!(["Page 1"]), "{b}");
+    assert!(step["notes"].to_string().contains("no text layer and ocr is off"), "{b}");
     // force reads a page that has a text layer too
     let typed = s.ok("convert", json!({"markdown": "# Typed page\n\nPoured on Monday.\n", "path": "typed.pdf"}));
     let forced =
