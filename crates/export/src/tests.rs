@@ -112,7 +112,7 @@ fn word_table_cell_widths_follow_the_columns_they_span() {
         |text: &str, span| Cell { text: text.into(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span, fill: None, align: Align::Left };
     let table = Table {
         ruled: false,
-        header_repeats: false,
+        header_rows: 0,
         rect: [0.0, 0.0, 300.0, 100.0],
         cols: vec![0.0, 50.0, 150.0],
         rows: vec![
@@ -1374,8 +1374,7 @@ fn a_drawn_table_keeps_its_borders_and_cell_fills_in_word() {
         align: Align::Left,
     };
     let plain = Cell { text: "1.1".into(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span: 1, fill: None, align: Align::Left };
-    let mut table =
-        Table { ruled: true, header_repeats: false, rect: [0.0, 0.0, 100.0, 40.0], cols: vec![0.0], rows: vec![vec![header], vec![plain]] };
+    let mut table = Table { ruled: true, header_rows: 0, rect: [0.0, 0.0, 100.0, 40.0], cols: vec![0.0], rows: vec![vec![header], vec![plain]] };
     let xml = docx_table(&table);
     assert!(xml.contains("<w:insideH w:val=\"single\""), "{xml}");
     assert!(xml.contains("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"1F3863\"/>"), "{xml}");
@@ -1846,4 +1845,235 @@ fn word_text_flows_over_pages_and_a_positioned_page_keeps_its_own() {
     let xml = part(&docx(&[plain(0, "First page."), turned, plain(2, "Third page.")], "T"), "word/document.xml");
     assert_eq!(xml.matches("<w:sectPr").count(), 3, "{xml}");
     assert_eq!(xml.matches("<w:pgSz w:w=\"15840\" w:h=\"12240\"").count(), 1, "{xml}");
+}
+
+// WHIQ (item 79): Export PDF ▸ Spreadsheet ▸ Excel Workbook.
+
+/// A sheet's cells: (reference, value or inline text, style index).
+fn sheet_cells(xml: &str) -> Vec<(String, String, usize)> {
+    xml.split("<c r=\"")
+        .skip(1)
+        .map(|c| {
+            let r = c.split('"').next().unwrap_or("").to_string();
+            let s = c
+                .split_once(" s=\"")
+                .filter(|(head, _)| !head.contains('>'))
+                .map_or(0, |(_, t)| t.split('"').next().unwrap_or("0").parse().unwrap_or(0));
+            let v = if let Some((_, t)) = c.split_once("<t xml:space=\"preserve\">") {
+                t.split("</t>").next().unwrap_or("").to_string()
+            } else if let Some((_, t)) = c.split_once("<v>") {
+                format!("={}", t.split("</v>").next().unwrap_or(""))
+            } else {
+                String::new()
+            };
+            (r, v, s)
+        })
+        .collect()
+}
+
+/// The number format of style `s` in styles.xml ("" for General).
+fn style_format(styles: &str, s: usize) -> String {
+    let xf = styles.split("<cellXfs").nth(1).unwrap_or("").split("<xf ").nth(s + 1).unwrap_or("");
+    let id: usize = xf.split("numFmtId=\"").nth(1).and_then(|t| t.split('"').next()).and_then(|t| t.parse().ok()).unwrap_or(0);
+    if id == 0 {
+        return String::new();
+    }
+    styles.split(&format!("<numFmt numFmtId=\"{id}\" formatCode=\"")).nth(1).and_then(|t| t.split('"').next()).unwrap_or("?").replace("&quot;", "\"")
+}
+
+/// A bill over two pages: a heading, a drawn table of three columns (its header, two rows; the next page goes on with a third row
+/// and a total line under it).
+fn bill_pages() -> [Page; 2] {
+    let xs = [50.0, 100.0, 200.0, 300.0];
+    let cols = [52.0, 102.0, 202.0];
+    let mut words = row_words(["Item", "Qty", "Amount"], cols, 685.0, 0);
+    words.extend(row_words(["1", "1,200", "4,850.50"], cols, 665.0, 1));
+    words.extend(row_words(["2", "16", "(300.00)"], cols, 645.0, 2));
+    let first = Page {
+        width: 612.0,
+        height: 792.0,
+        blocks: vec![line("Bill of quantities", 50.0, 200.0, 740.0)],
+        words,
+        rules: grid_rules(&xs, &[700.0, 680.0, 660.0, 640.0]),
+        ..Default::default()
+    };
+    let next = Page {
+        number: 1,
+        width: 612.0,
+        height: 792.0,
+        blocks: vec![line("Total carried to summary", 50.0, 250.0, 600.0)],
+        words: row_words(["3", "2.5", "12%"], cols, 735.0, 0),
+        rules: grid_rules(&xs, &[750.0, 730.0]),
+        ..Default::default()
+    };
+    [first, next]
+}
+
+#[test]
+fn a_workbook_has_a_worksheet_for_each_table_page_or_the_document() {
+    let pages = bill_pages();
+    // a worksheet for each table: the table the page break cut is one, its figures numbers shown as the PDF shows them
+    let w = xlsx(&pages, Sheets::Table, None, "Bill");
+    assert_eq!((w.sheets.clone(), w.decimal, w.text_left_out, w.ambiguous), (vec!["Table 1".to_string()], Some('.'), 2, 0));
+    let sheet = part(&w.bytes, "xl/worksheets/sheet1.xml");
+    let styles = part(&w.bytes, "xl/styles.xml");
+    let cells = sheet_cells(&sheet);
+    let got: Vec<(&str, &str, String)> = cells.iter().map(|(r, v, s)| (r.as_str(), v.as_str(), style_format(&styles, *s))).collect();
+    assert_eq!(
+        got,
+        [
+            ("A1", "Item", String::new()),
+            ("B1", "Qty", String::new()),
+            ("C1", "Amount", String::new()),
+            ("A2", "=1", String::new()),
+            ("B2", "=1200", "#,##0".to_string()),
+            ("C2", "=4850.5", "#,##0.00".to_string()),
+            ("A3", "=2", String::new()),
+            ("B3", "=16", String::new()),
+            ("C3", "=-300", "0.00;(0.00)".to_string()),
+            ("A4", "=3", String::new()),
+            ("B4", "=2.5", "0.0".to_string()),
+            ("C4", "=0.12", "0%".to_string()),
+        ]
+    );
+    // the drawn borders: every cell of the table is bordered
+    assert!(
+        styles.contains("<left style=\"thin\">")
+            && cells.iter().all(|(_, _, s)| styles.split("<cellXfs").nth(1).unwrap().split("<xf ").nth(s + 1).unwrap().contains("borderId=\"1\""))
+    );
+    // the column widths are the PDF's (50 and 100 points)
+    assert!(sheet.contains("<col min=\"1\" max=\"1\" width=\"9.52\" customWidth=\"1\"/><col min=\"2\" max=\"2\" width=\"19.05\""), "{sheet}");
+    // a worksheet for each page: the table's two parts, each with its page's text
+    let w = xlsx(&pages, Sheets::Page, None, "Bill");
+    assert_eq!(w.sheets, ["Page 1", "Page 2"]);
+    let first = sheet_cells(&part(&w.bytes, "xl/worksheets/sheet1.xml"));
+    assert_eq!((first[0].0.as_str(), first[0].1.as_str(), first.len()), ("A1", "Bill of quantities", 10));
+    let second = sheet_cells(&part(&w.bytes, "xl/worksheets/sheet2.xml"));
+    assert_eq!(second.iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), ["=3", "=2.5", "=0.12", "Total carried to summary"]);
+    // one for the document: its text a line to a row in column A, the table whole
+    let w = xlsx(&pages, Sheets::Document, None, "Bill");
+    let all = sheet_cells(&part(&w.bytes, "xl/worksheets/sheet1.xml"));
+    assert_eq!(w.sheets, ["Sheet1"]);
+    assert_eq!(
+        (all.first().map(|c| c.1.as_str()), all.last().map(|c| (c.0.as_str(), c.1.as_str()))),
+        (Some("Bill of quantities"), Some(("A6", "Total carried to summary")))
+    );
+    // the package: the workbook names its sheets, and the content types list each part
+    let types = part(&w.bytes, "[Content_Types].xml");
+    assert!(types.contains("/xl/worksheets/sheet1.xml") && types.contains("spreadsheetml.sheet.main+xml"), "{types}");
+    assert!(part(&w.bytes, "xl/workbook.xml").contains("<sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/>"));
+    // no table: no worksheet to write
+    let text_only = Page { width: 612.0, height: 792.0, blocks: vec![line("Notes only", 50.0, 200.0, 700.0)], ..Default::default() };
+    let w = xlsx(&[text_only], Sheets::Table, None, "Notes");
+    assert!(w.sheets.is_empty() && w.bytes.is_empty() && w.text_left_out == 1);
+}
+
+/// A figure that reads either way ("1,234") stays text when the document's figures do not show its decimal separator, said; given
+/// the separator, it is a number.
+#[test]
+fn a_figure_that_reads_either_way_needs_the_decimal_separator() {
+    let xs = [50.0, 100.0, 200.0, 300.0];
+    let cols = [52.0, 102.0, 202.0];
+    let mut words = row_words(["Item", "Qty", "Amount"], cols, 685.0, 0);
+    words.extend(row_words(["1", "1,234", "18,000"], cols, 665.0, 1));
+    words.extend(row_words(["2", "16", "250"], cols, 645.0, 2));
+    let p = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &[700.0, 680.0, 660.0, 640.0]), ..Default::default() };
+    let w = xlsx(std::slice::from_ref(&p), Sheets::Table, None, "T");
+    assert_eq!((w.decimal, w.ambiguous, w.ambiguous_first.as_deref()), (None, 2, Some("1,234")));
+    let cells = sheet_cells(&part(&w.bytes, "xl/worksheets/sheet1.xml"));
+    assert!(cells.iter().any(|c| c.0 == "B2" && c.1 == "1,234") && cells.iter().any(|c| c.0 == "B3" && c.1 == "=16"), "{cells:?}");
+    let w = xlsx(std::slice::from_ref(&p), Sheets::Table, Some(','), "T");
+    assert_eq!((w.decimal, w.ambiguous), (Some(','), 0));
+    let cells = sheet_cells(&part(&w.bytes, "xl/worksheets/sheet1.xml"));
+    assert!(cells.iter().any(|c| c.0 == "B2" && c.1 == "=1.234") && cells.iter().any(|c| c.0 == "C2" && c.1 == "=18"), "{cells:?}");
+}
+
+/// A cell spanning columns is merged across them; a cell keeps its fill, its bold and its alignment.
+#[test]
+fn a_workbook_keeps_merged_cells_fills_and_alignment() {
+    let xs = [50.0, 150.0, 250.0, 350.0];
+    // the top band has no inner column lines: one cell across the three columns
+    let mut rules: Vec<[f64; 4]> = [50.0, 350.0].iter().map(|&x| [x, 640.0, x, 720.0]).collect();
+    rules.extend([150.0, 250.0].iter().map(|&x| [x, 640.0, x, 700.0]));
+    rules.extend([720.0, 700.0, 680.0, 660.0, 640.0].iter().map(|&y| [50.0, y, 350.0, y]));
+    let words = vec![
+        Word { bold: true, ..word("Schedule", 180.0, 705.0, 220.0, 715.0, 0) },
+        word("Left", 52.0, 685.0, 80.0, 695.0, 1),
+        word("Middle", 180.0, 685.0, 220.0, 695.0, 1),
+        word("Right", 310.0, 685.0, 348.0, 695.0, 1),
+        word("a", 52.0, 665.0, 60.0, 675.0, 2),
+        word("b", 196.0, 665.0, 204.0, 675.0, 2),
+        word("1,200.50", 300.0, 665.0, 348.0, 675.0, 2),
+        word("c", 52.0, 645.0, 60.0, 655.0, 3),
+        word("d", 196.0, 645.0, 204.0, 655.0, 3),
+        word("9.00", 328.0, 645.0, 348.0, 655.0, 3),
+    ];
+    let _ = xs;
+    let fills = vec![([50.0, 700.0, 350.0, 720.0], [0.12, 0.22, 0.39])];
+    let p = Page { width: 612.0, height: 792.0, words, rules, fills, ..Default::default() };
+    let w = xlsx(std::slice::from_ref(&p), Sheets::Table, None, "T");
+    let sheet = part(&w.bytes, "xl/worksheets/sheet1.xml");
+    let styles = part(&w.bytes, "xl/styles.xml");
+    assert!(sheet.contains("<mergeCells count=\"1\"><mergeCell ref=\"A1:C1\"/></mergeCells>"), "{sheet}");
+    let xf = |r: &str| {
+        let s = sheet_cells(&sheet).into_iter().find(|c| c.0 == r).unwrap().2;
+        styles.split("<cellXfs").nth(1).unwrap().split("<xf ").nth(s + 1).unwrap().to_string()
+    };
+    let fill_of = |x: &str| x.split("fillId=\"").nth(1).and_then(|t| t.split('"').next()).unwrap().parse::<usize>().unwrap();
+    assert!(fill_of(&xf("A1")) >= 2 && styles.contains("<fgColor rgb=\"FF1F3863\"/>"), "{styles}");
+    let font_of = |x: &str| x.split("fontId=\"").nth(1).and_then(|t| t.split('"').next()).unwrap().parse::<usize>().unwrap();
+    assert!(styles.split("<font>").nth(font_of(&xf("A1")) + 1).unwrap().starts_with("<b/>"), "{styles}");
+    assert!(xf("B2").contains("horizontal=\"center\"") && xf("C2").contains("horizontal=\"right\"") && !xf("A2").contains("horizontal="));
+    assert!(xf("C3").contains("horizontal=\"right\"") && xf("C3").contains("applyNumberFormat=\"1\""));
+}
+
+/// A text longer than a cell holds (Excel's 32,767 characters) goes on in the cells below, said; worksheets keep names of their own.
+#[test]
+fn a_long_text_goes_on_below_and_worksheet_names_are_their_own() {
+    let long = "word ".repeat(8_000);
+    let p = Page { width: 612.0, height: 792.0, blocks: vec![line(long.trim(), 50.0, 560.0, 700.0)], ..Default::default() };
+    let w = xlsx(std::slice::from_ref(&p), Sheets::Document, None, "T");
+    let cells = sheet_cells(&part(&w.bytes, "xl/worksheets/sheet1.xml"));
+    assert_eq!((w.long_cells, cells.len()), (1, 2));
+    assert_eq!((cells[0].1.chars().count(), cells[0].1.chars().count() + cells[1].1.chars().count()), (32_767, long.trim().chars().count()));
+    // a page asked for twice: two worksheets, each its own name (Excel refuses a workbook with two of one name)
+    let w = xlsx(&[p.clone(), p], Sheets::Page, None, "T");
+    assert_eq!(w.sheets, ["Page 1", "Page 1 (2)"]);
+}
+
+/// A bill whose title rows reach past its last column (an empty band beside the body) goes on as one table on the next page, where
+/// its body is narrower; a header row the next page repeats below the title rows is kept once, Word repeating the rows down to it.
+#[test]
+fn a_table_whose_title_reaches_further_goes_on_over_the_page_break() {
+    let cols = [52.0, 102.0, 202.0];
+    // page one: a title band from 50 to 400 over a body from 50 to 300
+    let mut rules: Vec<[f64; 4]> = [50.0, 400.0].iter().map(|&x| [x, 680.0, x, 720.0]).collect();
+    rules.push([50.0, 640.0, 50.0, 680.0]);
+    rules.extend([100.0, 200.0, 300.0].iter().map(|&x| [x, 640.0, x, 700.0]));
+    rules.extend([720.0, 700.0].iter().map(|&y| [50.0, y, 400.0, y]));
+    rules.extend([680.0, 660.0, 640.0].iter().map(|&y| [50.0, y, 300.0, y]));
+    let mut words = vec![word("Section C", 52.0, 705.0, 100.0, 715.0, 0)];
+    words.extend(row_words(["Item", "Qty", "Amount"], cols, 685.0, 1));
+    words.extend(row_words(["1", "4", "10"], cols, 665.0, 2));
+    words.extend(row_words(["2", "5", "20"], cols, 645.0, 3));
+    let first = Page { width: 612.0, height: 792.0, words, rules, ..Default::default() };
+    let mut words = row_words(["Item", "Qty", "Amount"], cols, 735.0, 0);
+    words.extend(row_words(["3", "6", "30"], cols, 715.0, 1));
+    words.extend(row_words(["4", "7", "40"], cols, 695.0, 2));
+    let next = Page {
+        number: 1,
+        width: 612.0,
+        height: 792.0,
+        words,
+        rules: grid_rules(&[50.0, 100.0, 200.0, 300.0], &[750.0, 730.0, 710.0, 690.0]),
+        ..Default::default()
+    };
+    let pages = [first, next];
+    let xml = part(&docx(&pages, "T"), "word/document.xml");
+    assert_eq!(xml.matches("<w:tbl>").count(), 1, "{xml}");
+    let rows: Vec<Vec<String>> = word_table_rows(&xml).into_iter().map(|r| r.into_iter().filter(|c| !c.is_empty()).collect()).collect();
+    assert_eq!(rows.iter().map(|r| r.join("|")).collect::<Vec<_>>(), ["Section C", "Item|Qty|Amount", "1|4|10", "2|5|20", "3|6|30", "4|7|40"]);
+    assert_eq!(xml.matches("<w:tblHeader/>").count(), 2, "{xml}");
+    let w = xlsx(&pages, Sheets::Table, None, "T");
+    assert_eq!(w.sheets, ["Table 1"]);
 }

@@ -126,9 +126,9 @@ pub struct Table {
     pub rows: Vec<Vec<Cell>>,
     /// WHIQ (item 75): read from its drawn cell borders (the writers give it borders; a table read from the text layout has none).
     pub ruled: bool,
-    /// WHIQ (item 79): its first row is a header the PDF repeats at the top of each page the table runs onto (Word's repeat
-    /// header rows): kept once, and marked to repeat in Word.
-    pub header_repeats: bool,
+    /// WHIQ (item 79): how many of its rows, from the top, repeat at the top of each page it runs onto in Word (Word's repeat
+    /// header rows): down to the header the PDF repeated on its pages (kept once); 0 when it repeats none.
+    pub header_rows: usize,
 }
 
 /// What goes into the output, in order.
@@ -577,7 +577,7 @@ pub(crate) fn tables(blocks: &[Block]) -> (Vec<Table>, Vec<bool>) {
             right,
             used.iter().map(|&i| blocks[i].rect[3]).fold(f64::MIN, f64::max),
         ];
-        out.push(Table { rect, cols: edges, rows: rows_out, ruled: false, header_repeats: false });
+        out.push(Table { rect, cols: edges, rows: rows_out, ruled: false, header_rows: 0 });
     };
     // Runs of consecutive multi-column rows are tables. Rows on either side of a run that
     // hold a single cell wide enough to span two columns (a header band, a totals row) join
@@ -641,7 +641,7 @@ pub(crate) fn pages_tables(pages: &[Page]) -> Vec<(Vec<Table>, Vec<bool>)> {
     let found: Vec<Vec<Ruled>> = pages.iter().map(ruled_tables).collect();
     // the pages either side in the document (a list of pages out of order, or a window, has them or not)
     let at: HashMap<usize, usize> = pages.iter().enumerate().map(|(i, p)| (p.number, i)).collect();
-    let cols_near = |i: usize| -> Vec<&Vec<f64>> {
+    let cols_near = |i: usize| -> Vec<&Table> {
         let n = pages[i].number;
         [n.checked_sub(1), n.checked_add(1)]
             .into_iter()
@@ -650,16 +650,24 @@ pub(crate) fn pages_tables(pages: &[Page]) -> Vec<(Vec<Table>, Vec<bool>)> {
             .filter_map(|&j| found.get(j))
             .flatten()
             .filter(|r| !r.part)
-            .map(|r| &r.table.cols)
+            .map(|r| &r.table)
             .collect()
     };
-    let same = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= COL_TOL);
+    // a part's columns are a table's where the part lies across it: the table's column lines within the part's width are the
+    // part's (a title row over the table may reach further)
+    let same = |table: &Table, part: &Table| {
+        let lines = |t: &Table| t.cols.iter().copied().chain([t.rect[2]]).collect::<Vec<f64>>();
+        let (outer, mine) = (lines(table), lines(part));
+        let (left, right) = (mine[0], mine[mine.len() - 1]);
+        let within: Vec<f64> = outer.into_iter().filter(|x| *x >= left - COL_TOL && *x <= right + COL_TOL).collect();
+        within.len() == mine.len() && within.iter().zip(&mine).all(|(x, y)| (x - y).abs() <= COL_TOL)
+    };
     pages
         .iter()
         .enumerate()
         .map(|(i, p)| {
             let near = cols_near(i);
-            let kept: Vec<&Ruled> = found[i].iter().filter(|r| !r.part || near.iter().any(|c| same(c, &r.table.cols))).collect();
+            let kept: Vec<&Ruled> = found[i].iter().filter(|r| !r.part || near.iter().any(|t| same(t, &r.table))).collect();
             let strays: Vec<[f64; 4]> = kept.iter().flat_map(|r| r.strays.iter().copied()).collect();
             with_text_tables(p, kept.into_iter().map(|r| r.table.clone()).collect(), &strays)
         })
@@ -1195,52 +1203,38 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
     }
     // smaller than a table: read only as the part a page break cut off a table on the page before or after (item 79)
     let part = rows.len() == 1 || !(nc >= 3 || rows.len() >= 3);
-    Some(Ruled {
-        table: Table { rect: [xs[0], ys[nr], xs[nc], ys[0]], cols: xs[..nc].to_vec(), rows, ruled: true, header_repeats: false },
-        part,
-        strays,
-    })
+    Some(Ruled { table: Table { rect: [xs[0], ys[nr], xs[nc], ys[0]], cols: xs[..nc].to_vec(), rows, ruled: true, header_rows: 0 }, part, strays })
 }
 
+/// The paragraphs, tables and pictures of `pages`, in reading order, page after page: a table a page break cut is one table (no
+/// break between its parts), and a page break between the pages elsewhere.
 pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
-    let body = body_size(pages);
     let mut out = Vec::new();
-    let mut found = pages_tables(pages).into_iter();
-    for (i, p) in pages.iter().enumerate() {
-        let (tables, consumed) = found.next().unwrap_or_default();
-        // Blocks and images by their top edge, top to bottom.
-        // A paragraph sits where its first run does: its other runs follow along its line and the
-        // lines it wraps onto. WHIQ (item 79): a document with an outline has its headings from it (a paragraph that is a
-        // bookmark's title, at the bookmark's level); without one they are judged from their type sizes.
-        let mut parts: Vec<(f64, f64, Item)> = flowing_paragraphs(&p.blocks, &consumed, body)
-            .into_iter()
-            .filter_map(|runs| {
-                let first = runs.first()?.block;
-                let lvl = match &p.headings {
-                    Some(titles) => outline_level(&runs, titles),
-                    None => para_level(&runs, body),
-                };
-                Some((first.rect[3], first.rect[0], Item::Para(runs, lvl)))
-            })
-            .collect();
-        parts.extend(tables.into_iter().map(|t| (t.rect[3], t.rect[0], Item::Table(t))));
-        parts.extend(p.images.iter().map(|im| (im.rect[3], im.rect[0], Item::Img(im))));
-        // Reading order: columns one after another (a recursive XY cut), top to bottom in each.
-        let rects: Vec<[f64; 4]> = parts.iter().map(|(_, _, it)| item_rect(it)).collect();
-        let order = reading_order(&rects);
-        let mut slots: Vec<Option<Item>> = parts.into_iter().map(|x| Some(x.2)).collect();
-        let mut page_items: Vec<Item> = order.into_iter().filter_map(|i| slots.get_mut(i).and_then(Option::take)).collect();
+    for (i, mut page_items) in page_items(pages).into_iter().enumerate() {
         if i > 0 {
             // WHIQ (item 79): a drawn table the page break cut — the page before ends with it and this one starts with the rest,
             // with the same columns — is one table; a header row the PDF repeats at the top of the new page is kept once, and a
             // row the break split is one row
-            let joins = matches!((out.last(), page_items.first()), (Some(Item::Table(a)), Some(Item::Table(b))) if same_columns(a, b));
+            let joins = matches!((out.last(), page_items.first()), (Some(Item::Table(a)), Some(Item::Table(b))) if continues(a, b));
             if joins && let (Some(Item::Table(table)), Item::Table(rest)) = (out.last_mut(), page_items.remove(0)) {
+                // the wider part's columns (a title row over the first part can reach past the body's last column)
+                if rest.cols.len() > table.cols.len() {
+                    table.cols = rest.cols.clone();
+                }
+                table.rect[0] = table.rect[0].min(rest.rect[0]);
+                table.rect[2] = table.rect[2].max(rest.rect[2]);
                 let mut rows = rest.rows.into_iter().peekable();
-                let repeated = |a: &[Cell], b: &[Cell]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.text == y.text && x.span == y.span);
-                if table.rows.first().zip(rows.peek()).is_some_and(|(h, r)| repeated(h, r)) {
+                // the header: the first row of the table above built as this page's first row (its cells and spans, an empty
+                // band beside it aside; a title row over it is not), with its text
+                let trimmed = |r: &[Cell]| -> usize { r.iter().rposition(|c| !c.text.trim().is_empty()).map_or(0, |k| k + 1) };
+                let spans = |r: &[Cell]| r[..trimmed(r)].iter().map(|c| c.span).collect::<Vec<_>>();
+                let texts = |r: &[Cell]| r[..trimmed(r)].iter().map(|c| c.text.clone()).collect::<Vec<_>>();
+                if let Some(first) = rows.peek()
+                    && let Some(k) = table.rows.iter().position(|r| spans(r) == spans(first))
+                    && texts(&table.rows[k]) == texts(first)
+                {
                     rows.next();
-                    table.header_repeats = true;
+                    table.header_rows = k + 1;
                 }
                 // a row the break split (as Word lets a row break across pages): the page before has its text in some cells, this
                 // page in the others, and no cell has text on both — one row
@@ -1270,13 +1264,70 @@ pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
     out
 }
 
-/// WHIQ (item 79): two tables read from their drawn borders with the same columns (the agreed column tolerance).
-fn same_columns(a: &Table, b: &Table) -> bool {
+/// WHIQ (item 79): [`items`] without joining the pages: each page's own (an export with a sheet for each page). Its tables are
+/// read with the pages either side in view (the rows a page break carried are rows).
+pub(crate) fn page_items(pages: &[Page]) -> Vec<Vec<Item<'_>>> {
+    let body = body_size(pages);
+    let mut by_page = Vec::new();
+    let mut found = pages_tables(pages).into_iter();
+    for p in pages {
+        let (tables, consumed) = found.next().unwrap_or_default();
+        // Blocks and images by their top edge, top to bottom.
+        // A paragraph sits where its first run does: its other runs follow along its line and the
+        // lines it wraps onto. WHIQ (item 79): a document with an outline has its headings from it (a paragraph that is a
+        // bookmark's title, at the bookmark's level); without one they are judged from their type sizes.
+        let mut parts: Vec<(f64, f64, Item)> = flowing_paragraphs(&p.blocks, &consumed, body)
+            .into_iter()
+            .filter_map(|runs| {
+                let first = runs.first()?.block;
+                let lvl = match &p.headings {
+                    Some(titles) => outline_level(&runs, titles),
+                    None => para_level(&runs, body),
+                };
+                Some((first.rect[3], first.rect[0], Item::Para(runs, lvl)))
+            })
+            .collect();
+        parts.extend(tables.into_iter().map(|t| (t.rect[3], t.rect[0], Item::Table(t))));
+        parts.extend(p.images.iter().map(|im| (im.rect[3], im.rect[0], Item::Img(im))));
+        // Reading order: columns one after another (a recursive XY cut), top to bottom in each.
+        let rects: Vec<[f64; 4]> = parts.iter().map(|(_, _, it)| item_rect(it)).collect();
+        let order = reading_order(&rects);
+        let mut slots: Vec<Option<Item>> = parts.into_iter().map(|x| Some(x.2)).collect();
+        by_page.push(order.into_iter().filter_map(|i| slots.get_mut(i).and_then(Option::take)).collect());
+    }
+    by_page
+}
+
+/// WHIQ (item 79): whether `b`, at the top of a page, goes on with `a`, at the foot of the page before: both read from their drawn
+/// borders, and where they meet — `a`'s last row and `b`'s first — their cells' column lines are the same (the agreed column
+/// tolerance) as far as the narrower reaches; the wider one's cells past it are empty (a title row over a bill reaching past its
+/// last column leaves an empty band beside the body).
+fn continues(a: &Table, b: &Table) -> bool {
+    // a row's cells: (left, right, holds text)
+    let cells = |t: &Table, row: &[Cell]| -> Vec<(f64, f64, bool)> {
+        let mut at = 0usize;
+        row.iter()
+            .map(|c| {
+                let left = t.cols.get(at).copied().unwrap_or(t.rect[2]);
+                at += c.span.max(1);
+                (left, t.cols.get(at).copied().unwrap_or(t.rect[2]), !c.text.trim().is_empty())
+            })
+            .collect()
+    };
+    let (Some(last), Some(first)) = (a.rows.last(), b.rows.first()) else { return false };
+    let (x, y) = (cells(a, last), cells(b, first));
+    let (Some(xr), Some(yr)) = (x.last().map(|c| c.1), y.last().map(|c| c.1)) else { return false };
+    let right = xr.min(yr);
+    let inside = |v: &[(f64, f64, bool)]| -> (Vec<(f64, f64, bool)>, bool) {
+        (v.iter().copied().filter(|c| c.0 < right - COL_TOL).collect(), v.iter().any(|c| c.0 >= right - COL_TOL && c.2))
+    };
+    let ((x, x_past), (y, y_past)) = (inside(&x), inside(&y));
     a.ruled
         && b.ruled
-        && a.cols.len() == b.cols.len()
-        && a.cols.iter().zip(&b.cols).all(|(x, y)| (x - y).abs() <= COL_TOL)
-        && (a.rect[2] - b.rect[2]).abs() <= COL_TOL
+        && !x_past
+        && !y_past
+        && x.len() == y.len()
+        && x.iter().zip(&y).all(|(p, q)| (p.0 - q.0).abs() <= COL_TOL && (p.1.min(right) - q.1.min(right)).abs() <= COL_TOL)
 }
 
 /// WHIQ (item 79): a paragraph's heading level from the document's own headings (its heading tags or its outline): the level of

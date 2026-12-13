@@ -807,8 +807,12 @@ fn scanned_pages_are_read_by_ocr_and_ocr_makes_them_searchable() {
         (json!({"path": "x.md", "ocr": "maybe"}), "`ocr` takes"),
         (json!({"path": "x.txt"}), "does not end in a format Export PDF writes"),
         (json!({"pages": "1"}), "needs `path`"),
-        (json!({"path": "x.md", "dpi": 300}), "`dpi` is not a parameter (it takes path, pages, ocr, overwrite, caller)"),
+        (json!({"path": "x.md", "dpi": 300}), "`dpi` is not a parameter (it takes path, pages, ocr, sheets, decimal, overwrite, caller)"),
         (json!({"path": "/etc/x.md"}), "cannot be written"),
+        // a workbook's layout (item 79), before any page is read
+        (json!({"path": "x.xlsx"}), "a workbook needs `sheets`"),
+        (json!({"path": "x.xlsx", "sheets": "page", "decimal": "dot"}), "`decimal` takes"),
+        (json!({"path": "x.md", "sheets": "page"}), "are a workbook's"),
     ] {
         let bad = s.err("execute", json!({"document": scan["document"], "command": "doc_export_office", "params": params}));
         assert!(bad.to_string().contains(says), "{bad}");

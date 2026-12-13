@@ -344,8 +344,9 @@ fn export_ocr_mode(params: &Map<String, Value>) -> Res<String> {
     }
 }
 
-/// The parameters Export PDF takes here (`ocr` is this layer's; `overwrite` every written file's; `caller` every command's).
-const EXPORT_PARAMS: &[&str] = &["path", "pages", "ocr", "overwrite", "caller"];
+/// The parameters Export PDF takes here (`ocr` is this layer's; `overwrite` every written file's; `caller` every command's; `sheets`
+/// and `decimal` a workbook's, item 79).
+const EXPORT_PARAMS: &[&str] = &["path", "pages", "ocr", "sheets", "decimal", "overwrite", "caller"];
 
 /// WHIQ (item 75): Export PDF's arguments, checked before any page is read by OCR (a wrong one found after a long OCR run cost the
 /// run): its parameters, `ocr`, `path` and the format its extension names, `pages`. The OCR mode and the pages (0-based).
@@ -355,16 +356,20 @@ fn export_args(e: &mut Engine, id: u64, params: &Map<String, Value>) -> Res<(Str
     let Some(path) = params.get("path").and_then(Value::as_str).filter(|p| !p.trim().is_empty()) else {
         return Err(WhiqError::invalid(
             "doc_export_office needs `path`, the file to write, so nothing was exported",
-            "send path ending in .docx, .pptx, .html, .rtf or .md (the extension is the format)",
+            "send path ending in .docx, .xlsx, .pptx, .html, .rtf or .md (the extension is the format)",
         ));
     };
     let ext = std::path::Path::new(path).extension().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
-    if pdfcraft_engine::compare::OfficeFormat::from_extension(&ext).is_none() {
+    if pdfcraft_engine::compare::OfficeFormat::from_extension(&ext).is_none() && !ext.eq_ignore_ascii_case("xlsx") {
         return Err(WhiqError::invalid(
             format!("`path` {path:?} does not end in a format Export PDF writes, so nothing was exported"),
-            "end path in .docx (Word), .pptx (PowerPoint), .html, .rtf or .md (Markdown)",
+            "end path in .docx (Word), .xlsx (Excel), .pptx (PowerPoint), .html, .rtf or .md (Markdown)",
         ));
     }
+    // a workbook's layout and decimal separator (item 79), checked now: a refusal after a long OCR run would cost the run
+    let text = |k: &str| params.get(k).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
+    let (sheets, decimal) = (text("sheets"), text("decimal"));
+    crate::a11y::workbook_args(&ext, sheets.as_deref(), decimal.as_deref()).map_err(|err| classify(&err.to_string(), "doc_export_office"))?;
     // where it will be written, checked now (a refusal after a long OCR run would cost the run): as the write does it
     let target = match (&e.settings.write_root, std::path::Path::new(path).is_absolute()) {
         (Some(root), false) => root.join(path),
@@ -931,7 +936,7 @@ pub fn list_commands(a: &Map<String, Value>) -> Value {
                 // WHIQ (item 75): Export PDF reads scanned pages by OCR first, as Acrobat's export does
                 if d.name == "doc_export_office" {
                     params["ocr"] = json!({"type": "string", "enum": ["auto", "off", "force"], "description": "auto (default): the pages with no text layer (scans) are read by OCR first, as Acrobat's Recognize text if needed; off: only the text layer; force: every page read by OCR"});
-                    description.push_str(" Pages with no text layer (scans) are read by OCR first (ocr: auto) and named in ocr_pages; the PDF itself is not changed. A table drawn with its cell borders is read from the borders, with its cell fills.");
+                    description.push_str(" Pages with no text layer (scans) are read by OCR first (ocr: auto) and named in ocr_pages; the PDF itself is not changed.");
                 }
                 json!({"command": d.name, "description": description, "params": params})
             }),

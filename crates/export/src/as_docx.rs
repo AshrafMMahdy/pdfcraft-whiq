@@ -52,8 +52,9 @@ pub(crate) fn docx_table(t: &Table) -> String {
     }
     s.push_str("</w:tblGrid>");
     for (ri, row) in t.rows.iter().enumerate() {
-        // WHIQ (item 79): a header the PDF repeated on each page the table runs onto repeats in Word
-        s.push_str(if ri == 0 && t.header_repeats { "<w:tr><w:trPr><w:tblHeader/></w:trPr>" } else { "<w:tr>" });
+        // WHIQ (item 79): a header the PDF repeated on each page the table runs onto repeats in Word (Word repeats the rows from
+        // the table's top down to it)
+        s.push_str(if ri < t.header_rows { "<w:tr><w:trPr><w:tblHeader/></w:trPr>" } else { "<w:tr>" });
         let mut column = 0usize;
         for c in row {
             let span = if c.span > 1 { format!("<w:gridSpan w:val=\"{}\"/>", c.span) } else { String::new() };

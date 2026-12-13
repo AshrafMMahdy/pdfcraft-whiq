@@ -4,8 +4,12 @@ impl Automation {
     pub(crate) fn doc_export_office(&self, a: &Args) -> Result<Value> {
         let path = self.resolve(a.str("path")?, true)?;
         let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+        // WHIQ (item 79): a workbook takes how its worksheets are laid out, and may take the decimal separator
+        if let Some((layout, decimal)) = workbook_args(&ext, a.opt_str("sheets")?, a.opt_str("decimal")?)? {
+            return self.doc_export_workbook(a, &path, layout, decimal);
+        }
         let format = pdfcraft_engine::compare::OfficeFormat::from_extension(&ext)
-            .ok_or_else(|| ToolError::InvalidArgs(format!("unsupported extension {ext:?} (docx, pptx, html, rtf or md)")))?;
+            .ok_or_else(|| ToolError::InvalidArgs(format!("unsupported extension {ext:?} (docx, pptx, xlsx, html, rtf or md)")))?;
         // WHIQ (item 75): only the pages asked for
         let pages = if a.get("pages").is_some_and(|v| !v.is_null()) { Some(self.pages(a, "pages")?) } else { None };
         let export = self.doc_to_copy(a)?.export_office_pages(format, pages.as_deref());
@@ -21,6 +25,80 @@ impl Automation {
             )]);
         }
         // WHIQ (item 75): a searchable scan whose picture could not be rendered: its tables come from the text layout, said
+        if !export.lines_unread.is_empty() {
+            let pages: Vec<usize> = export.lines_unread.iter().map(|p| p.saturating_add(1)).collect();
+            out["lines_unread_pages"] = json!(pages);
+            let mut w = out.get("warnings").and_then(Value::as_array).cloned().unwrap_or_default();
+            w.push(json!(format!(
+                "the picture of page(s) {} (scanned, with a text layer) could not be rendered, so the table lines it prints were not read: their tables were laid out from the text alone; check them against the page (render it)",
+                pages.iter().map(usize::to_string).collect::<Vec<_>>().join(", ")
+            )));
+            out["warnings"] = json!(w);
+        }
+        Ok(out)
+    }
+
+    /// WHIQ (item 79): Export PDF ▸ Spreadsheet ▸ Excel Workbook, as Acrobat's.
+    fn doc_export_workbook(
+        &self,
+        a: &Args,
+        path: &std::path::Path,
+        layout: pdfcraft_engine::compare::Sheets,
+        decimal: Option<char>,
+    ) -> Result<Value> {
+        let pages = if a.get("pages").is_some_and(|v| !v.is_null()) { Some(self.pages(a, "pages")?) } else { None };
+        let export = self.doc_to_copy(a)?.export_workbook_pages(pages.as_deref(), layout, decimal);
+        let w = &export.workbook;
+        if w.sheets.is_empty() {
+            return Err(ToolError::InvalidArgs(
+                "the pages hold no table, so with sheets \"table\" the workbook would have no worksheet and nothing was written: send sheets \"page\" or \"document\" to put the pages' text lines in it".into(),
+            ));
+        }
+        write_atomic(path, &w.bytes)?;
+        let truncated: Vec<usize> = export.truncated_pages.iter().map(|p| p.saturating_add(1)).collect();
+        let mut out = json!({ "path": path.to_string_lossy(), "bytes": w.bytes.len(), "format": "xlsx", "sheets": w.sheets,
+            "truncated": !truncated.is_empty(), "truncated_pages": truncated });
+        if let Some(d) = w.decimal {
+            out["decimal"] = json!(d.to_string());
+        }
+        let mut notes: Vec<String> = Vec::new();
+        if w.ambiguous > 0 {
+            notes.push(format!(
+                "{} {} (such as {:?}) stayed text: the document's figures do not show whether \",\" or \".\" is its decimal separator, and {} reads either way; send decimal \".\" or \",\" to read them as numbers",
+                w.ambiguous,
+                if w.ambiguous == 1 { "cell" } else { "cells" },
+                w.ambiguous_first.as_deref().unwrap_or(""),
+                if w.ambiguous == 1 { "it" } else { "each" }
+            ));
+        }
+        if w.text_left_out > 0 {
+            notes.push(format!(
+                "{} {} of text outside the tables {} not in the workbook (sheets \"table\" holds the tables only); send sheets \"page\" or \"document\" to have {} too",
+                w.text_left_out,
+                if w.text_left_out == 1 { "paragraph" } else { "paragraphs" },
+                if w.text_left_out == 1 { "is" } else { "are" },
+                if w.text_left_out == 1 { "it" } else { "them" }
+            ));
+        }
+        if w.long_cells > 0 {
+            notes.push(format!(
+                "{} {} longer than a cell holds (Excel's 32,767 characters): the rest of each goes on in the cells below it",
+                w.long_cells,
+                if w.long_cells == 1 { "text was" } else { "texts were" }
+            ));
+        }
+        for name in &w.continued {
+            notes.push(format!("worksheet {name:?} is longer than a worksheet holds (Excel's 1,048,576 rows): it goes on in \"{name} (2)\""));
+        }
+        if !notes.is_empty() {
+            out["notes"] = json!(notes);
+        }
+        if !export.truncated_pages.is_empty() {
+            use pdfcraft_engine::compare::{MAX_FORM_DEPTH, MAX_FORM_VISITS};
+            out["warnings"] = json!([format!(
+                "forms nested more than {MAX_FORM_DEPTH} deep, or past the first {MAX_FORM_VISITS} forms of a page (forms the page draws itself count too), were left out on the pages in truncated_pages: their text is missing from the export, although the viewer may still show them"
+            )]);
+        }
         if !export.lines_unread.is_empty() {
             let pages: Vec<usize> = export.lines_unread.iter().map(|p| p.saturating_add(1)).collect();
             out["lines_unread_pages"] = json!(pages);
@@ -229,4 +307,49 @@ impl Automation {
         let n = self.session.mark_differences(old, new).map_err(failed)?;
         Ok(json!({ "comments": n }))
     }
+}
+
+/// WHIQ (item 79): for a path ending in `ext`, a workbook's `sheets` (required: how its worksheets are laid out) and `decimal`
+/// (optional: the decimal separator its figures are read with), checked — `None` for another format, which takes neither. The WHIQ
+/// layer checks them with this before a page is read by OCR.
+pub(crate) fn workbook_args(
+    ext: &str,
+    sheets: Option<&str>,
+    decimal: Option<&str>,
+) -> Result<Option<(pdfcraft_engine::compare::Sheets, Option<char>)>> {
+    use pdfcraft_engine::compare::Sheets;
+    if !ext.eq_ignore_ascii_case("xlsx") {
+        if sheets.is_some() || decimal.is_some() {
+            return Err(ToolError::InvalidArgs(format!(
+                "`sheets` and `decimal` are a workbook's (a path ending in .xlsx); this export is .{ext}, so nothing was exported: send them only with a .xlsx path"
+            )));
+        }
+        return Ok(None);
+    }
+    let layout = match sheets {
+        Some("table") => Sheets::Table,
+        Some("page") => Sheets::Page,
+        Some("document") => Sheets::Document,
+        Some(other) => {
+            return Err(ToolError::InvalidArgs(format!(
+                "`sheets` takes \"table\", \"page\" or \"document\"; it was sent as {other:?}, so nothing was exported"
+            )));
+        }
+        None => {
+            return Err(ToolError::InvalidArgs(
+                "a workbook needs `sheets`, how its worksheets are laid out, so nothing was exported: \"table\" (a worksheet for each table, the text outside them left out), \"page\" (one for each page) or \"document\" (one for the whole document)".into(),
+            ));
+        }
+    };
+    let decimal = match decimal {
+        None => None,
+        Some(".") => Some('.'),
+        Some(",") => Some(','),
+        Some(other) => {
+            return Err(ToolError::InvalidArgs(format!(
+                "`decimal` takes \".\" or \",\", the document's decimal separator; it was sent as {other:?}, so nothing was exported (leave it out to read it from the document's own figures)"
+            )));
+        }
+    };
+    Ok(Some((layout, decimal)))
 }

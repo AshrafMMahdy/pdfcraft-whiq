@@ -463,3 +463,35 @@ way:
   (one name for one action, item 29.9) and are not listed.
 - **`pages`**: only the pages asked for, in that order (`Document::export_office_pages`): Acrobat exports a whole file, and an
   agent after one table of a 300-page file exported all 300.
+
+## Item 79 (2026-12-13): Export PDF to a workbook, and the Word export of a whole report
+
+Agreed by the owner 2026-12-13 from item 75.8: "lets do (a) and (b) not (c)".
+
+- **Excel workbook (`.xlsx`)** (`crates/export/src/as_xlsx.rs`, `Document::export_workbook_pages`), as Acrobat's Export PDF ▸
+  Spreadsheet: `sheets` lays it out — `"table"` (a worksheet for each table; the text outside them is left out, and the answer
+  says how many paragraphs), `"page"` (one for each page, its tables read with the pages either side in view) or `"document"`
+  (one for the whole document, its text a line to a row in column A). `sheets` is required for a workbook and refused with another
+  format (no default: which one is Acrobat's own was not established). A table's rows are rows of cells; a cell spanning columns
+  is merged; a drawn table keeps its borders, fills, bold, italic, colour and alignment, its columns the PDF's widths and its text
+  the PDF's type size. A cell whose text is a plain figure (digits with a thousands separator or none, a decimal part, a sign or
+  brackets, a percent sign) is a number shown as the PDF shows it (its grouping, decimal places, brackets, percent); an item code
+  with a leading zero and a figure longer than Excel's 15 digits stay text. The decimal separator is `decimal` when given, else the
+  one the document's own unambiguous figures show ("1,234.50", "12,5", "0.125"); where they show none (or both) a figure that reads
+  either way ("1,234") stays text and the answer counts them and names the first. Excel's own limits are said when hit: a text
+  past 32,767 characters goes on in the cells below; a worksheet past 1,048,576 rows goes on in "… (2)". Sheet names are their own
+  (a page asked twice is "Page 1 (2)"). Pictures are not part of a workbook (the description says so). No table with `"table"`:
+  refused, nothing written. The arguments are checked before any page is read by OCR.
+- **The Word export of a whole report** (`as_docx.rs`, `layout.rs`): the text flows over the PDF's pages as one document (Acrobat's
+  "Retain Flowing Text"), a page laid out with positioned shapes keeping a section of its own; a drawn table a page break cut is one
+  table — the rows carried, a header the PDF repeated (kept once, and Word repeats the rows down to it), a row the break split (its
+  label on one page, its value on the next), the rows at a page foot smaller than a table (read only as the part of the table on
+  the next page), a table whose title rows reach past its body's last column; a table's open edge (no line where the break cut it)
+  closes its row. Headings are the document's own — its heading tags (H1–H6) when it has them, else its bookmarks at their depth;
+  neither, the type sizes as before — Word's nine levels, HTML's and Markdown's six. Bulleted and numbered lines are Word lists (a
+  numbered list starts at its first number and goes on across the paragraphs between its items; Word's Symbol and Wingdings bullets
+  in their fonts; a dash in a line's text is a dash). A drawn table's cells keep their alignment (Word, HTML, PowerPoint); a
+  right-to-left paragraph is set right to left (Word, HTML, PowerPoint). Measured on the sample report: 16 headings from its tags
+  (51 guessed before), 8 pages as one section (13 before), its tables whole over the breaks, 99% of its table cells (96% before).
+- **The heading-tag reader** (`a11y::headings_where`) reads only the exported pages' text, and its four bounds (10,000 headings,
+  1,000,000 tree entries, 256 levels, 256-character titles) say when they stop it.

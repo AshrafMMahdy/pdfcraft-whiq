@@ -7778,6 +7778,48 @@ fn exporting_to_word_keeps_a_bulleted_list_as_paragraphs() {
     );
 }
 
+/// WHIQ (item 79): Export PDF ▸ Excel Workbook through the tool: `sheets` is required for a .xlsx and refused with another format;
+/// a bordered bill's figures are numbers in the workbook, the text outside it said when left out.
+#[test]
+fn exporting_to_a_workbook_lays_it_out_as_asked() {
+    let dir = workdir("workbook-export");
+    let mut content = String::from("BT /F1 12 Tf 72 740 Td (Bill of quantities) Tj ET\n0 G 0.5 w\n");
+    // a grid: columns at 72, 172, 272, 372; rows at 720, 700, 680, 660
+    for x in [72, 172, 272, 372] {
+        content.push_str(&format!("{x} 660 m {x} 720 l S\n"));
+    }
+    for y in [720, 700, 680, 660] {
+        content.push_str(&format!("72 {y} m 372 {y} l S\n"));
+    }
+    for (y, cells) in [(706, ["Item", "Qty", "Amount"]), (686, ["C.01.1", "1,200", "4,850.50"]), (666, ["C.01.2", "16", "(300.00)"])] {
+        for (x, t) in [74, 174, 274].iter().zip(cells) {
+            content.push_str(&format!("BT /F1 10 Tf {x} {y} Td ({t}) Tj ET\n"));
+        }
+    }
+    std::fs::write(dir.join("bill.pdf"), standard_fonts_pdf(&content, &[("Helvetica", None)])).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "bill.pdf" }))["doc"].as_u64().unwrap();
+    for (args, why) in [
+        (json!({ "doc": doc, "path": "bill.xlsx" }), "a workbook needs `sheets`"),
+        (json!({ "doc": doc, "path": "bill.xlsx", "sheets": "tables" }), "`sheets` takes"),
+        (json!({ "doc": doc, "path": "bill.xlsx", "sheets": "table", "decimal": ";" }), "`decimal` takes"),
+        (json!({ "doc": doc, "path": "bill.docx", "sheets": "table" }), "are a workbook's"),
+    ] {
+        let e = err(&mut a, "doc_export_office", args).to_string();
+        assert!(e.contains(why), "{e}");
+    }
+    assert!(!dir.join("bill.xlsx").exists() && !dir.join("bill.docx").exists());
+    let out = ok(&mut a, "doc_export_office", json!({ "doc": doc, "path": "bill.xlsx", "sheets": "table" }));
+    assert_eq!((out["format"].as_str(), out["sheets"].clone(), out["decimal"].as_str()), (Some("xlsx"), json!(["Table 1"]), Some(".")));
+    assert!(out["notes"][0].as_str().unwrap().starts_with("1 paragraph of text outside the tables is not in the workbook"), "{out}");
+    let sheet = word_part(&dir.join("bill.xlsx"), "xl/worksheets/sheet1.xml");
+    assert!(sheet.contains("<v>1200</v>") && sheet.contains("<v>4850.5</v>") && sheet.contains("<v>-300</v>"), "{sheet}");
+    assert!(sheet.contains(">C.01.1</t>"), "{sheet}");
+    let out = ok(&mut a, "doc_export_office", json!({ "doc": doc, "path": "all.xlsx", "sheets": "document" }));
+    assert!(out.get("notes").is_none(), "{out}");
+    assert!(word_part(&dir.join("all.xlsx"), "xl/worksheets/sheet1.xml").contains(">Bill of quantities</t>"));
+}
+
 /// Hundreds of calculations run on opening and again after a change through the tools. The
 /// time limits are raised so that a busy machine does not stop them (the engine's tests check
 /// that the limits stop them).

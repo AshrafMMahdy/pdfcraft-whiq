@@ -475,6 +475,35 @@ impl crate::Document {
     }
 }
 
+/// WHIQ (item 79): how a workbook lays the document out (Acrobat's Excel export settings).
+pub use pdfcraft_export::Sheets;
+
+/// WHIQ (item 79): an Excel workbook export ([`crate::Document::export_workbook_pages`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkbookExport {
+    /// The workbook and what its answer says (its sheets, the decimal separator, the cells that stayed text …).
+    pub workbook: pdfcraft_export::Workbook,
+    /// As [`OfficeExport::truncated_pages`].
+    pub truncated_pages: Vec<usize>,
+    /// As [`OfficeExport::lines_unread`].
+    pub lines_unread: Vec<usize>,
+}
+
+impl crate::Document {
+    /// WHIQ (item 79): Export PDF ▸ Spreadsheet ▸ Excel Workbook of `pages` (0-based, in the order given; `None` every page), as
+    /// Acrobat's: a worksheet for each table, each page or one for the document (`sheets`); `decimal` the decimal separator the
+    /// figures are read with (`None`: the one the document's own figures show). Pictures are not part of a workbook.
+    pub fn export_workbook_pages(&self, pages: Option<&[usize]>, sheets: pdfcraft_export::Sheets, decimal: Option<char>) -> WorkbookExport {
+        let all = self.info.pages.len();
+        let (pages, truncated_pages, lines_unread) = match pages {
+            None => self.export_pages_read(0..all, false, MAX_EXPORT_IMAGE_BYTES, true),
+            Some(list) => self.export_pages_read(list.iter().copied().filter(|&p| p < all), false, MAX_EXPORT_IMAGE_BYTES, true),
+        };
+        let title = self.info.title.clone().unwrap_or_else(|| self.name.trim_end_matches(".pdf").to_string());
+        WorkbookExport { workbook: pdfcraft_export::xlsx(&pages, sheets, decimal, &title), truncated_pages, lines_unread }
+    }
+}
+
 /// WHIQ (item 75): an angle in degrees as the turn it is, in (-180, 180] (text on a page shown turned by 270° is upright at 0,
 /// not at -360).
 fn turned(degrees: f64) -> f64 {
