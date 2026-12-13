@@ -256,8 +256,8 @@ pub fn docx(pages: &[Page], title: &str) -> Vec<u8> {
     // the numbered list the last numbered paragraph was in, and its number: the next number goes on with it
     let mut numbered: Option<(usize, u64)> = None;
     // WHIQ (item 79): the document flows, as Acrobat's export with "Retain Flowing Text": the pages that flow are laid out
-    // together (a table a page break cut is one table) with no break between them; a page laid out with positioned shapes
-    // (turned text, text over artwork) keeps a page of its own.
+    // together (a table a page break cut is one table) with no break between them, a section for each run of pages of one size;
+    // a page laid out with positioned shapes (turned text, text over artwork) keeps a page of its own.
     let mut i = 0usize;
     while i < pages.len() {
         let page = &pages[i];
@@ -265,7 +265,10 @@ pub fn docx(pages: &[Page], title: &str) -> Vec<u8> {
             body.push_str(&positioned_page(page, &mut media, &mut shape_id));
             (i + 1, page)
         } else {
-            let j = (i..pages.len()).find(|&k| positioned(&pages[k])).unwrap_or(pages.len());
+            // the pages that flow on together: up to a positioned page, or a page of another size (a landscape page in a portrait
+            // report keeps its size, a section of its own, as the old export kept each page's)
+            let size = word_page_size(page);
+            let j = (i..pages.len()).find(|&k| positioned(&pages[k]) || word_page_size(&pages[k]) != size).unwrap_or(pages.len());
             let run = &pages[i..j];
             let (pw, _) = word_page_size(page);
             let text_w = (pw - 2 * (pw / 8).min(1440)) as f64 / 20.0;
@@ -412,9 +415,9 @@ xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawin
 <w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:pPr><w:keepNext/><w:spacing w:before=\"240\"/><w:outlineLvl w:val=\"0\"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>\
 <w:style w:type=\"paragraph\" w:styleId=\"Heading2\"><w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:pPr><w:keepNext/><w:spacing w:before=\"200\"/><w:outlineLvl w:val=\"1\"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>{}\
 </w:styles>";
-    // WHIQ (item 79): Word's headings 3 to 9, for a document whose outline goes that deep
+    // WHIQ (item 79): Word's headings 3 to 9, for a document whose headings go that deep, spaced as Heading 2
     let deeper: String = (3..=9)
-        .map(|l| format!("<w:style w:type=\"paragraph\" w:styleId=\"Heading{l}\"><w:name w:val=\"heading {l}\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:pPr><w:keepNext/><w:spacing w:before=\"160\"/><w:outlineLvl w:val=\"{}\"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>", l - 1))
+        .map(|l| format!("<w:style w:type=\"paragraph\" w:styleId=\"Heading{l}\"><w:name w:val=\"heading {l}\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:pPr><w:keepNext/><w:spacing w:before=\"200\"/><w:outlineLvl w:val=\"{}\"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>", l - 1))
         .collect();
     let styles = styles.replace("{}", &deeper);
     let core = format!(

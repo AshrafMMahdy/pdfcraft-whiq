@@ -81,9 +81,11 @@ pub fn rtf(pages: &[Page]) -> String {
                     fmt.push_str(if colour.is_empty() && later { "\\cf0" } else { &colour });
                     fmt
                 };
+                // WHIQ (item 79): a paragraph that reads right to left is set right to left
+                let rtl = if crate::layout::reads_right_to_left(runs.iter().map(|r| r.text.as_str())) { "\\rtlpar\\qr" } else { "" };
                 let mut runs = runs.iter();
                 let Some(first) = runs.next() else { continue };
-                s.push_str(&format!("{{\\pard{} {}", fmt(first.block, false), rtf_text(&first.text)));
+                s.push_str(&format!("{{\\pard{rtl}{} {}", fmt(first.block, false), rtf_text(&first.text)));
                 for r in runs {
                     s.push_str(&format!("{{{} {}}}", fmt(r.block, true), rtf_text(&r.text)));
                 }
@@ -105,7 +107,13 @@ pub fn rtf(pages: &[Page]) -> String {
                         }
                     }
                     for c in row {
-                        let mut fmt = format!("\\intbl\\fs{}", (c.size * 2.0).round() as i64);
+                        // WHIQ (item 79): the cell's text set as in the PDF
+                        let align = match c.align {
+                            crate::Align::Left => "",
+                            crate::Align::Center => "\\qc",
+                            crate::Align::Right => "\\qr",
+                        };
+                        let mut fmt = format!("\\intbl{align}\\fs{}", (c.size * 2.0).round() as i64);
                         if c.bold {
                             fmt.push_str("\\b");
                         }

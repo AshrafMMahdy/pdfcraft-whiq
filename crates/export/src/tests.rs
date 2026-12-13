@@ -1845,6 +1845,11 @@ fn word_text_flows_over_pages_and_a_positioned_page_keeps_its_own() {
     let xml = part(&docx(&[plain(0, "First page."), turned, plain(2, "Third page.")], "T"), "word/document.xml");
     assert_eq!(xml.matches("<w:sectPr").count(), 3, "{xml}");
     assert_eq!(xml.matches("<w:pgSz w:w=\"15840\" w:h=\"12240\"").count(), 1, "{xml}");
+    // a landscape page among portrait ones keeps its size: a section of its own, the text flowing within each size
+    let wide = Page { width: 792.0, height: 612.0, ..plain(1, "Wide page.") };
+    let xml = part(&docx(&[plain(0, "First page."), wide, plain(2, "Third page."), plain(3, "Fourth page.")], "T"), "word/document.xml");
+    assert_eq!(xml.matches("<w:sectPr").count(), 3, "{xml}");
+    assert_eq!(xml.matches("<w:pgSz w:w=\"15840\" w:h=\"12240\"").count(), 1, "{xml}");
 }
 
 // WHIQ (item 79): Export PDF ▸ Spreadsheet ▸ Excel Workbook.
@@ -1966,6 +1971,13 @@ fn a_workbook_has_a_worksheet_for_each_table_page_or_the_document() {
     let text_only = Page { width: 612.0, height: 792.0, blocks: vec![line("Notes only", 50.0, 200.0, 700.0)], ..Default::default() };
     let w = xlsx(&[text_only], Sheets::Table, None, "Notes");
     assert!(w.sheets.is_empty() && w.bytes.is_empty() && w.text_left_out == 1);
+    // a blank page: its worksheet is there, empty
+    let blank = Page { width: 612.0, height: 792.0, ..Default::default() };
+    for sheets in [Sheets::Page, Sheets::Document] {
+        let w = xlsx(std::slice::from_ref(&blank), sheets, None, "Blank");
+        assert_eq!(w.sheets.len(), 1);
+        assert!(part(&w.bytes, "xl/worksheets/sheet1.xml").contains("<sheetData></sheetData>"));
+    }
 }
 
 /// A figure that reads either way ("1,234") stays text when the document's figures do not show its decimal separator, said; given
@@ -2076,4 +2088,32 @@ fn a_table_whose_title_reaches_further_goes_on_over_the_page_break() {
     assert_eq!(xml.matches("<w:tblHeader/>").count(), 2, "{xml}");
     let w = xlsx(&pages, Sheets::Table, None, "T");
     assert_eq!(w.sheets, ["Table 1"]);
+}
+
+/// WHIQ (item 79): RTF, as the other formats, carries a drawn table's cell alignment and a right-to-left paragraph's direction.
+#[test]
+fn rtf_keeps_cell_alignment_and_right_to_left_paragraphs() {
+    let xs = [50.0, 150.0, 250.0, 350.0];
+    let words = vec![
+        word("Left", 52.0, 685.0, 80.0, 695.0, 0),
+        word("Middle", 180.0, 685.0, 220.0, 695.0, 0),
+        word("Right", 310.0, 685.0, 348.0, 695.0, 0),
+        word("a", 52.0, 665.0, 60.0, 675.0, 1),
+        word("b", 196.0, 665.0, 204.0, 675.0, 1),
+        word("1,200.50", 300.0, 665.0, 348.0, 675.0, 1),
+        word("c", 52.0, 645.0, 60.0, 655.0, 2),
+        word("d", 196.0, 645.0, 204.0, 655.0, 2),
+        word("9.00", 328.0, 645.0, 348.0, 655.0, 2),
+    ];
+    let p = Page {
+        width: 612.0,
+        height: 792.0,
+        words,
+        rules: grid_rules(&xs, &[700.0, 680.0, 660.0, 640.0]),
+        blocks: vec![line("السلالم والممرات", 300.0, 500.0, 600.0)],
+        ..Default::default()
+    };
+    let r = rtf(std::slice::from_ref(&p));
+    assert_eq!((r.matches("\\intbl\\qc").count(), r.matches("\\intbl\\qr").count()), (3, 3), "{r}");
+    assert_eq!(r.matches("\\pard\\rtlpar\\qr").count(), 1, "{r}");
 }
