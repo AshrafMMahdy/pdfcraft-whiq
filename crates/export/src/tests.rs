@@ -1234,7 +1234,18 @@ fn a_right_to_left_bulleted_list_is_paragraphs() {
 
 // WHIQ (item 75): a table drawn with its cell borders is read from the borders, each word in the cell that holds it.
 fn word(t: &str, x0: f64, y0: f64, x1: f64, y1: f64, line: usize) -> Word {
-    Word { text: t.into(), rect: [x0, y0, x1, y1], size: 10.0, bold: false, italic: false, color: [0.0; 3], line, rotation: 0.0 }
+    Word {
+        text: t.into(),
+        rect: [x0, y0, x1, y1],
+        size: 10.0,
+        bold: false,
+        italic: false,
+        color: [0.0; 3],
+        line,
+        rotation: 0.0,
+        ocr: false,
+        widths: Vec::new(),
+    }
 }
 
 /// The lines of a grid: verticals at `xs`, horizontals at `ys` (top to bottom), each a segment as a PDF draws it.

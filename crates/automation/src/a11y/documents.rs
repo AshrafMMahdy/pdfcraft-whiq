@@ -20,6 +20,17 @@ impl Automation {
                 "forms nested more than {MAX_FORM_DEPTH} deep, or past the first {MAX_FORM_VISITS} forms of a page (forms the page draws itself count too), were left out on the pages in truncated_pages: their text and images are missing from the export, although the viewer may still show them"
             )]);
         }
+        // WHIQ (item 75): a searchable scan whose picture could not be rendered: its tables come from the text layout, said
+        if !export.lines_unread.is_empty() {
+            let pages: Vec<usize> = export.lines_unread.iter().map(|p| p.saturating_add(1)).collect();
+            out["lines_unread_pages"] = json!(pages);
+            let mut w = out.get("warnings").and_then(Value::as_array).cloned().unwrap_or_default();
+            w.push(json!(format!(
+                "the picture of page(s) {} (scanned, with a text layer) could not be rendered, so the table lines it prints were not read: their tables were laid out from the text alone; check them against the page (render it)",
+                pages.iter().map(usize::to_string).collect::<Vec<_>>().join(", ")
+            )));
+            out["warnings"] = json!(w);
+        }
         Ok(out)
     }
 

@@ -72,6 +72,12 @@ pub struct Word {
     pub line: usize,
     /// Counterclockwise baseline angle in degrees, as [`Block::rotation`]: a turned word (a watermark, a stamp) is not a cell's.
     pub rotation: f64,
+    /// An OCR layer's word (invisible text over a scan): its box is what recognition found, taller than its letters, and two
+    /// cells' text set close either side of a thin border can come as one word.
+    pub ocr: bool,
+    /// For an OCR word, each letter's advance in Helvetica (the standard metrics; Arial shares them), to part a word read
+    /// across a border where the border is; empty when a letter is not one the standard fonts measure.
+    pub widths: Vec<f64>,
 }
 
 /// One cell of a detected table. `span` is how many grid columns the cell covers (a header
@@ -772,13 +778,13 @@ pub(crate) fn ruled_tables(p: &Page) -> Vec<Ruled> {
 /// A cell's words as text: its visual lines top to bottom (source lines whose heights overlap are one line: a raised "2" after
 /// "m"), each line's words left to right, joined with a space unless they touch; a line that ends in a hyphen after a letter or a
 /// digit runs on into the next without one ("28-" "day" is "28-day").
-fn cell_text(p: &Page, ws: &[usize]) -> String {
+fn cell_text(words: &[Word], ws: &[usize]) -> String {
     // a visual line: the words of one text line, joined by a shorter line whose middle is in its height (a superscript, a run set
     // apart); a line's height is its own, so lines set close together (their boxes touching) are not run into one
     let mut groups: Vec<(f64, f64, Vec<usize>)> = Vec::new(); // (top, bottom, words)
     for &w in ws {
-        let r = p.words[w].rect;
-        match groups.iter_mut().find(|g| g.2.iter().any(|&o| p.words[o].line == p.words[w].line)) {
+        let r = words[w].rect;
+        match groups.iter_mut().find(|g| g.2.iter().any(|&o| words[o].line == words[w].line)) {
             Some(g) => {
                 g.0 = g.0.max(r[3]);
                 g.1 = g.1.min(r[1]);
@@ -791,7 +797,10 @@ fn cell_text(p: &Page, ws: &[usize]) -> String {
     let mut lines: Vec<(f64, f64, Vec<usize>)> = Vec::new();
     for g in groups {
         let mid = (g.0 + g.1) / 2.0;
-        match lines.iter_mut().find(|l| mid <= l.0 && mid >= l.1) {
+        // OCR boxes are taller than their letters: two of its lines are one only when each one's middle is in the other's
+        // height (a line below whose box reaches up into this one's stays a line of its own)
+        let ocr = g.2.iter().all(|&w| words[w].ocr);
+        match lines.iter_mut().find(|l| mid <= l.0 && mid >= l.1 && (!ocr || ((l.0 + l.1) / 2.0 <= g.0 && (l.0 + l.1) / 2.0 >= g.1))) {
             Some(l) => l.2.extend(g.2),
             None => lines.push(g),
         }
@@ -799,11 +808,11 @@ fn cell_text(p: &Page, ws: &[usize]) -> String {
     lines.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut out = String::new();
     for (_, _, mut l) in lines {
-        l.sort_by(|a, b| p.words[*a].rect[0].total_cmp(&p.words[*b].rect[0]));
+        l.sort_by(|a, b| words[*a].rect[0].total_cmp(&words[*b].rect[0]));
         let mut line = String::new();
         let mut prev: Option<[f64; 4]> = None;
         for w in l {
-            let word = &p.words[w];
+            let word = &words[w];
             let t = word.text.trim();
             if t.is_empty() {
                 continue;
@@ -825,6 +834,59 @@ fn cell_text(p: &Page, ws: &[usize]) -> String {
             out.push(' ');
         }
         out.push_str(&line);
+    }
+    out
+}
+
+/// `w` parted at the grid's lines that cross it (`lines`, x positions): each part's letters are those whose advances end
+/// nearest the line, and its box the share of the word's box they take; a `|` the line passes through is the line itself, read
+/// as a letter, and is left out. `w` whole when no line crosses it or its letters are not measured.
+fn parted(w: &Word, lines: &[f64]) -> Vec<Word> {
+    let chars: Vec<char> = w.text.chars().collect();
+    if lines.is_empty() || w.widths.len() != chars.len() {
+        return vec![w.clone()];
+    }
+    let total: f64 = w.widths.iter().sum();
+    let span = w.rect[2] - w.rect[0];
+    if !(total > 0.0) || !(span > 0.0) {
+        return vec![w.clone()];
+    }
+    let mut ends: Vec<f64> = vec![0.0];
+    for v in &w.widths {
+        ends.push(ends.last().copied().unwrap_or(0.0) + v);
+    }
+    let mut keep = vec![true; chars.len()];
+    let mut at: Vec<usize> = Vec::new();
+    for c in lines {
+        let target = (c - w.rect[0]) / span * total;
+        // the letter nearest the line: a `|` there is the line
+        let nearest = (0..chars.len())
+            .min_by(|&a, &b| ((ends[a] + ends[a + 1]) / 2.0 - target).abs().total_cmp(&((ends[b] + ends[b + 1]) / 2.0 - target).abs()));
+        if let Some(k) = nearest.filter(|&k| chars[k] == '|') {
+            keep[k] = false;
+            at.extend([k, k + 1]);
+        } else if target > 0.0 && target < total {
+            at.push((0..ends.len()).min_by(|&a, &b| (ends[a] - target).abs().total_cmp(&(ends[b] - target).abs())).unwrap_or(0));
+        }
+    }
+    if at.is_empty() {
+        return vec![w.clone()];
+    }
+    at.push(chars.len());
+    at.sort_unstable();
+    at.dedup();
+    let mut out = Vec::new();
+    let mut from = 0usize;
+    for to in at {
+        if to <= from {
+            continue;
+        }
+        let text: String = (from..to).filter(|&k| keep[k]).map(|k| chars[k]).collect();
+        if !text.trim().is_empty() {
+            let (x0, x1) = (w.rect[0] + ends[from] / total * span, w.rect[0] + ends[to] / total * span);
+            out.push(Word { text: text.trim().to_string(), rect: [x0, w.rect[1], x1, w.rect[3]], widths: Vec::new(), ..w.clone() });
+        }
+        from = to;
     }
     out
 }
@@ -887,12 +949,25 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
     if nr * nc > 1 && area.values().any(|a| *a > total - a) {
         return None;
     }
+    // an OCR word read across a cell's border (two cells' text set close either side of a thin border) is parted where the
+    // border is, by its letters' advances; a border read as a `|` is left out
+    let mut all: Vec<Word> = Vec::with_capacity(p.words.len());
+    for w in &p.words {
+        let y = (w.rect[1] + w.rect[3]) / 2.0;
+        let cuts: Vec<f64> = if w.ocr && w.rotation == 0.0 && y <= ys[0] && y >= ys[nr] {
+            let r = ys.partition_point(|e| *e > y).saturating_sub(1).min(nr - 1);
+            xs.iter().copied().filter(|&x| x > w.rect[0] - COL_TOL && x < w.rect[2] + COL_TOL && has_v(x, ys[r], ys[r + 1])).collect()
+        } else {
+            Vec::new()
+        };
+        all.extend(parted(w, &cuts));
+    }
     // each upright word in the box that holds its middle (a turned one, a watermark or a stamp, stays in the paragraphs)
-    let turned: std::collections::HashSet<usize> = p.words.iter().filter(|w| w.rotation != 0.0).map(|w| w.line).collect();
+    let turned: std::collections::HashSet<usize> = all.iter().filter(|w| w.rotation != 0.0).map(|w| w.line).collect();
     let mut words: HashMap<usize, Vec<usize>> = HashMap::new();
-    let mut placed: Vec<Option<usize>> = vec![None; p.words.len()];
+    let mut placed: Vec<Option<usize>> = vec![None; all.len()];
     let mut past: Vec<usize> = Vec::new();
-    for (wi, w) in p.words.iter().enumerate() {
+    for (wi, w) in all.iter().enumerate() {
         if turned.contains(&w.line) {
             continue;
         }
@@ -914,10 +989,10 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
     }
     // a cell's text that runs past the table's edge (the PDF clips it; its text layer keeps it) stays with the cell its line is in
     for wi in past {
-        let w = &p.words[wi];
-        let near = (0..p.words.len())
-            .filter(|&o| placed[o].is_some() && p.words[o].line == w.line)
-            .min_by(|&a, &b| (p.words[a].rect[0] - w.rect[0]).abs().total_cmp(&(p.words[b].rect[0] - w.rect[0]).abs()));
+        let w = &all[wi];
+        let near = (0..all.len())
+            .filter(|&o| placed[o].is_some() && all[o].line == w.line)
+            .min_by(|&a, &b| (all[a].rect[0] - w.rect[0]).abs().total_cmp(&(all[b].rect[0] - w.rect[0]).abs()));
         if let Some(reg) = near.and_then(|o| placed[o]) {
             words.entry(reg).or_default().push(wi);
         }
@@ -928,7 +1003,7 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
         let mids: Vec<Vec<f64>> = (0..nc)
             .filter(|&c| c == 0 || region[at(r, c)] != region[at(r, c - 1)])
             .filter_map(|c| words.get(&region[at(r, c)]))
-            .map(|ws| clustered(ws.iter().map(|&w| (p.words[w].rect[1] + p.words[w].rect[3]) / 2.0).collect()))
+            .map(|ws| clustered(ws.iter().map(|&w| (all[w].rect[1] + all[w].rect[3]) / 2.0).collect()))
             .collect();
         let shared = |a: &Vec<f64>, b: &Vec<f64>| a.iter().filter(|y| b.iter().any(|z| (*y - *z).abs() <= COL_TOL)).count() >= 2;
         if mids.len() >= 2 && mids.iter().all(|m| m.len() >= 2) && mids.windows(2).all(|w| shared(&w[0], &w[1])) {
@@ -951,9 +1026,9 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
     };
     let cell_of = |reg: usize, span: usize| -> Cell {
         let ws: Vec<usize> = words.get(&reg).cloned().unwrap_or_default();
-        let first = ws.iter().copied().max_by(|a, b| p.words[*a].rect[3].total_cmp(&p.words[*b].rect[3])).map(|w| &p.words[w]);
+        let first = ws.iter().copied().max_by(|a, b| all[*a].rect[3].total_cmp(&all[*b].rect[3])).map(|w| &all[w]);
         Cell {
-            text: cell_text(p, &ws),
+            text: cell_text(&all, &ws),
             size: first.map_or(11.0, |w| w.size),
             bold: first.is_some_and(|w| w.bold),
             italic: first.is_some_and(|w| w.italic),

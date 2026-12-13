@@ -825,6 +825,19 @@ fn scanned_pages_are_read_by_ocr_and_ocr_makes_them_searchable() {
     assert!(!s.out().join("stopped.md").exists());
     let kept = s.ok("export_markdown", json!({"document": two["document"], "ocr": "off"}));
     assert_eq!(kept["pages"][0]["no_text_layer"], json!(true), "{kept}");
+    // (item 75) a scanned table printed with its borders is read from them: the lines are found in the picture
+    let t = s.ok(
+        "convert",
+        json!({"markdown": "# Pour schedule\n\n| Item | Qty | Rate |\n|---|---|---|\n| Concrete | 104 | 4850 |\n| Steel | 156 | 4200 |\n| Formwork | 286 | 680 |\n", "path": "table.pdf", "font_size": 16}),
+    );
+    let shot = s.ok("render", json!({"document": t["document"], "format": "png", "dpi": 200, "out_dir": "tscan"}));
+    std::fs::copy(PathBuf::from(shot["pages"][0]["path"].as_str().unwrap()), s.inp().join("table.png")).unwrap();
+    let tscan = s.ok("convert", json!({"inputs": ["table.png"], "path": "table-scan.pdf"}));
+    s.ok("execute", json!({"document": tscan["document"], "command": "doc_export_office", "params": {"path": "table-scan.md"}}));
+    let md = std::fs::read_to_string(s.out().join("table-scan.md")).unwrap();
+    for row in ["| Item | Qty | Rate |", "| Concrete | 104 | 4850 |", "| Steel | 156 | 4200 |", "| Formwork | 286 | 680 |"] {
+        assert!(md.contains(row), "{row} in {md}");
+    }
     // force reads a page that has a text layer too
     let typed = s.ok("convert", json!({"markdown": "# Typed page\n\nPoured on Monday.\n", "path": "typed.pdf"}));
     let forced =
@@ -1168,6 +1181,14 @@ fn list_commands_names_every_command_with_its_schema() {
     for gone in ["page_rotate", "comment_add", "text_find", "ocr_recognize", "highlight"] {
         assert!(!names.contains(&gone), "{gone}");
     }
+    // (item 75) the commands that only read are listed too (Column select: text_extract with rect, a table's rows with its
+    // cells split by tabs), but not those one of the server's own tools does
+    for want in ["text_extract", "text_lines", "form_fields", "pdfa_verify"] {
+        assert!(names.contains(&want), "{want}");
+    }
+    for own in ["doc_open", "doc_info", "doc_inspect", "page_render", "command_list"] {
+        assert!(!names.contains(&own), "{own}");
+    }
     // (item 64.3) one way in the five engines: query, offset, limit — `name` went; each entry carries its full parameters
     let one = s.ok("list_commands", json!({"query": "watermark"}));
     let w = one["items"].as_array().unwrap().iter().find(|c| c["command"] == "watermark").unwrap();
@@ -1179,6 +1200,10 @@ fn list_commands_names_every_command_with_its_schema() {
     let d = s.ok("new", json!({}));
     let e = s.err("execute", json!({"document": d["document"], "command": "page_rotate", "params": {"degrees": 90}}));
     assert!(e["reason"].as_str().unwrap().contains("`page_rotate` is the command `rotate`"), "{e}");
+    let e = s.err("execute", json!({"document": d["document"], "command": "doc_info"}));
+    assert!(e["next_step"].as_str().unwrap().contains("the tool inspect"), "{e}");
+    let col = s.ok("execute", json!({"document": d["document"], "command": "text_extract", "params": {"pages": "1", "rect": [0, 0, 100, 100]}}));
+    assert!(col["pages"].is_array(), "{col}");
     let e = s.err("batch", json!({"commands": [{"op": "rotate", "degrees": 90}]}));
     assert!(e["reason"].as_str().unwrap().contains("not a command"), "{e}");
     let e = s.err("batch", json!({"commands": [{"command": "rotate", "degrees": 90}]}));

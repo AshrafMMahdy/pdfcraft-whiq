@@ -22,6 +22,7 @@ mod as_markdown;
 mod as_rtf;
 mod flow;
 mod layout;
+mod scan_lines;
 
 pub use as_docx::docx;
 pub(crate) use as_docx::hex;
@@ -35,6 +36,7 @@ use as_html::{allowed, base64};
 use as_markdown::{emphasis, paragraph};
 pub use as_markdown::{markdown, markdown_pages};
 pub use as_rtf::rtf;
+pub use scan_lines::{ScanLines, Straight, scan_lines};
 #[cfg(test)]
 use flow::list_item;
 #[cfg(test)]

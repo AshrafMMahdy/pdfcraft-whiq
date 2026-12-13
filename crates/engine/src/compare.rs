@@ -177,6 +177,9 @@ pub struct OfficeExport {
     /// reading there to stay bounded on hostile files, so the text and images of those forms, or
     /// those pictures, are missing from `bytes`.
     pub truncated_pages: Vec<usize>,
+    /// WHIQ (item 75): searchable scans' pages (0-based) whose picture could not be rendered to find their table lines: their
+    /// tables were read from the text layout.
+    pub lines_unread: Vec<usize>,
 }
 
 /// An image object prepared for Office export: its file extension and encoded bytes, or why it is
@@ -208,11 +211,26 @@ impl crate::Document {
     }
 
     fn export_pages_of(&self, which: impl Iterator<Item = usize>, images: bool, image_budget: usize) -> (Vec<pdfcraft_export::Page>, Vec<usize>) {
-        let Some(cos) = self.editor.as_ref().map(|e| &e.cos) else { return (Vec::new(), Vec::new()) };
+        let (pages, truncated, _) = self.export_pages_read(which, images, image_budget);
+        (pages, truncated)
+    }
+
+    /// [`Self::export_pages_of`], and the scanned pages whose picture could not be rendered to find their table lines.
+    fn export_pages_read(
+        &self,
+        which: impl Iterator<Item = usize>,
+        images: bool,
+        image_budget: usize,
+    ) -> (Vec<pdfcraft_export::Page>, Vec<usize>, Vec<usize>) {
+        let Some(cos) = self.editor.as_ref().map(|e| &e.cos) else { return (Vec::new(), Vec::new(), Vec::new()) };
         let mut truncated = Vec::new();
         // Each image object is encoded once and shared by every place that draws it.
         let mut encoded: HashMap<ObjRef, PreparedImage> = HashMap::new();
         let mut image_bytes = image_budget;
+        // WHIQ (item 75): the document rendered for its scanned pages' lines (made on the first such page), and the pages whose
+        // picture could not be rendered (their tables are read from the text layout)
+        let mut scan: Option<Option<pdfcraft_render::PageRenderer>> = None;
+        let mut lines_unread: Vec<usize> = Vec::new();
         let pages = which
             .filter_map(|i| self.info.pages.get(i).map(|info| (i, info)))
             .map(|(i, info)| {
@@ -229,12 +247,18 @@ impl crate::Document {
                 // WHIQ (item 75): the lines too, read once, for a table drawn with its borders
                 let (reading, lines) = pdfcraft_edit::reading_layout(cos, i).unwrap_or_default();
                 let forms_unread = reading.truncated;
-                // each line's angle, as its block's (a watermark's words are turned)
+                // an OCR layer over a picture (a searchable scan): its table lines are in the picture
+                let ocr_layer = reading.blocks.iter().any(|b| b.invisible);
+                // each line's angle, as its block's (a watermark's words are turned), and whether it is an OCR layer's
                 let mut turn = vec![0.0f64; lines.len()];
+                let mut invisible = vec![false; lines.len()];
                 for b in &reading.blocks {
                     for &l in &b.lines {
                         if let Some(t) = turn.get_mut(l) {
                             *t = b.rotation - f64::from(info.rotation);
+                        }
+                        if let Some(v) = invisible.get_mut(l) {
+                            *v = b.invisible;
                         }
                     }
                 }
@@ -304,6 +328,15 @@ impl crate::Document {
                         color: l.color,
                         line: li,
                         rotation: turn.get(li).copied().unwrap_or(0.0),
+                        ocr: invisible.get(li).copied().unwrap_or(false),
+                        // an OCR word's letters measured in Helvetica (to part a word read across a cell's border), when each is one
+                        // the standard fonts measure
+                        widths: if invisible.get(li).copied().unwrap_or(false) && text.chars().all(|c| pdfcraft_fonts::win_ansi_byte(c).is_some()) {
+                            let mut buf = [0u8; 4];
+                            text.chars().map(|c| pdfcraft_fonts::helvetica_width(c.encode_utf8(&mut buf), 1.0)).collect()
+                        } else {
+                            Vec::new()
+                        },
                     };
                     if parts.len() == l.ink.len() && !rtl(&l.text) {
                         words.extend(parts.iter().zip(&l.ink).map(|(t, r)| word(t, *r)));
@@ -312,7 +345,7 @@ impl crate::Document {
                     }
                 }
                 // the lines and filled boxes the page draws (a page whose drawing runs past what is read says so: rules_cut)
-                let (rules, fills, rules_cut) = match pdfcraft_measure::snap::geometry(cos, i) {
+                let (mut rules, fills, rules_cut) = match pdfcraft_measure::snap::geometry(cos, i) {
                     Ok(g) => (
                         g.segments
                             .iter()
@@ -327,6 +360,26 @@ impl crate::Document {
                     ),
                     Err(_) => (Vec::new(), Vec::new(), false),
                 };
+                // WHIQ (item 75): a searchable scan's table is printed in its picture: the lines are found in the page as OCR reads
+                // it (the same picture, at the same resolution), and the words turned as the lines were if the page lies askew
+                if ocr_layer && !words.is_empty() {
+                    match self.scan_page(&mut scan, i) {
+                        Ok(Some(shot)) => {
+                            let scale = shot.width as f64 / f64::from(info.width).max(1e-3);
+                            let boxes: Vec<[f64; 4]> = words.iter().filter(|w| w.rotation == 0.0).map(|w| w.rect).collect();
+                            let found =
+                                pdfcraft_export::scan_lines(&shot.rgba, shot.width as usize, shot.height as usize, scale, info.height as f64, &boxes);
+                            if found.straight.turns() {
+                                for w in &mut words {
+                                    w.rect = found.straight.rect(w.rect);
+                                }
+                            }
+                            rules.extend(found.rules);
+                        }
+                        Ok(None) => {}
+                        Err(_) => lines_unread.push(i),
+                    }
+                }
                 pdfcraft_export::Page {
                     width: info.width as f64,
                     height: info.height as f64,
@@ -340,7 +393,26 @@ impl crate::Document {
                 }
             })
             .collect();
-        (pages, truncated)
+        (pages, truncated, lines_unread)
+    }
+
+    /// WHIQ (item 75): page `i` rendered as OCR reads it (its scan's own resolution, at most OCR's), for the lines its picture
+    /// prints. `scan` holds the renderer, made on the first call. `Ok(None)` when there is no page `i`; an error when the page
+    /// cannot be rendered (or the document written to render it).
+    fn scan_page(&self, scan: &mut Option<Option<pdfcraft_render::PageRenderer>>, i: usize) -> Result<Option<pdfcraft_render::RenderedPage>, String> {
+        let renderer = scan.get_or_insert_with(|| {
+            let cos = &self.editor.as_ref()?.cos;
+            let bytes = pdfcraft_cos::write_incremental(cos, &pdfcraft_cos::SaveOptions::default()).ok()?;
+            Some(pdfcraft_render::PageRenderer::new(std::sync::Arc::new(bytes), self.config.clone()))
+        });
+        let Some(renderer) = renderer.as_mut() else { return Err("the document could not be written to render its pages".into()) };
+        let Some(info) = self.info.pages.get(i) else { return Ok(None) };
+        let scale = crate::ocr::read_scale(crate::ocr::native_scale(self, i), info, crate::ocr::OcrSettings::default().dpi);
+        let shot = crate::guard(|| renderer.render(pdfcraft_render::RenderRequest { page: i, scale, ..Default::default() }))?;
+        match shot.error {
+            Some(e) => Err(e),
+            None => Ok(Some(shot)),
+        }
     }
 
     /// The document as a Word, PowerPoint, HTML or RTF file.
@@ -359,12 +431,10 @@ impl crate::Document {
     pub fn export_office_pages(&self, format: OfficeFormat, pages: Option<&[usize]>) -> OfficeExport {
         // RTF and Markdown leave pictures out.
         let images = !matches!(format, OfficeFormat::Rtf | OfficeFormat::Markdown);
-        let (pages, truncated_pages) = match pages {
-            None => self.export_pages_checked(images, MAX_EXPORT_IMAGE_BYTES),
-            Some(list) => {
-                let all = self.info.pages.len();
-                self.export_pages_of(list.iter().copied().filter(|&p| p < all), images, MAX_EXPORT_IMAGE_BYTES)
-            }
+        let all = self.info.pages.len();
+        let (pages, truncated_pages, lines_unread) = match pages {
+            None => self.export_pages_read(0..all, images, MAX_EXPORT_IMAGE_BYTES),
+            Some(list) => self.export_pages_read(list.iter().copied().filter(|&p| p < all), images, MAX_EXPORT_IMAGE_BYTES),
         };
         let title = self.info.title.clone().unwrap_or_else(|| self.name.trim_end_matches(".pdf").to_string());
         let bytes = match format {
@@ -374,6 +444,6 @@ impl crate::Document {
             OfficeFormat::Rtf => pdfcraft_export::rtf(&pages).into_bytes(),
             OfficeFormat::Markdown => pdfcraft_export::markdown(&pages).into_bytes(),
         };
-        OfficeExport { bytes, truncated_pages }
+        OfficeExport { bytes, truncated_pages, lines_unread }
     }
 }

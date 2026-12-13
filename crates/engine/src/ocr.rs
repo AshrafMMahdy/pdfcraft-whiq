@@ -178,14 +178,33 @@ impl OcrJob {
     /// The render scale (pixels per point) `page` is read at. A scan is read at its own
     /// resolution (enlarging it only blurs the letters), at most the chosen one.
     fn scale(&self, page: usize, info: &PageInfo) -> f32 {
-        let wanted = self.settings.dpi.clamp(72.0, 600.0) / 72.0;
-        let Some(native) = self.native.get(page).copied().flatten() else { return wanted };
-        // A scan whose page is larger than a sheet (often a box given in pixels, one point per
-        // pixel, #1848) is measured as if shrunk to one: otherwise 1 px/pt is already its full
-        // image, and no "Downsample to" choice could ask for less.
-        let fit = (SHEET / info.width.max(info.height).max(1e-3)).min(1.0);
-        native.clamp(fit, wanted * fit)
+        read_scale(self.native.get(page).copied().flatten(), info, self.settings.dpi)
     }
+}
+
+/// The resolution (pixels per point) of the sharpest picture page `p` of `doc` draws, if it draws one: a scan's own.
+pub(crate) fn native_scale(doc: &crate::Document, p: usize) -> Option<f32> {
+    doc.page_images(p)
+        .iter()
+        .filter(|i| i.width > 1 && i.height > 1)
+        .map(|i| {
+            let m = i.matrix;
+            let (w, h) = (m[0].hypot(m[1]), m[2].hypot(m[3]));
+            (i.width as f64 / w.max(1e-6)).max(i.height as f64 / h.max(1e-6)) as f32
+        })
+        .reduce(f32::max)
+}
+
+/// The render scale (pixels per point) a page is read at for recognition: its scan's own resolution (`native`), at most
+/// `dpi`'s (enlarging a scan only blurs it); `dpi`'s when it draws no picture.
+pub(crate) fn read_scale(native: Option<f32>, info: &PageInfo, dpi: f32) -> f32 {
+    let wanted = dpi.clamp(72.0, 600.0) / 72.0;
+    let Some(native) = native else { return wanted };
+    // A scan whose page is larger than a sheet (often a box given in pixels, one point per
+    // pixel, #1848) is measured as if shrunk to one: otherwise 1 px/pt is already its full
+    // image, and no "Downsample to" choice could ask for less.
+    let fit = (SHEET / info.width.max(info.height).max(1e-3)).min(1.0);
+    native.clamp(fit, wanted * fit)
 }
 
 impl Session {
@@ -194,22 +213,7 @@ impl Session {
         let doc = self.get(id)?;
         let all = doc.info.pages.len();
         let pages: Vec<usize> = if pages.is_empty() { (0..all).collect() } else { pages.iter().copied().filter(|p| *p < all).collect() };
-        let native = (0..all)
-            .map(|p| {
-                if !pages.contains(&p) {
-                    return None;
-                }
-                doc.page_images(p)
-                    .iter()
-                    .filter(|i| i.width > 1 && i.height > 1)
-                    .map(|i| {
-                        let m = i.matrix;
-                        let (w, h) = (m[0].hypot(m[1]), m[2].hypot(m[3]));
-                        (i.width as f64 / w.max(1e-6)).max(i.height as f64 / h.max(1e-6)) as f32
-                    })
-                    .reduce(f32::max)
-            })
-            .collect();
+        let native = (0..all).map(|p| if pages.contains(&p) { native_scale(doc, p) } else { None }).collect();
         Some(OcrJob { bytes: doc.bytes.clone(), password: doc.password.clone(), infos: doc.info.pages.clone(), native, pages, settings })
     }
 

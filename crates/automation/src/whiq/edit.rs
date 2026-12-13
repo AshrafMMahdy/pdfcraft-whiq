@@ -96,7 +96,12 @@ fn named(op: &str) -> Option<&'static str> {
 /// The commands that only read (the platform's Plan mode lets them through): `search` and the automation tools that only read.
 pub fn read_commands() -> Vec<String> {
     let mut v = vec!["search".to_string()];
-    v.extend(crate::tools::tools().iter().filter(|d| d.read_only && !NAMED.iter().any(|(_, t, _)| *t == d.name)).map(|d| d.name.to_string()));
+    v.extend(
+        crate::tools::tools()
+            .iter()
+            .filter(|d| d.read_only && !NAMED.iter().any(|(_, t, _)| *t == d.name) && !TOOL_READS.iter().any(|(c, _)| *c == d.name))
+            .map(|d| d.name.to_string()),
+    );
     v
 }
 
@@ -569,12 +574,11 @@ fn run_op(e: &mut Engine, id: u64, raw: &str, params: Map<String, Value>, ctx: &
     // The tools open, save and close a document (and count its saves: documents_touched); a desktop command id is a second name for
     // a command that has its own (item 29.9, blind review).
     let own = match name.as_str() {
-        "doc_open" => Some("the tool open"),
         "doc_save" => Some("the tool save (or save_to on execute and batch)"),
         "doc_close" => Some("the tool close"),
         "command_run" => Some("execute with the command's own name (list_commands names them)"),
         "command_batch" => Some("batch with the commands' own names (list_commands names them)"),
-        _ => None,
+        n => TOOL_READS.iter().find(|(c, _)| *c == n).map(|(_, t)| *t),
     };
     if let Some(use_instead) = own {
         return Err(WhiqError::new(code::UNSUPPORTED, format!("`{name}` is not run as a command here"), format!("use {use_instead}")));
@@ -887,7 +891,7 @@ pub fn list_commands(a: &Map<String, Value>) -> Value {
         NAMED.iter().filter(|(n, _, d)| hit(n, d)).map(|(n, t, d)| json!({"command": n, "description": d, "params": params_of(n, t)})).collect();
     items.extend(
         all.iter()
-            .filter(|d| !d.read_only && !covered(d.name) && hit(d.name, d.description))
+            .filter(|d| !covered(d.name) && !TOOL_READS.iter().any(|(c, _)| *c == d.name) && hit(d.name, d.description))
             .map(|d| {
                 let mut params = props(d.name);
                 let mut description = d.description.to_string();
@@ -904,6 +908,20 @@ pub fn list_commands(a: &Map<String, Value>) -> Value {
     let limit = a.get("limit").and_then(Value::as_u64).map_or(usize::MAX, |l| l as usize);
     json!({"items": items.into_iter().skip(offset).take(limit).collect::<Vec<_>>(), "total": total, "offset": offset})
 }
+
+/// WHIQ (item 75): the commands that only read and that one of this server's own tools does (one name for one action, as
+/// item 29.9): refused through execute with the tool to use, and not listed. The other read-only commands (Column select's
+/// `text_extract` with `rect`, `text_lines`, `form_fields`, the measurements, the checks…) are listed and run as any command.
+const TOOL_READS: &[(&str, &str)] = &[
+    ("doc_open", "the tool open"),
+    ("doc_list", "the tool server_status (its open documents)"),
+    ("doc_info", "the tool inspect"),
+    ("doc_inspect", "the tool inspect"),
+    ("page_render", "the tool render"),
+    ("render_preview", "the tool render"),
+    ("command_list", "the tool list_commands"),
+    ("text_find", "the command search"),
+];
 
 /// The parameters of the command ocr (list_commands gives their schema).
 const OCR_PARAMS: &[&str] = &["pages", "dpi", "skip_text_pages"];

@@ -428,5 +428,24 @@ way:
   nothing was exported and that the document is as it was (or, if it could not be put back, what to do); a failed `save_to` names
   the file the export wrote. In a batch the export takes the document as it stands, names the pages without text and says that
   `force` was not run.
+- **A scanned table printed with its borders is read from them** (`crates/export/src/scan_lines.rs`, owner 2026-12-13: "go with A").
+  On a page with an OCR layer (invisible text over a picture), the page is rendered as OCR reads it (its scan's own resolution, at
+  most OCR's agreed 300 dpi: `ocr::read_scale`) and the lines its picture prints are found and given to the bordered-table reader,
+  so a scanned bill is read row by row and cell by cell like a digital one (Acrobat's export recognises tables on scans). Every
+  measure is the page's own, no new number: a black top-hat over a square of the words' middle height picks out what is darker
+  and thinner than text (lines, also where they cross; tinted rows and bands are taller than their text and drop out), Otsu's
+  split taken twice keeps light-grey borders; a line is longer than the widest word and thinner than the middle word; on dark
+  ground (a band with white letters) the light thin marks are the lines and the band's edges are lines; a page laid askew is
+  straightened by the lines' middle slope, its words with it. An OCR word read across a cell's border is parted at the border by
+  its letters' Helvetica advances (the standard metrics), and a border OCR read as `|` is left out; an OCR cell's lines are one
+  only when each one's middle is in the other's height (OCR's boxes are tall). A page whose picture cannot be rendered says so
+  (`lines_unread_pages`, a warning). Measured (cells found in their rows, exact / within OCR's letter errors): a scanned bill 19%
+  → 29% / 29% → 57%, a scanned contract schedule 27% → 47% / 45% → 65%, a scanned lookahead 73% / 86%; a small bordered table
+  scanned and read whole. What remains is OCR's own letters (a comma read as a dot, a dropped digit, a two-letter word missed).
+- **Read-only commands are listed** (`list_commands`): they ran through `execute` but no listing showed them, so the agent could
+  not find Column select (`text_extract` with `rect`: a marked rectangle as rows, cells split by tabs), `text_lines`,
+  `form_fields`, the measurements or the checks. Those one of the server's own tools does (`doc_open`, `doc_list`, `doc_info`,
+  `doc_inspect`, `page_render`, `render_preview`, `command_list`, `text_find`) are refused through `execute` with the tool to use
+  (one name for one action, item 29.9) and are not listed.
 - **`pages`**: only the pages asked for, in that order (`Document::export_office_pages`): Acrobat exports a whole file, and an
   agent after one table of a 300-page file exported all 300.
