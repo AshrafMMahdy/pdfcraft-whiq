@@ -60,6 +60,16 @@ fn on_one_line(a: [f64; 4], b: [f64; 4]) -> bool {
 
 /// Whether a block is a bullet drawn on its own: one bullet, dash or middle dot, no wider than one
 /// and a half times its size.
+/// WHIQ (item 79): a character a list is bulleted with (as [`is_bullet`] reads a bullet).
+pub(crate) fn is_bullet_char(c: char) -> bool {
+    BULLETS.contains(&c) || DASHES.contains(&c)
+}
+
+/// WHIQ (item 79): one of the dashes (and the middle dot) [`is_bullet_char`] takes as a list's marker.
+pub(crate) fn is_dash_char(c: char) -> bool {
+    DASHES.contains(&c)
+}
+
 fn is_bullet(b: &Block) -> bool {
     let mut chars = b.text.trim().chars();
     let (Some(c), None) = (chars.next(), chars.next()) else { return false };

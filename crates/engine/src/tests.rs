@@ -5713,6 +5713,42 @@ trailer <</Root 1 0 R>>
     assert!(d.text_blocks(0).is_empty());
 }
 
+/// WHIQ (item 79): the export's headings are the document's own — its heading tags when it is tagged with them, its outline
+/// (bookmarks, each at its depth) otherwise — not guessed from type sizes; a document with neither has them judged from sizes.
+#[test]
+fn exported_headings_come_from_the_tags_or_the_outline() {
+    let md = |bytes: Vec<u8>| {
+        let mut s = Session::new();
+        let id = s.open("h.pdf", None, Arc::new(bytes), None).unwrap();
+        String::from_utf8(s.get(id).unwrap().export_office(compare::OfficeFormat::Markdown)).unwrap()
+    };
+    // tagged: "Intro" is an H1, though it is set in the body's own size
+    let tagged = md(tagged_headings_fixture());
+    assert!(tagged.starts_with("# Intro"), "{tagged}");
+    let content = "BT /F1 24 Tf 72 720 Td (Big Banner) Tj ET BT /F1 11 Tf 72 690 Td (Scope of works) Tj ET \
+BT /F1 11 Tf 72 660 Td (The works are the tower and its podium, as the drawings show them.) Tj ET";
+    let outlined = |outline: bool| {
+        let mut pdf = pdfcraft_testkit::Pdf::new()
+            .obj(if outline { "<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R >>" } else { "<< /Type /Catalog /Pages 2 0 R >>" })
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+            .stream("", content)
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+        pdf = pdf
+            .obj("<< /Type /Outlines /First 7 0 R /Last 7 0 R /Count 2 >>")
+            .obj("<< /Title (Part one) /Parent 6 0 R /Dest [3 0 R /XYZ 0 792 0] /First 8 0 R /Last 8 0 R /Count 1 >>")
+            .obj("<< /Title (Scope of  WORKS) /Parent 7 0 R /Dest [3 0 R /XYZ 0 700 0] >>");
+        md(pdf.build())
+    };
+    // the outline: "Scope of works" is a heading at its bookmark's depth (spaces and case aside); the large banner no bookmark
+    // names is a paragraph
+    let with = outlined(true);
+    assert!(with.contains("## Scope of works") && !with.contains("# Big Banner"), "{with}");
+    // neither: the type sizes judge, as before
+    let without = outlined(false);
+    assert!(without.contains("# Big Banner") && !without.contains("# Scope"), "{without}");
+}
+
 #[test]
 fn exporting_office_files_keeps_text_colour() {
     // #526: a dark green heading came out black in Word.

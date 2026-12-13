@@ -58,6 +58,9 @@ pub struct Page {
     /// WHIQ (item 75): the page's place in its document (0-based): a drawn table's row carried over a page break is matched with
     /// the tables of the pages either side of it.
     pub number: usize,
+    /// WHIQ (item 79): the document's own headings on this page, from its outline (bookmarks): each title and its level (1 for a
+    /// top-level bookmark). `None` when the document has no outline: its headings are then judged from their type sizes.
+    pub headings: Option<Vec<(String, u8)>>,
 }
 
 /// The export's rule for upright text (as a page's turned text is told apart for the layout): within a tenth of a degree of level.
@@ -101,6 +104,17 @@ pub struct Cell {
     pub span: usize,
     /// WHIQ (item 75): the cell's fill (sRGB, 0..=1), for a table read from its drawn borders; `None` for none (or white).
     pub fill: Option<[f64; 3]>,
+    /// WHIQ (item 79): how its text sits across the cell (a table read from its drawn borders; left otherwise).
+    pub align: Align,
+}
+
+/// WHIQ (item 79): a cell's text set to its left, across its middle or to its right.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
 }
 
 /// A table detected from the page's text layout: rows of cells, and the left edge of each
@@ -112,6 +126,9 @@ pub struct Table {
     pub rows: Vec<Vec<Cell>>,
     /// WHIQ (item 75): read from its drawn cell borders (the writers give it borders; a table read from the text layout has none).
     pub ruled: bool,
+    /// WHIQ (item 79): its first row is a header the PDF repeats at the top of each page the table runs onto (Word's repeat
+    /// header rows): kept once, and marked to repeat in Word.
+    pub header_repeats: bool,
 }
 
 /// What goes into the output, in order.
@@ -498,7 +515,16 @@ pub(crate) fn tables(blocks: &[Block]) -> (Vec<Table>, Vec<bool>) {
                 let b = &blocks[bi];
                 let Some(slot) = edges.iter().position(|e| (*e - b.rect[0]).abs() <= COL_TOL) else { continue };
                 let span = edges[slot + 1..].iter().filter(|e| **e > b.rect[0] + COL_TOL && **e < b.rect[2] - COL_TOL).count() + 1;
-                let cell = Cell { text: b.text.trim().to_string(), size: b.size, bold: b.bold, italic: b.italic, color: b.color, span, fill: None };
+                let cell = Cell {
+                    text: b.text.trim().to_string(),
+                    size: b.size,
+                    bold: b.bold,
+                    italic: b.italic,
+                    color: b.color,
+                    span,
+                    fill: None,
+                    align: Align::Left,
+                };
                 match slots.get_mut(slot) {
                     Some(Some((c, sources))) => {
                         c.text.push(' ');
@@ -527,7 +553,16 @@ pub(crate) fn tables(blocks: &[Block]) -> (Vec<Table>, Vec<bool>) {
                     }
                     None => {
                         column += 1;
-                        materialized.push(Cell { text: String::new(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span: 1, fill: None });
+                        materialized.push(Cell {
+                            text: String::new(),
+                            size: 11.0,
+                            bold: false,
+                            italic: false,
+                            color: [0.0; 3],
+                            span: 1,
+                            fill: None,
+                            align: Align::Left,
+                        });
                     }
                 }
             }
@@ -542,7 +577,7 @@ pub(crate) fn tables(blocks: &[Block]) -> (Vec<Table>, Vec<bool>) {
             right,
             used.iter().map(|&i| blocks[i].rect[3]).fold(f64::MIN, f64::max),
         ];
-        out.push(Table { rect, cols: edges, rows: rows_out, ruled: false });
+        out.push(Table { rect, cols: edges, rows: rows_out, ruled: false, header_repeats: false });
     };
     // Runs of consecutive multi-column rows are tables. Rows on either side of a run that
     // hold a single cell wide enough to span two columns (a header band, a totals row) join
@@ -599,8 +634,9 @@ pub(crate) fn tables(blocks: &[Block]) -> (Vec<Table>, Vec<bool>) {
 }
 
 /// WHIQ (item 75): the tables of each page — those drawn with their cell borders read from the borders ([`ruled_tables`]), the
-/// rest from the text layout ([`tables`]) — and, per block, whether a table took it. A drawn table's single row on a page (the
-/// row a page break carried over) is read as a row when its columns are those of a drawn table on the page before or after.
+/// rest from the text layout ([`tables`]) — and, per block, whether a table took it. A part of a drawn table smaller than a table
+/// (the rows a page break carried over, item 79) is read as rows when its columns are those of a drawn table on the page before
+/// or after.
 pub(crate) fn pages_tables(pages: &[Page]) -> Vec<(Vec<Table>, Vec<bool>)> {
     let found: Vec<Vec<Ruled>> = pages.iter().map(ruled_tables).collect();
     // the pages either side in the document (a list of pages out of order, or a window, has them or not)
@@ -613,7 +649,7 @@ pub(crate) fn pages_tables(pages: &[Page]) -> Vec<(Vec<Table>, Vec<bool>)> {
             .filter_map(|m| at.get(&m))
             .filter_map(|&j| found.get(j))
             .flatten()
-            .filter(|r| !r.single)
+            .filter(|r| !r.part)
             .map(|r| &r.table.cols)
             .collect()
     };
@@ -623,7 +659,7 @@ pub(crate) fn pages_tables(pages: &[Page]) -> Vec<(Vec<Table>, Vec<bool>)> {
         .enumerate()
         .map(|(i, p)| {
             let near = cols_near(i);
-            let kept: Vec<&Ruled> = found[i].iter().filter(|r| !r.single || near.iter().any(|c| same(c, &r.table.cols))).collect();
+            let kept: Vec<&Ruled> = found[i].iter().filter(|r| !r.part || near.iter().any(|c| same(c, &r.table.cols))).collect();
             let strays: Vec<[f64; 4]> = kept.iter().flat_map(|r| r.strays.iter().copied()).collect();
             with_text_tables(p, kept.into_iter().map(|r| r.table.clone()).collect(), &strays)
         })
@@ -720,12 +756,12 @@ fn find(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 
-/// A table read from its drawn borders; `single`: it holds one row (read only as the continuation of a drawn table on the page
-/// before or after, [`pages_tables`]).
+/// A table read from its drawn borders; `part`: it is smaller than the agreed size of a table (one row, or two columns of two
+/// rows) and is read only as the part of a drawn table on the page before or after that a page break cut off ([`pages_tables`]).
 #[derive(Clone, Debug)]
 pub(crate) struct Ruled {
     pub(crate) table: Table,
-    pub(crate) single: bool,
+    pub(crate) part: bool,
     /// The boxes of the words beside the table that no cell took (a note in the margin that starts inside the table's edge):
     /// the text block that holds one stays in the paragraphs.
     pub(crate) strays: Vec<[f64; 4]>,
@@ -923,6 +959,20 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
     let xs = clustered(vs.iter().map(|v| v[0]).collect());
     let mut ys = clustered(hs.iter().map(|h| h[0]).collect());
     ys.reverse(); // top to bottom
+    // a table broken by a page break draws no line on its open edge: where both outer column lines run on past the first (last)
+    // row line, the band they close is a row (its top or bottom is where the shorter of them ends)
+    if let (Some(&left), Some(&right), Some(&top), Some(&bottom)) = (xs.first(), xs.last(), ys.first(), ys.last()) {
+        let reach = |x: f64| vs.iter().filter(|v| (v[0] - x).abs() <= COL_TOL).fold([f64::MAX, f64::MIN], |a, v| [a[0].min(v[1]), a[1].max(v[2])]);
+        let (l, r) = (reach(left), reach(right));
+        let up = l[1].min(r[1]);
+        if up > top + COL_TOL {
+            ys.insert(0, up);
+        }
+        let down = l[0].max(r[0]);
+        if down < bottom - COL_TOL {
+            ys.push(down);
+        }
+    }
     if xs.len() < 3 || ys.len() < 2 {
         return None;
     }
@@ -1062,6 +1112,33 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
             .map(|(_, colour)| *colour)
             .filter(|colour| colour.iter().any(|v| *v < 1.0))
     };
+    // how a cell's text sits across it: each text line's room to its left and right (the agreed column tolerance tells them
+    // apart): right when every line has less room on its right and the lines end together, across the middle when every line
+    // has the same room both sides (and some), left otherwise
+    let align_of = |reg: usize, span: usize, ws: &[usize]| -> Align {
+        let Some(k) = (0..nr * nc).find(|&k| region[k] == reg) else { return Align::Left };
+        let c = k % nc;
+        let (x0, x1) = (xs[c], xs[(c + span).min(nc)]);
+        let mut lines: HashMap<usize, [f64; 2]> = HashMap::new();
+        for &w in ws {
+            let r = all[w].rect;
+            let e = lines.entry(all[w].line).or_insert([f64::MAX, f64::MIN]);
+            *e = [e[0].min(r[0]), e[1].max(r[2])];
+        }
+        let room: Vec<[f64; 2]> = lines.values().map(|l| [l[0] - x0, x1 - l[1]]).collect();
+        if room.is_empty() || room.iter().any(|r| r[1] < 0.0) {
+            return Align::Left;
+        }
+        let ends: Vec<f64> = lines.values().map(|l| l[1]).collect();
+        let together = ends.iter().all(|e| (e - ends[0]).abs() <= COL_TOL);
+        if together && room.iter().all(|r| r[1] + COL_TOL < r[0]) {
+            Align::Right
+        } else if room.iter().all(|r| (r[0] - r[1]).abs() <= COL_TOL && r[0] > COL_TOL) {
+            Align::Center
+        } else {
+            Align::Left
+        }
+    };
     let cell_of = |reg: usize, span: usize| -> Cell {
         let ws: Vec<usize> = words.get(&reg).cloned().unwrap_or_default();
         let first = ws.iter().copied().max_by(|a, b| all[*a].rect[3].total_cmp(&all[*b].rect[3])).map(|w| &all[w]);
@@ -1073,6 +1150,7 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
             color: first.map_or([0.0; 3], |w| w.color),
             span,
             fill: fill_of(reg),
+            align: align_of(reg, span, &ws),
         }
     };
     let mut rows: Vec<Vec<Cell>> = Vec::new();
@@ -1090,7 +1168,7 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
             row.push(if starts_here {
                 cell_of(reg, span)
             } else {
-                Cell { text: String::new(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span, fill: fill_of(reg) }
+                Cell { text: String::new(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span, fill: fill_of(reg), align: Align::Left }
             });
             c += span;
         }
@@ -1112,11 +1190,16 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
             })
         })
         .count();
-    if rows.is_empty() || filled_cols < 2 || !(nc >= 3 || rows.len() >= 3) {
+    if rows.is_empty() || filled_cols < 2 {
         return None;
     }
-    let single = rows.len() == 1;
-    Some(Ruled { table: Table { rect: [xs[0], ys[nr], xs[nc], ys[0]], cols: xs[..nc].to_vec(), rows, ruled: true }, single, strays })
+    // smaller than a table: read only as the part a page break cut off a table on the page before or after (item 79)
+    let part = rows.len() == 1 || !(nc >= 3 || rows.len() >= 3);
+    Some(Ruled {
+        table: Table { rect: [xs[0], ys[nr], xs[nc], ys[0]], cols: xs[..nc].to_vec(), rows, ruled: true, header_repeats: false },
+        part,
+        strays,
+    })
 }
 
 pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
@@ -1124,18 +1207,19 @@ pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
     let mut out = Vec::new();
     let mut found = pages_tables(pages).into_iter();
     for (i, p) in pages.iter().enumerate() {
-        if i > 0 {
-            out.push(Item::PageBreak);
-        }
         let (tables, consumed) = found.next().unwrap_or_default();
         // Blocks and images by their top edge, top to bottom.
         // A paragraph sits where its first run does: its other runs follow along its line and the
-        // lines it wraps onto.
+        // lines it wraps onto. WHIQ (item 79): a document with an outline has its headings from it (a paragraph that is a
+        // bookmark's title, at the bookmark's level); without one they are judged from their type sizes.
         let mut parts: Vec<(f64, f64, Item)> = flowing_paragraphs(&p.blocks, &consumed, body)
             .into_iter()
             .filter_map(|runs| {
                 let first = runs.first()?.block;
-                let lvl = para_level(&runs, body);
+                let lvl = match &p.headings {
+                    Some(titles) => outline_level(&runs, titles),
+                    None => para_level(&runs, body),
+                };
                 Some((first.rect[3], first.rect[0], Item::Para(runs, lvl)))
             })
             .collect();
@@ -1145,9 +1229,63 @@ pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
         let rects: Vec<[f64; 4]> = parts.iter().map(|(_, _, it)| item_rect(it)).collect();
         let order = reading_order(&rects);
         let mut slots: Vec<Option<Item>> = parts.into_iter().map(|x| Some(x.2)).collect();
-        out.extend(order.into_iter().filter_map(|i| slots.get_mut(i).and_then(Option::take)));
+        let mut page_items: Vec<Item> = order.into_iter().filter_map(|i| slots.get_mut(i).and_then(Option::take)).collect();
+        if i > 0 {
+            // WHIQ (item 79): a drawn table the page break cut — the page before ends with it and this one starts with the rest,
+            // with the same columns — is one table; a header row the PDF repeats at the top of the new page is kept once, and a
+            // row the break split is one row
+            let joins = matches!((out.last(), page_items.first()), (Some(Item::Table(a)), Some(Item::Table(b))) if same_columns(a, b));
+            if joins && let (Some(Item::Table(table)), Item::Table(rest)) = (out.last_mut(), page_items.remove(0)) {
+                let mut rows = rest.rows.into_iter().peekable();
+                let repeated = |a: &[Cell], b: &[Cell]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.text == y.text && x.span == y.span);
+                if table.rows.first().zip(rows.peek()).is_some_and(|(h, r)| repeated(h, r)) {
+                    rows.next();
+                    table.header_repeats = true;
+                }
+                // a row the break split (as Word lets a row break across pages): the page before has its text in some cells, this
+                // page in the others, and no cell has text on both — one row
+                let halves = |a: &[Cell], b: &[Cell]| {
+                    a.len() == b.len()
+                        && a.iter().zip(b).all(|(x, y)| x.span == y.span && (x.text.is_empty() || y.text.is_empty()))
+                        && a.iter().any(|x| !x.text.is_empty())
+                        && b.iter().any(|y| !y.text.is_empty())
+                };
+                if let Some(last) = table.rows.last_mut()
+                    && rows.peek().is_some_and(|r| halves(last, r))
+                    && let Some(rest) = rows.next()
+                {
+                    for (cell, other) in last.iter_mut().zip(rest) {
+                        if cell.text.is_empty() {
+                            *cell = Cell { fill: cell.fill.or(other.fill), ..other };
+                        }
+                    }
+                }
+                table.rows.extend(rows);
+            } else {
+                out.push(Item::PageBreak);
+            }
+        }
+        out.extend(page_items);
     }
     out
+}
+
+/// WHIQ (item 79): two tables read from their drawn borders with the same columns (the agreed column tolerance).
+fn same_columns(a: &Table, b: &Table) -> bool {
+    a.ruled
+        && b.ruled
+        && a.cols.len() == b.cols.len()
+        && a.cols.iter().zip(&b.cols).all(|(x, y)| (x - y).abs() <= COL_TOL)
+        && (a.rect[2] - b.rect[2]).abs() <= COL_TOL
+}
+
+/// WHIQ (item 79): a paragraph's heading level from the document's own headings (its heading tags or its outline): the level of
+/// the heading whose title it is (the text compared without its spaces and its case), 0 when it is none.
+fn outline_level(runs: &[Run], titles: &[(String, u8)]) -> u8 {
+    // without its spaces: a heading tag's text and the page's text break their words in their own places ("Contract &Price")
+    let norm = |t: &str| t.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect::<String>();
+    let text = norm(&runs.iter().map(|r| r.text.as_str()).collect::<String>());
+    titles.iter().find(|(t, _)| norm(t) == text).map_or(0, |(_, l)| *l)
 }
 
 /// The box an item covers, [x0, y0, x1, y1] (y up).

@@ -87,7 +87,13 @@ fn pptx_table(shape_id: usize, t: &Table, x: i64, y: i64, content_w: i64) -> (St
         rows_xml.push_str(&format!("<a:tr h=\"{row_h}\">"));
         for c in row {
             let span = c.span.max(1);
-            let run = run_drawingml(&c.text, c.size, c.bold, c.italic, c.color);
+            // WHIQ (item 79): the cell's text set as in the PDF
+            let algn = match c.align {
+                crate::Align::Left => "",
+                crate::Align::Center => "<a:pPr algn=\"ctr\"/>",
+                crate::Align::Right => "<a:pPr algn=\"r\"/>",
+            };
+            let run = format!("{algn}{}", run_drawingml(&c.text, c.size, c.bold, c.italic, c.color));
             let pr = tc_pr(c.fill);
             if span > 1 {
                 rows_xml.push_str(&format!("<a:tc gridSpan=\"{span}\"><a:txBody><a:bodyPr/><a:lstStyle/><a:p>{run}</a:p></a:txBody>{pr}</a:tc>"));
@@ -167,7 +173,11 @@ pub fn pptx(pages: &[Page], title: &str) -> Vec<u8> {
 
         if let Some(title_block) = title_idx.and_then(|ti| p.blocks.get(ti)) {
             let title_h = height_emu((title_block.size * 1.5).max(36.0));
-            let title_run = run_drawingml(&title_block.text, title_block.size, title_block.bold, title_block.italic, title_block.color);
+            let mut title_run = run_drawingml(&title_block.text, title_block.size, title_block.bold, title_block.italic, title_block.color);
+            // WHIQ (item 79): a title that reads right to left is set right to left, as the paragraphs are
+            if crate::layout::reads_right_to_left([title_block.text.as_str()]) {
+                title_run.insert_str(0, "<a:pPr algn=\"r\" rtl=\"1\"/>");
+            }
             shapes.push_str(&format!(
                 "<p:sp><p:nvSpPr><p:cNvPr id=\"{shape_id}\" name=\"Title {shape_id}\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr>\
 <p:spPr><a:xfrm><a:off x=\"{mx}\" y=\"{current_y}\"/><a:ext cx=\"{content_w}\" cy=\"{title_h}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>\
@@ -185,6 +195,10 @@ pub fn pptx(pages: &[Page], title: &str) -> Vec<u8> {
                     let mut est_h_pt = 0.0;
                     while let Some((_, _, SlideBodyItem::Para(runs))) = items.get(i) {
                         paras_xml.push_str("<a:p>");
+                        // WHIQ (item 79): a paragraph that reads right to left is set right to left, as PowerPoint sets one
+                        if crate::layout::reads_right_to_left(runs.iter().map(|r| r.text.as_str())) {
+                            paras_xml.push_str("<a:pPr algn=\"r\" rtl=\"1\"/>");
+                        }
                         for r in runs {
                             paras_xml.push_str(&run_drawingml(&r.text, r.block.size, r.block.bold, r.block.italic, r.block.color));
                         }

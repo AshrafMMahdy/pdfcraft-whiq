@@ -1,6 +1,6 @@
 use super::Zip;
 use super::as_html::esc;
-use super::layout::{Image, Item, Page, Table, body_size, items};
+use super::layout::{Align, Image, Item, Page, Run, Table, body_size, items};
 
 /// A colour's 8-bit sRGB components (NaN and out-of-range values clamp; NaN reads as 0).
 pub(crate) fn rgb8(c: [f64; 3]) -> [u8; 3] {
@@ -51,8 +51,9 @@ pub(crate) fn docx_table(t: &Table) -> String {
         s.push_str(&format!("<w:gridCol w:w=\"{w}\"/>"));
     }
     s.push_str("</w:tblGrid>");
-    for row in &t.rows {
-        s.push_str("<w:tr>");
+    for (ri, row) in t.rows.iter().enumerate() {
+        // WHIQ (item 79): a header the PDF repeated on each page the table runs onto repeats in Word
+        s.push_str(if ri == 0 && t.header_repeats { "<w:tr><w:trPr><w:tblHeader/></w:trPr>" } else { "<w:tr>" });
         let mut column = 0usize;
         for c in row {
             let span = if c.span > 1 { format!("<w:gridSpan w:val=\"{}\"/>", c.span) } else { String::new() };
@@ -61,8 +62,14 @@ pub(crate) fn docx_table(t: &Table) -> String {
                 let [red, green, blue] = rgb8(f);
                 format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{red:02X}{green:02X}{blue:02X}\"/>")
             });
+            // WHIQ (item 79): the cell's text set as in the PDF
+            let jc = match c.align {
+                Align::Left => "",
+                Align::Center => "<w:pPr><w:jc w:val=\"center\"/></w:pPr>",
+                Align::Right => "<w:pPr><w:jc w:val=\"right\"/></w:pPr>",
+            };
             s.push_str(&format!(
-                "<w:tc><w:tcPr><w:tcW w:w=\"{w}\" w:type=\"dxa\"/>{span}{shade}</w:tcPr><w:p>{}</w:p></w:tc>",
+                "<w:tc><w:tcPr><w:tcW w:w=\"{w}\" w:type=\"dxa\"/>{span}{shade}</w:tcPr><w:p>{jc}{}</w:p></w:tc>",
                 run_xml(&c.text, c.size, c.bold, c.italic, c.color)
             ));
             column = column.saturating_add(c.span);
@@ -82,7 +89,7 @@ pub(crate) fn docx_table(t: &Table) -> String {
 /// Keep those pages as editable, absolutely positioned text boxes. Every other page, including
 /// one with a logo or a big title that sits clear of the text, flows as paragraphs and tables.
 fn positioned(page: &Page) -> bool {
-    if page.blocks.iter().any(|b| b.rotation.abs() > 0.1) {
+    if page.blocks.iter().any(|b| !super::layout::upright(b.rotation)) {
         return true;
     }
     let body = body_size(std::slice::from_ref(page)).max(1.0);
@@ -242,28 +249,72 @@ fn word_background(pages: &[Page]) -> Option<String> {
 pub fn docx(pages: &[Page], title: &str) -> Vec<u8> {
     let mut body = String::new();
     let mut media: Vec<(String, &Image)> = Vec::new();
-    // Word needs a paragraph between adjacent tables and after the last one in the body.
-    let mut after_table = false;
     let mut shape_id = 0usize;
-    for (page_index, page) in pages.iter().enumerate() {
-        let (pw, _) = word_page_size(page);
-        let text_w = (pw - 2 * (pw / 8).min(1440)) as f64 / 20.0;
-        if positioned(page) {
+    // WHIQ (item 79): the document's Word lists (numbering.xml): one for each bullet character, and one for each numbered list
+    let mut lists: Vec<List> = Vec::new();
+    // the numbered list the last numbered paragraph was in, and its number: the next number goes on with it
+    let mut numbered: Option<(usize, u64)> = None;
+    // WHIQ (item 79): the document flows, as Acrobat's export with "Retain Flowing Text": the pages that flow are laid out
+    // together (a table a page break cut is one table) with no break between them; a page laid out with positioned shapes
+    // (turned text, text over artwork) keeps a page of its own.
+    let mut i = 0usize;
+    while i < pages.len() {
+        let page = &pages[i];
+        let (run_end, last_page) = if positioned(page) {
             body.push_str(&positioned_page(page, &mut media, &mut shape_id));
-            after_table = false;
+            (i + 1, page)
         } else {
-            for it in items(std::slice::from_ref(page)) {
+            let j = (i..pages.len()).find(|&k| positioned(&pages[k])).unwrap_or(pages.len());
+            let run = &pages[i..j];
+            let (pw, _) = word_page_size(page);
+            let text_w = (pw - 2 * (pw / 8).min(1440)) as f64 / 20.0;
+            // Word needs a paragraph between adjacent tables and after the last one in the body.
+            let mut after_table = false;
+            let mut any = false;
+            for it in items(run) {
                 match &it {
                     Item::Para(runs, lvl) => {
-                        let style = match lvl {
-                            1 => "<w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr>",
-                            2 => "<w:pPr><w:pStyle w:val=\"Heading2\"/></w:pPr>",
-                            _ => "",
-                        };
+                        // Word's nine heading levels
+                        let heading = (*lvl > 0).then(|| format!("<w:pStyle w:val=\"Heading{}\"/>", (*lvl).min(9)));
+                        // a bulleted or numbered line is an item of a Word list (the bullet or the number is the list's, not typed)
+                        let marker = if *lvl == 0 { list_marker(runs) } else { None };
+                        let num = marker.map(|(kind, _)| {
+                            let id = match kind {
+                                List::Bullet(c) => lists.iter().position(|l| *l == List::Bullet(c)),
+                                // the next number of the list before goes on with it; any other starts a list at its number
+                                List::Numbered(n, delim) => numbered
+                                    .filter(|&(id, last)| last.checked_add(1) == Some(n) && matches!(lists[id], List::Numbered(_, d) if d == delim))
+                                    .map(|(id, _)| id),
+                            }
+                            .unwrap_or_else(|| {
+                                lists.push(kind);
+                                lists.len() - 1
+                            });
+                            if let List::Numbered(n, _) = kind {
+                                numbered = Some((id, n));
+                            }
+                            format!("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"{}\"/></w:numPr>", id + 1)
+                        });
+                        // a paragraph that reads right to left is set right to left, its bullet on its right
+                        let bidi = crate::layout::reads_right_to_left(runs.iter().map(|r| r.text.as_str())).then_some("<w:bidi/>");
                         body.push_str("<w:p>");
-                        body.push_str(style);
-                        for r in runs {
-                            body.push_str(&run_xml(&r.text, r.block.size, r.block.bold, r.block.italic, r.block.color));
+                        if heading.is_some() || num.is_some() || bidi.is_some() {
+                            body.push_str(&format!(
+                                "<w:pPr>{}{}{}</w:pPr>",
+                                heading.unwrap_or_default(),
+                                num.unwrap_or_default(),
+                                bidi.unwrap_or_default()
+                            ));
+                        }
+                        let skip = marker.map_or(0, |(_, k)| k);
+                        for (k, r) in runs.iter().enumerate().skip(skip) {
+                            // the list's bullet or number is Word's: the typed one and the space after it are dropped
+                            let text = match marker {
+                                Some((_, 0)) if k == 0 => strip_marker(&r.text),
+                                Some(_) if k == skip => r.text.trim_start(),
+                                _ => r.text.as_str(),
+                            };
+                            body.push_str(&run_xml(text, r.block.size, r.block.bold, r.block.italic, r.block.color));
                         }
                         body.push_str("</w:p>");
                     }
@@ -287,25 +338,27 @@ pub fn docx(pages: &[Page], title: &str) -> Vec<u8> {
                             media.push((name, im));
                         }
                     }
-                    Item::PageBreak => body.push_str("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>"),
+                    // the text flows on: no break where a PDF page ended
+                    Item::PageBreak => continue,
                 }
                 after_table = matches!(it, Item::Table(_));
+                any = true;
             }
-        }
-        // Section breaks carry this source page's size and create exactly one next page.
-        // The last section must be a direct child of the body (OOXML 17.6.17).
-        if page_index + 1 < pages.len() {
-            body.push_str(&format!(
-                "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"20\" w:lineRule=\"exact\"/>{}</w:pPr></w:p>",
-                section(page)
-            ));
-        } else {
-            if after_table || page.blocks.is_empty() && page.images.is_empty() {
+            if after_table || !any {
                 body.push_str("<w:p><w:pPr><w:spacing w:after=\"0\" w:line=\"20\" w:lineRule=\"exact\"/></w:pPr></w:p>");
             }
-            body.push_str(&section(page));
+            (j, page)
+        };
+        // A section carries its first page's size; the last section must be a direct child of the body (OOXML 17.6.17).
+        if run_end < pages.len() {
+            body.push_str(&format!(
+                "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"20\" w:lineRule=\"exact\"/>{}</w:pPr></w:p>",
+                section(last_page)
+            ));
+        } else {
+            body.push_str(&section(last_page));
         }
-        after_table = false;
+        i = run_end;
     }
     // Word shows a document background only when its settings say so (`settings.xml` below).
     let page_colour = word_background(pages);
@@ -324,6 +377,9 @@ xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawin
 <Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>\
 <Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/>",
     );
+    if !lists.is_empty() {
+        types.push_str("<Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>");
+    }
     if page_colour.is_some() {
         types.push_str(
             "<Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>",
@@ -346,12 +402,20 @@ xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawin
     if page_colour.is_some() {
         doc_rels.push_str("<Relationship Id=\"rIdSettings\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings\" Target=\"settings.xml\"/>");
     }
+    if !lists.is_empty() {
+        doc_rels.push_str("<Relationship Id=\"rIdNumbering\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering\" Target=\"numbering.xml\"/>");
+    }
     doc_rels.push_str("</Relationships>");
     let styles = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
 <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:pPr><w:spacing w:after=\"120\"/></w:pPr></w:style>\
 <w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:pPr><w:keepNext/><w:spacing w:before=\"240\"/><w:outlineLvl w:val=\"0\"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>\
-<w:style w:type=\"paragraph\" w:styleId=\"Heading2\"><w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:pPr><w:keepNext/><w:spacing w:before=\"200\"/><w:outlineLvl w:val=\"1\"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>\
+<w:style w:type=\"paragraph\" w:styleId=\"Heading2\"><w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:pPr><w:keepNext/><w:spacing w:before=\"200\"/><w:outlineLvl w:val=\"1\"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>{}\
 </w:styles>";
+    // WHIQ (item 79): Word's headings 3 to 9, for a document whose outline goes that deep
+    let deeper: String = (3..=9)
+        .map(|l| format!("<w:style w:type=\"paragraph\" w:styleId=\"Heading{l}\"><w:name w:val=\"heading {l}\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:pPr><w:keepNext/><w:spacing w:before=\"160\"/><w:outlineLvl w:val=\"{}\"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>", l - 1))
+        .collect();
+    let styles = styles.replace("{}", &deeper);
     let core = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>{}</dc:title></cp:coreProperties>",
         esc(title)
@@ -363,6 +427,9 @@ xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawin
     z.add("word/document.xml", doc.as_bytes(), true);
     z.add("word/styles.xml", styles.as_bytes(), true);
     z.add("word/_rels/document.xml.rels", doc_rels.as_bytes(), true);
+    if !lists.is_empty() {
+        z.add("word/numbering.xml", numbering(&lists).as_bytes(), true);
+    }
     if page_colour.is_some() {
         z.add("word/settings.xml", b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:displayBackgroundShape/></w:settings>", true);
     }
@@ -370,4 +437,79 @@ xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawin
         z.add(&format!("word/media/{name}"), &im.bytes, false);
     }
     z.finish()
+}
+
+/// WHIQ (item 79): a Word list: bulleted with a character, or numbered from a number with "." or ")" after it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum List {
+    Bullet(char),
+    Numbered(u64, char),
+}
+
+/// WHIQ (item 79): a paragraph that is an item of a list — its first run a bullet or a dash, or a number and "." or ")", alone or
+/// (not a dash) with a space after it — the list it is an item of, and how many runs the marker takes (1 when it is a run of its
+/// own, 0 when it starts the first run's text).
+fn list_marker(runs: &[Run]) -> Option<(List, usize)> {
+    let t = runs.first()?.text.trim_start();
+    let (kind, rest) = match t.chars().next() {
+        Some(c) if crate::flow::is_bullet_char(c) => (List::Bullet(c), &t[c.len_utf8()..]),
+        Some(c) if c.is_ascii_digit() => {
+            let digits = t.len() - t.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            let delim = t[digits..].chars().next().filter(|d| matches!(d, '.' | ')'))?;
+            // a number Word cannot start a list at (above 32767, the largest its "Set Numbering Value" takes) stays typed text
+            let n: u64 = t[..digits].parse().ok().filter(|n| *n <= 32767)?;
+            (List::Numbered(n, delim), &t[digits + 1..])
+        }
+        _ => return None,
+    };
+    if rest.trim().is_empty() {
+        // the marker is a run of its own: the text follows in the next run
+        (runs.len() > 1).then_some((kind, 1))
+    } else {
+        // a dash that opens a line's text is a dash ("— End of Report —"); a list draws its dash apart, as a run of its own
+        let dash = matches!(kind, List::Bullet(c) if crate::flow::is_dash_char(c));
+        (!dash && rest.starts_with(char::is_whitespace)).then_some((kind, 0))
+    }
+}
+
+/// A run's text without its list marker (a bullet, or a number and its "." or ")") and the spaces after it.
+fn strip_marker(text: &str) -> &str {
+    let t = text.trim_start();
+    let t = match t.chars().next() {
+        Some(c) if c.is_ascii_digit() => &t.trim_start_matches(|c: char| c.is_ascii_digit())[1..],
+        Some(c) => &t[c.len_utf8()..],
+        None => t,
+    };
+    t.trim_start()
+}
+
+/// WHIQ (item 79): the document's Word lists, with Word's own indents for a list. The Symbol and Wingdings bullets Word writes
+/// (U+F0B7, U+F0A7) are set in their fonts, as Word's own bulleted list sets them; a numbered list starts at its first number.
+fn numbering(lists: &[List]) -> String {
+    let mut s = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">",
+    );
+    for (i, list) in lists.iter().enumerate() {
+        let (start, format, text, font) = match *list {
+            List::Bullet(c) => (
+                1,
+                "bullet",
+                esc(&c.to_string()),
+                match c {
+                    '\u{F0B7}' => "<w:rPr><w:rFonts w:ascii=\"Symbol\" w:hAnsi=\"Symbol\" w:hint=\"default\"/></w:rPr>",
+                    '\u{F0A7}' => "<w:rPr><w:rFonts w:ascii=\"Wingdings\" w:hAnsi=\"Wingdings\" w:hint=\"default\"/></w:rPr>",
+                    _ => "",
+                },
+            ),
+            List::Numbered(n, delim) => (n, "decimal", format!("%1{delim}"), ""),
+        };
+        s.push_str(&format!(
+            "<w:abstractNum w:abstractNumId=\"{i}\"><w:multiLevelType w:val=\"singleLevel\"/><w:lvl w:ilvl=\"0\"><w:start w:val=\"{start}\"/><w:numFmt w:val=\"{format}\"/><w:lvlText w:val=\"{text}\"/><w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr>{font}</w:lvl></w:abstractNum>"
+        ));
+    }
+    for i in 0..lists.len() {
+        s.push_str(&format!("<w:num w:numId=\"{}\"><w:abstractNumId w:val=\"{i}\"/></w:num>", i + 1));
+    }
+    s.push_str("</w:numbering>");
+    s
 }

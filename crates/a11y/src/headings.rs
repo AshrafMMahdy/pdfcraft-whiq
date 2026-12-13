@@ -37,12 +37,22 @@ struct Walker<'a> {
     visits: usize,
     /// Per page: the text each MCID shows (read once per page).
     texts: HashMap<usize, HashMap<i64, String>>,
+    /// The pages whose headings are wanted (WHIQ, item 79: an export of some pages reads only their text).
+    want: &'a dyn Fn(usize) -> bool,
+    /// Whether any heading tag was met, on a wanted page or not.
+    any: bool,
     out: Vec<Heading>,
 }
 
 /// The headings, in document order. Headings without text or a page are left out.
 pub fn headings(doc: &Document) -> Vec<Heading> {
-    let Some(root) = tree_root(doc) else { return Vec::new() };
+    headings_where(doc, &|_| true).0
+}
+
+/// WHIQ (item 79): [`headings`] on the pages `want` takes (0-based) — the text of the others' headings is not read — and whether
+/// the document has heading tags at all.
+pub fn headings_where(doc: &Document, want: &dyn Fn(usize) -> bool) -> (Vec<Heading>, bool) {
+    let Some(root) = tree_root(doc) else { return (Vec::new(), false) };
     let pages = pdfcraft_model::pages(doc);
     let mut w = Walker {
         doc,
@@ -52,19 +62,36 @@ pub fn headings(doc: &Document) -> Vec<Heading> {
         seen: HashSet::new(),
         visits: 0,
         texts: HashMap::new(),
+        want,
+        any: false,
         out: Vec::new(),
     };
     if let Some(k) = root.get(b"K") {
         w.walk(k, None, 0, 0);
     }
-    w.out
+    (w.out, w.any)
 }
 
 impl Walker<'_> {
     /// Whether `k` may be visited (bounded depth and size, each object once).
     fn enter(&mut self, k: &Object, depth: usize) -> bool {
         self.visits += 1;
-        depth <= MAX_DEPTH && self.visits <= MAX_VISITS && self.out.len() < MAX_HEADINGS && !matches!(k, Object::Ref(r) if !self.seen.insert(*r))
+        // WHIQ (item 79): each bound says when it stops the reading
+        if depth > MAX_DEPTH {
+            pdfcraft_geom::limits::hit("a11y.headings_depth", || {
+                format!("structure tags nested deeper than {MAX_DEPTH} levels were not read for headings (a bound against damaged files)")
+            });
+            return false;
+        }
+        if self.visits > MAX_VISITS {
+            pdfcraft_geom::limits::left_out("a11y.headings_visits", "structure tree entries read for headings", MAX_VISITS);
+            return false;
+        }
+        if self.out.len() >= MAX_HEADINGS {
+            pdfcraft_geom::limits::left_out("a11y.headings_count", "heading tags", MAX_HEADINGS);
+            return false;
+        }
+        !matches!(k, Object::Ref(r) if !self.seen.insert(*r))
     }
 
     fn element_of(&self, k: &Object) -> Option<(Option<ObjRef>, Dict)> {
@@ -93,6 +120,7 @@ impl Walker<'_> {
             _ => None,
         };
         if let Some(level) = level {
+            self.any = true;
             self.heading(obj, &d, pg, level, depth);
             return;
         }
@@ -131,6 +159,9 @@ impl Walker<'_> {
             self.marks(kids, pg, depth + 1, &mut marks);
         }
         let Some(page) = pg.or_else(|| marks.iter().find_map(|m| m.0)).and_then(|p| self.page_index.get(&p).copied()) else { return };
+        if !(self.want)(page) {
+            return;
+        }
         let doc = self.doc;
         let attr = |key: &[u8]| d.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_string().map(|s| s.to_text())).filter(|t| !t.trim().is_empty());
         let title = match attr(b"ActualText") {
@@ -138,7 +169,13 @@ impl Walker<'_> {
             None => self.marked_text(&marks, page).or_else(|| attr(b"Alt")).or_else(|| attr(b"T")),
         };
         let Some(title) = title else { return };
-        let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_TITLE).collect();
+        let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        if title.chars().nth(MAX_TITLE).is_some() {
+            pdfcraft_geom::limits::hit("a11y.heading_title", || {
+                format!("heading titles longer than {MAX_TITLE} characters were cut to {MAX_TITLE} (a bound against damaged files)")
+            });
+        }
+        let title: String = title.chars().take(MAX_TITLE).collect();
         self.out.push(Heading { obj, level, title, page });
     }
 

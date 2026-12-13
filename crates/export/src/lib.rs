@@ -36,15 +36,15 @@ use as_html::{allowed, base64};
 use as_markdown::{emphasis, paragraph};
 pub use as_markdown::{markdown, markdown_pages};
 pub use as_rtf::rtf;
-pub use scan_lines::{ScanLines, Straight, scan_lines};
 #[cfg(test)]
 use flow::list_item;
 #[cfg(test)]
 pub(crate) use layout::tables;
-pub use layout::{Block, Cell, Image, Page, Table, Word, reading_order};
+pub use layout::{Align, Block, Cell, Image, Page, Table, Word, reading_order};
 #[cfg(test)]
 use layout::{LOOKUP_STEPS, MAX_COLS, body_size};
 pub(crate) use layout::{Run, flowing_paragraphs};
+pub use scan_lines::{ScanLines, Straight, scan_lines};
 
 #[cfg(test)]
 mod tests;

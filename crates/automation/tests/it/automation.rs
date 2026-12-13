@@ -7693,19 +7693,7 @@ fn standard_fonts_pdf(content: &str, fonts: &[(&str, Option<&str>)]) -> Vec<u8> 
 
 /// The text of each paragraph that holds any in `word/document.xml` of the .docx at `path`.
 fn word_paragraph_texts(path: &Path) -> Vec<String> {
-    let zip = std::fs::read(path).unwrap();
-    let mut at = 0;
-    let mut xml = String::new();
-    while zip[at..].starts_with(b"PK\x03\x04") {
-        let size = u32::from_le_bytes(zip[at + 18..at + 22].try_into().unwrap()) as usize;
-        let len = u16::from_le_bytes(zip[at + 26..at + 28].try_into().unwrap()) as usize;
-        let data = at + 30 + len;
-        if &zip[at + 30..data] == b"word/document.xml" {
-            std::io::Read::read_to_string(&mut flate2::read::DeflateDecoder::new(&zip[data..data + size]), &mut xml).unwrap();
-            break;
-        }
-        at = data + size;
-    }
+    let xml = word_part(path, "word/document.xml");
     xml.split("<w:p>")
         .skip(1)
         .map(|p| {
@@ -7714,6 +7702,24 @@ fn word_paragraph_texts(path: &Path) -> Vec<String> {
         })
         .filter(|text| !text.is_empty())
         .collect()
+}
+
+/// The part `name` of the Word file at `path`, as text.
+fn word_part(path: &Path, name: &str) -> String {
+    let zip = std::fs::read(path).unwrap();
+    let mut at = 0;
+    let mut xml = String::new();
+    while zip[at..].starts_with(b"PK\x03\x04") {
+        let size = u32::from_le_bytes(zip[at + 18..at + 22].try_into().unwrap()) as usize;
+        let len = u16::from_le_bytes(zip[at + 26..at + 28].try_into().unwrap()) as usize;
+        let data = at + 30 + len;
+        if &zip[at + 30..data] == name.as_bytes() {
+            std::io::Read::read_to_string(&mut flate2::read::DeflateDecoder::new(&zip[data..data + size]), &mut xml).unwrap();
+            break;
+        }
+        at = data + size;
+    }
+    xml
 }
 
 /// #4158: a sentence that wraps onto the next lines after a bold name and a slanted one reaches
@@ -7739,7 +7745,7 @@ schedule, Blue Finch Studio, who agree as follows to rent the upper rooms for th
 
 /// A bulleted list drawn as Word draws one, each bullet in the Symbol font (read as U+F0B7, as
 /// Word maps it) a tab stop before its item's text, reaches Word as one paragraph per item and
-/// not as a two-column table.
+/// not as a two-column table: (WHIQ, item 79) the items of a Word list, its bullet Word's own Symbol bullet.
 #[test]
 fn exporting_to_word_keeps_a_bulleted_list_as_paragraphs() {
     let dir = workdir("bulleted-list-word");
@@ -7757,11 +7763,18 @@ fn exporting_to_word_keeps_a_bulleted_list_as_paragraphs() {
         word_paragraph_texts(&dir.join("list.docx")),
         [
             "The tenant looks after:",
-            "\u{F0B7} the stairs and the landing;",
-            "\u{F0B7} the shared yard and its gate;",
-            "\u{F0B7} the bins, every week.",
+            "the stairs and the landing;",
+            "the shared yard and its gate;",
+            "the bins, every week.",
             "Rent is paid monthly in advance."
         ]
+    );
+    let xml = word_part(&dir.join("list.docx"), "word/document.xml");
+    assert_eq!(xml.matches("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr>").count(), 3, "{xml}");
+    let numbering = word_part(&dir.join("list.docx"), "word/numbering.xml");
+    assert!(
+        numbering.contains("<w:lvlText w:val=\"\u{F0B7}\"/>") && numbering.contains("<w:rFonts w:ascii=\"Symbol\" w:hAnsi=\"Symbol\""),
+        "{numbering}"
     );
 }
 

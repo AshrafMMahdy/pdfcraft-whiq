@@ -1051,6 +1051,18 @@ fn headings_doc() -> Vec<String> {
     ]
 }
 
+/// WHIQ (item 79): the headings of some pages only (an export of a window reads only its own pages' text), and whether the document
+/// has heading tags at all, though none is on the pages wanted.
+#[test]
+fn headings_of_some_pages_and_whether_there_are_any() {
+    let doc = pdf(&headings_doc(), "");
+    let (found, any) = crate::headings_where(&doc, &|p| p == 1);
+    assert!(any && !found.is_empty() && found.iter().all(|h| h.page == 1), "{found:?}");
+    let all = headings(&doc);
+    assert_eq!(found, all.into_iter().filter(|h| h.page == 1).collect::<Vec<_>>());
+    assert_eq!(crate::headings_where(&doc, &|_| false), (Vec::new(), true));
+}
+
 #[test]
 fn headings_are_found_with_their_levels_titles_and_pages() {
     let doc = pdf(&headings_doc(), "");

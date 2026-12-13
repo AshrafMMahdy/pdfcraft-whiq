@@ -233,7 +233,26 @@ impl crate::Document {
         // picture could not be rendered (their tables are read from the text layout)
         let mut scan: Option<Option<pdfcraft_render::PageRenderer>> = None;
         let mut lines_unread: Vec<usize> = Vec::new();
+        // WHIQ (item 79): the document's own headings, each page's titles and their levels: its heading tags (H1 to H6) when it is
+        // tagged with them, as Acrobat's export reads a tagged PDF; otherwise its outline (bookmarks), each at its depth. A document
+        // with neither has its headings judged from the type sizes.
+        let which: Vec<usize> = which.collect();
+        let wanted: std::collections::HashSet<usize> = which.iter().copied().collect();
+        let (tagged, is_tagged) = crate::a11y::headings_where(cos, &|p| wanted.contains(&p));
+        let titles: Vec<(String, u8, usize)> = if is_tagged {
+            tagged.into_iter().map(|h| (h.title, h.level, h.page)).collect()
+        } else {
+            pdfcraft_organize::bookmarks(cos)
+                .into_iter()
+                .filter_map(|b| Some((b.title, u8::try_from(b.path.len()).unwrap_or(u8::MAX), b.page?)))
+                .collect()
+        };
+        let has_headings = is_tagged || !titles.is_empty();
+        let headings_on = |page: usize| -> Option<Vec<(String, u8)>> {
+            has_headings.then(|| titles.iter().filter(|t| t.2 == page).map(|t| (t.0.clone(), t.1)).collect())
+        };
         let pages = which
+            .into_iter()
             .filter_map(|i| self.info.pages.get(i).map(|info| (i, info)))
             .map(|(i, info)| {
                 // Export uses the visible page in points, y up. Raw PDF coordinates include
@@ -393,6 +412,7 @@ impl crate::Document {
                     fills,
                     rules_cut,
                     number: i,
+                    headings: headings_on(i),
                 }
             })
             .collect();

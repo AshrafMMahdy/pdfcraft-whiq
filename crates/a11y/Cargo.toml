@@ -16,4 +16,5 @@ pdfcraft-model = { workspace = true }
 pdfcraft-content = { workspace = true }
 pdfcraft-filters = { workspace = true }
 pdfcraft-fonts = { workspace = true }
+pdfcraft-geom = { workspace = true }
 thiserror.workspace = true

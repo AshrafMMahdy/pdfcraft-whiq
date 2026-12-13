@@ -65,10 +65,18 @@ table{{border-collapse:collapse;margin:1em 0}}td,th{{border:1px solid #999;paddi
                     }
                     t.push_str(&run);
                 }
-                let style = hex(first.color).map_or(String::new(), |h| format!(" style=\"color:#{h}\""));
+                let mut style = hex(first.color).map_or(String::new(), |h| format!(" style=\"color:#{h}\""));
+                // WHIQ (item 79): a paragraph that reads right to left is set right to left
+                if crate::layout::reads_right_to_left(runs.iter().map(|r| r.text.as_str())) {
+                    style.push_str(" dir=\"rtl\"");
+                }
                 match lvl {
                     0 => s.push_str(&format!("<p{style}>{t}</p>\n")),
-                    l => s.push_str(&format!("<h{l}{style}>{t}</h{l}>\n")),
+                    // HTML has six heading levels, as Markdown: a deeper outline level is a sixth-level heading
+                    l => {
+                        let l = l.min(crate::as_markdown::MAX_HEADING);
+                        s.push_str(&format!("<h{l}{style}>{t}</h{l}>\n"))
+                    }
                 }
             }
             Item::Table(t) => {
@@ -89,6 +97,12 @@ table{{border-collapse:collapse;margin:1em 0}}td,th{{border:1px solid #999;paddi
                         if let Some(f) = c.fill {
                             let [red, green, blue] = rgb8(f);
                             css.push(format!("background-color:#{red:02X}{green:02X}{blue:02X}"));
+                        }
+                        // WHIQ (item 79): the cell's text set as in the PDF
+                        match c.align {
+                            crate::Align::Left => {}
+                            crate::Align::Center => css.push("text-align:center".into()),
+                            crate::Align::Right => css.push("text-align:right".into()),
                         }
                         let style = if css.is_empty() { String::new() } else { format!(" style=\"{}\"", css.join(";")) };
                         s.push_str(&format!("<td{span}{style}>{body}</td>"));

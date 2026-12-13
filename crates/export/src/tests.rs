@@ -108,9 +108,11 @@ fn word_does_not_invent_borders_for_aligned_invoice_fields() {
 
 #[test]
 fn word_table_cell_widths_follow_the_columns_they_span() {
-    let cell = |text: &str, span| Cell { text: text.into(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span, fill: None };
+    let cell =
+        |text: &str, span| Cell { text: text.into(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span, fill: None, align: Align::Left };
     let table = Table {
         ruled: false,
+        header_repeats: false,
         rect: [0.0, 0.0, 300.0, 100.0],
         cols: vec![0.0, 50.0, 150.0],
         rows: vec![
@@ -924,7 +926,22 @@ fn line(t: &str, x0: f64, x1: f64, y0: f64) -> Block {
 /// The text of each flowing paragraph Word gets for a page of `blocks`.
 fn word_texts(blocks: Vec<Block>) -> Vec<String> {
     let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
-    let xml = part(&docx(&[p], "Lines"), "word/document.xml");
+    let file = docx(&[p], "Lines");
+    let mut xml = part(&file, "word/document.xml");
+    // A list item shows its list's bullet in front of its text, as Word shows it (item 79).
+    if xml.contains("<w:numPr>") {
+        let numbering = part(&file, "word/numbering.xml");
+        let bullets: Vec<&str> = numbering.split("<w:lvlText w:val=\"").skip(1).map(|s| s.split('"').next().unwrap_or("")).collect();
+        for (n, b) in bullets.iter().enumerate() {
+            let b = b.replace("&amp;", "&");
+            for bidi in ["", "<w:bidi/>"] {
+                xml = xml.replace(
+                    &format!("<w:numId w:val=\"{}\"/></w:numPr>{bidi}</w:pPr>", n + 1),
+                    &format!("<w:numId w:val=\"{}\"/></w:numPr>{bidi}</w:pPr><w:r><w:t xml:space=\"preserve\">{b} </w:t></w:r>", n + 1),
+                );
+            }
+        }
+    }
     word_paragraphs(&xml).into_iter().map(|runs| runs.into_iter().map(|(t, _)| t).collect()).collect()
 }
 
@@ -1230,6 +1247,13 @@ fn a_right_to_left_bulleted_list_is_paragraphs() {
     let (found, _) = tables(&p.blocks);
     assert!(found.is_empty(), "{found:?}");
     assert_eq!(word_texts(p.blocks.clone()), ["• السلالم والممرات", "• الفناء المشترك وبوابته", "• الحاويات كل أسبوع"].map(String::from).to_vec());
+    // WHIQ (item 79): each item is a right-to-left paragraph of a Word list, its bullet on its right, in Word, HTML and PowerPoint
+    let xml = part(&docx(std::slice::from_ref(&p), "List"), "word/document.xml");
+    assert_eq!(xml.matches("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr><w:bidi/>").count(), 3, "{xml}");
+    assert_eq!(html(std::slice::from_ref(&p), "List").matches("<p dir=\"rtl\">").count(), 3);
+    let s = part(&pptx(std::slice::from_ref(&p), "List"), "ppt/slides/slide1.xml");
+    // the slide's title is one of the items' texts (the largest line), set right to left as the others
+    assert_eq!(s.matches("<a:pPr algn=\"r\" rtl=\"1\"/>").count(), 3, "{s}");
 }
 
 // WHIQ (item 75): a table drawn with its cell borders is read from the borders, each word in the cell that holds it.
@@ -1339,9 +1363,19 @@ fn a_frame_round_the_page_is_not_a_table() {
 /// stays on its dark fill); a table found by alignment alone keeps no borders.
 #[test]
 fn a_drawn_table_keeps_its_borders_and_cell_fills_in_word() {
-    let header = Cell { text: "Item".into(), size: 11.0, bold: true, italic: false, color: [1.0; 3], span: 1, fill: Some([0.12, 0.22, 0.39]) };
-    let plain = Cell { text: "1.1".into(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span: 1, fill: None };
-    let mut table = Table { ruled: true, rect: [0.0, 0.0, 100.0, 40.0], cols: vec![0.0], rows: vec![vec![header], vec![plain]] };
+    let header = Cell {
+        text: "Item".into(),
+        size: 11.0,
+        bold: true,
+        italic: false,
+        color: [1.0; 3],
+        span: 1,
+        fill: Some([0.12, 0.22, 0.39]),
+        align: Align::Left,
+    };
+    let plain = Cell { text: "1.1".into(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span: 1, fill: None, align: Align::Left };
+    let mut table =
+        Table { ruled: true, header_repeats: false, rect: [0.0, 0.0, 100.0, 40.0], cols: vec![0.0], rows: vec![vec![header], vec![plain]] };
     let xml = docx_table(&table);
     assert!(xml.contains("<w:insideH w:val=\"single\""), "{xml}");
     assert!(xml.contains("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"1F3863\"/>"), "{xml}");
@@ -1569,4 +1603,247 @@ fn a_word_broken_by_a_hyphen_at_a_cells_line_end_joins_up() {
     let p = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &[700.0, 680.0, 660.0, 640.0]), ..Default::default() };
     let t = layout::ruled_tables(&p);
     assert_eq!(texts(&t[0].table)[1], ["1", "pre-stressed", "4"]);
+}
+
+// WHIQ (item 79): Export PDF to Word as a whole report — the text flows over the PDF's pages, a table a page break cut is one table,
+// headings come from the document's outline, lists are Word's lists and a cell's text sits as it does in the PDF.
+
+/// The rows of the one table a Word file holds, each row's cell texts.
+fn word_table_rows(xml: &str) -> Vec<Vec<String>> {
+    let table = xml.split_once("<w:tbl>").and_then(|(_, t)| t.split_once("</w:tbl>")).map_or("", |(t, _)| t);
+    table
+        .split("<w:tr>")
+        .skip(1)
+        .map(|row| {
+            row.split("<w:tc>")
+                .skip(1)
+                .map(|c| c.split("<w:t xml:space=\"preserve\">").skip(1).filter_map(|t| t.split_once("</w:t>")).map(|(t, _)| t).collect())
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn a_drawn_table_a_page_break_cut_is_one_table_with_its_header_once() {
+    let xs = [50.0, 100.0, 200.0, 300.0];
+    let cols = [52.0, 102.0, 202.0];
+    let mut words = row_words(["Item", "Note", "Qty"], cols, 685.0, 0);
+    words.extend(row_words(["1", "Pour", "4"], cols, 665.0, 1));
+    words.extend(row_words(["2", "Cure", "9"], cols, 645.0, 2));
+    let first = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &[700.0, 680.0, 660.0, 640.0]), ..Default::default() };
+    // the next page repeats the header row, then the rest
+    let mut words = row_words(["Item", "Note", "Qty"], cols, 735.0, 0);
+    words.extend(row_words(["3", "Strip", "2"], cols, 715.0, 1));
+    let next = Page { number: 1, width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &[750.0, 730.0, 710.0]), ..Default::default() };
+    let pages = [first, next];
+    let xml = part(&docx(&pages, "T"), "word/document.xml");
+    assert_eq!(xml.matches("<w:tbl>").count(), 1, "{xml}");
+    assert_eq!(
+        word_table_rows(&xml),
+        [["Item", "Note", "Qty"], ["1", "Pour", "4"], ["2", "Cure", "9"], ["3", "Strip", "2"]].map(|r| r.map(String::from).to_vec()).to_vec()
+    );
+    // the header the PDF repeated repeats in Word on each page the table runs onto
+    assert_eq!(xml.matches("<w:tblHeader/>").count(), 1, "{xml}");
+    // one flowing section: no break, and the page size once, as the document's
+    assert!(!xml.contains("w:type=\"page\""), "{xml}");
+    assert_eq!(xml.matches("<w:sectPr").count(), 1, "{xml}");
+    // the other formats join it too, and keep their page rule only where the text does not run on
+    let md = markdown(&pages);
+    assert_eq!(md.matches("| Item |").count(), 1, "{md}");
+    assert!(md.contains("| 3 | Strip | 2 |") && !md.contains("\n---\n\n"), "{md}");
+    let h = html(&pages, "T");
+    assert_eq!(h.matches("<table").count(), 1, "{h}");
+    // a table on the next page with other columns is another table, after the page's break
+    let other = Page {
+        number: 1,
+        width: 612.0,
+        height: 792.0,
+        words: row_words(["3", "Strip", "2"], [52.0, 152.0, 252.0], 735.0, 0)
+            .into_iter()
+            .chain(row_words(["4", "Fix", "1"], [52.0, 152.0, 252.0], 715.0, 1))
+            .chain(row_words(["5", "Tie", "7"], [52.0, 152.0, 252.0], 695.0, 2))
+            .collect(),
+        rules: grid_rules(&[50.0, 150.0, 250.0, 300.0], &[750.0, 730.0, 710.0, 690.0]),
+        ..Default::default()
+    };
+    let md = markdown(&[pages[0].clone(), other]);
+    assert_eq!(md.matches("| --- | --- | --- |").count(), 2, "{md}");
+    assert_eq!(md.matches("\n---\n").count(), 1, "{md}");
+}
+
+/// The rows a page break carried off a table at the page's foot — fewer than a table (two columns of two rows) — and a row the break
+/// split, its label on one page and its value on the next, join the table the next page goes on with.
+#[test]
+fn a_tables_first_rows_at_a_page_foot_and_a_row_the_break_split_join_it() {
+    let w2 = |a: &str, b: &str, y: f64, line: usize| {
+        let mut v = Vec::new();
+        if !a.is_empty() {
+            v.push(word(a, 95.0, y, 140.0, y + 10.0, line));
+        }
+        if !b.is_empty() {
+            v.push(word(b, 311.0, y, 360.0, y + 10.0, line));
+        }
+        v
+    };
+    let xs = [90.0, 306.0, 522.0];
+    let mut words = w2("Insurance", "Cover", 95.0, 0);
+    words.extend(w2("CAR", "", 77.0, 1));
+    let foot = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &[108.0, 90.0, 72.0]), ..Default::default() };
+    let mut words = w2("", "Reinstatement value", 707.0, 0);
+    words.extend(w2("Public liability", "5M", 677.0, 1));
+    words.extend(w2("Employer", "10M", 657.0, 2));
+    let top = Page { number: 1, width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &[720.0, 690.0, 670.0, 650.0]), ..Default::default() };
+    let xml = part(&docx(&[foot.clone(), top.clone()], "T"), "word/document.xml");
+    assert_eq!(
+        word_table_rows(&xml),
+        [["Insurance", "Cover"], ["CAR", "Reinstatement value"], ["Public liability", "5M"], ["Employer", "10M"]]
+            .map(|r| r.map(String::from).to_vec())
+            .to_vec(),
+        "{xml}"
+    );
+    // alone, the foot's rows are smaller than a table: lines of text
+    assert!(!part(&docx(&[foot], "T"), "word/document.xml").contains("<w:tbl>"));
+    // two rows that are not halves of one (text in the same cell on both pages) stay two rows
+    let mut words = w2("", "Reinstatement value", 707.0, 0);
+    words[0].text = "Reinstatement".into();
+    words.extend(w2("Bonus", "", 707.0, 0));
+    words.extend(w2("Public liability", "5M", 677.0, 1));
+    words.extend(w2("Employer", "10M", 657.0, 2));
+    let both = Page { number: 1, words, ..top };
+    let mut words = w2("Insurance", "Cover", 95.0, 0);
+    words.extend(w2("CAR", "Own", 77.0, 1));
+    let foot = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &[108.0, 90.0, 72.0]), ..Default::default() };
+    let rows = word_table_rows(&part(&docx(&[foot, both], "T"), "word/document.xml"));
+    assert_eq!(rows.len(), 5, "{rows:?}");
+}
+
+/// A table the page break cut draws no line along its open edge: the band its column lines close is a row.
+#[test]
+fn a_drawn_tables_open_edge_is_a_row() {
+    let xs = [50.0, 100.0, 200.0, 300.0];
+    let cols = [52.0, 102.0, 202.0];
+    let mut words = row_words(["3", "Strip", "2"], cols, 705.0, 0);
+    words.extend(row_words(["4", "Fix", "1"], cols, 685.0, 1));
+    words.extend(row_words(["5", "Tie", "7"], cols, 665.0, 2));
+    // the column lines run up to 720, the first row line is at 700
+    let mut rules: Vec<[f64; 4]> = xs.iter().map(|&x| [x, 660.0, x, 720.0]).collect();
+    rules.extend([700.0, 680.0, 660.0].map(|y| [50.0, y, 300.0, y]));
+    let p = Page { width: 612.0, height: 792.0, words, rules: rules.clone(), ..Default::default() };
+    let t = layout::ruled_tables(&p);
+    assert_eq!(t.len(), 1);
+    assert_eq!(texts(&t[0].table), [["3", "Strip", "2"], ["4", "Fix", "1"], ["5", "Tie", "7"]]);
+    // the band the column lines close with no words in it adds no row
+    let words: Vec<Word> = p.words.iter().filter(|w| w.rect[1] < 700.0).cloned().collect();
+    let p = Page { words, ..p };
+    assert_eq!(texts(&layout::ruled_tables(&p)[0].table), [["4", "Fix", "1"], ["5", "Tie", "7"]]);
+    // and at the foot: the column lines run down past the last row line
+    let mut words = row_words(["1", "Pour", "4"], cols, 705.0, 0);
+    words.extend(row_words(["2", "Cure", "9"], cols, 685.0, 1));
+    words.extend(row_words(["3", "Strip", "2"], cols, 665.0, 2));
+    let mut rules: Vec<[f64; 4]> = xs.iter().map(|&x| [x, 660.0, x, 720.0]).collect();
+    rules.extend([720.0, 700.0, 680.0].map(|y| [50.0, y, 300.0, y]));
+    let p = Page { width: 612.0, height: 792.0, words, rules, ..Default::default() };
+    assert_eq!(texts(&layout::ruled_tables(&p)[0].table), [["1", "Pour", "4"], ["2", "Cure", "9"], ["3", "Strip", "2"]]);
+}
+
+/// A document with an outline has its headings from it, at the outline's level — Word's nine, HTML's and Markdown's six — and a
+/// large line that is no bookmark's title is a paragraph.
+#[test]
+fn headings_come_from_the_documents_outline() {
+    let p = Page {
+        width: 612.0,
+        height: 792.0,
+        blocks: vec![
+            line("1. Scope", 72.0, 140.0, 700.0),
+            line("The works are the tower.", 72.0, 300.0, 680.0),
+            line("1.1.1.1.1.1.1.1 Deep", 72.0, 200.0, 660.0),
+            Block { size: 20.0, ..line("CONFIDENTIAL", 72.0, 300.0, 620.0) },
+        ],
+        headings: Some(vec![("1.  scope".into(), 3), ("1.1.1.1.1.1.1.1 Deep".into(), 8)]),
+        ..Page::default()
+    };
+    let file = docx(std::slice::from_ref(&p), "T");
+    let xml = part(&file, "word/document.xml");
+    assert!(xml.contains("<w:pStyle w:val=\"Heading3\"/>") && xml.contains("<w:pStyle w:val=\"Heading8\"/>"), "{xml}");
+    assert_eq!(xml.matches("<w:pStyle ").count(), 2, "{xml}");
+    let styles = part(&file, "word/styles.xml");
+    assert!((1..=9).all(|l| styles.contains(&format!("w:styleId=\"Heading{l}\""))), "{styles}");
+    let h = html(std::slice::from_ref(&p), "T");
+    assert!(h.contains("<h3>1. Scope</h3>") && h.contains("<h6>1.1.1.1.1.1.1.1 Deep</h6>") && h.contains("<p>CONFIDENTIAL</p>"), "{h}");
+    let md = markdown(std::slice::from_ref(&p));
+    assert!(md.contains("### 1. Scope") && md.contains("###### 1.1.1.1.1.1.1.1 Deep") && !md.contains("# CONFIDENTIAL"), "{md}");
+    // without an outline, the type sizes judge the headings, as before
+    let p = Page { headings: None, ..p };
+    assert!(markdown(&[p]).contains("# CONFIDENTIAL"));
+}
+
+/// A cell's text sits as it does in the PDF: centred, set to the right, or (any other way) to the left.
+#[test]
+fn a_drawn_tables_cells_keep_their_alignment() {
+    let xs = [50.0, 150.0, 250.0, 350.0];
+    let words = vec![
+        word("Left", 52.0, 685.0, 80.0, 695.0, 0),
+        word("Middle", 180.0, 685.0, 220.0, 695.0, 0),
+        word("Right", 310.0, 685.0, 348.0, 695.0, 0),
+        word("a", 52.0, 665.0, 60.0, 675.0, 1),
+        word("b", 196.0, 665.0, 204.0, 675.0, 1),
+        word("1,200.50", 300.0, 665.0, 348.0, 675.0, 1),
+        word("c", 52.0, 645.0, 60.0, 655.0, 2),
+        word("d", 196.0, 645.0, 204.0, 655.0, 2),
+        word("9.00", 328.0, 645.0, 348.0, 655.0, 2),
+    ];
+    let p = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &[700.0, 680.0, 660.0, 640.0]), ..Default::default() };
+    let t = &layout::ruled_tables(&p)[0].table;
+    let aligns: Vec<Vec<Align>> = t.rows.iter().map(|r| r.iter().map(|c| c.align).collect()).collect();
+    assert_eq!(aligns, vec![vec![Align::Left, Align::Center, Align::Right]; 3]);
+    let xml = part(&docx(std::slice::from_ref(&p), "T"), "word/document.xml");
+    assert_eq!((xml.matches("<w:jc w:val=\"center\"/>").count(), xml.matches("<w:jc w:val=\"right\"/>").count()), (3, 3), "{xml}");
+    let h = html(std::slice::from_ref(&p), "T");
+    assert_eq!((h.matches("text-align:center").count(), h.matches("text-align:right").count()), (3, 3), "{h}");
+    let s = part(&pptx(std::slice::from_ref(&p), "T"), "ppt/slides/slide1.xml");
+    assert_eq!((s.matches("<a:pPr algn=\"ctr\"/>").count(), s.matches("<a:pPr algn=\"r\"/>").count()), (3, 3), "{s}");
+}
+
+/// Numbered lines are a Word numbered list that starts at their first number and goes on across the paragraphs between its items;
+/// a line opening with a dash in its text is a dash, not a list.
+#[test]
+fn numbered_lines_are_a_word_numbered_list() {
+    let blocks = vec![
+        line("3. Pour the slab.", 72.0, 200.0, 700.0),
+        line("The slab is 300 thick.", 72.0, 200.0, 670.0),
+        line("4. Cure it.", 72.0, 200.0, 640.0),
+        line("— End of Report — prepared for review.", 72.0, 300.0, 610.0),
+        line("1) Strip the forms.", 72.0, 200.0, 580.0),
+    ];
+    let p = Page { width: 612.0, height: 792.0, blocks: blocks.clone(), ..Page::default() };
+    let file = docx(&[p], "T");
+    let numbering = part(&file, "word/numbering.xml");
+    assert!(numbering.contains("<w:start w:val=\"3\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"%1.\"/>"), "{numbering}");
+    assert!(numbering.contains("<w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"%1)\"/>"), "{numbering}");
+    assert_eq!(numbering.matches("<w:abstractNum ").count(), 2, "{numbering}");
+    let xml = part(&file, "word/document.xml");
+    assert_eq!(xml.matches("<w:numId w:val=\"1\"/>").count(), 2, "{xml}");
+    assert_eq!(xml.matches("<w:numId w:val=\"2\"/>").count(), 1, "{xml}");
+    assert_eq!(
+        word_texts(blocks),
+        ["%1. Pour the slab.", "The slab is 300 thick.", "%1. Cure it.", "— End of Report — prepared for review.", "%1) Strip the forms."]
+    );
+}
+
+/// The text flows over the PDF's pages in one section; a page laid out with positioned shapes keeps a section (a page) of its own.
+#[test]
+fn word_text_flows_over_pages_and_a_positioned_page_keeps_its_own() {
+    let plain = |n: usize, t: &str| Page { number: n, width: 612.0, height: 792.0, blocks: vec![line(t, 72.0, 300.0, 700.0)], ..Page::default() };
+    let xml = part(&docx(&[plain(0, "First page."), plain(1, "Second page.")], "T"), "word/document.xml");
+    assert_eq!((xml.matches("<w:sectPr").count(), xml.contains("w:type=\"page\"")), (1, false), "{xml}");
+    let turned = Page {
+        number: 1,
+        width: 792.0,
+        height: 612.0,
+        blocks: vec![Block { rotation: 90.0, ..line("Turned", 300.0, 312.0, 100.0) }],
+        ..Page::default()
+    };
+    let xml = part(&docx(&[plain(0, "First page."), turned, plain(2, "Third page.")], "T"), "word/document.xml");
+    assert_eq!(xml.matches("<w:sectPr").count(), 3, "{xml}");
+    assert_eq!(xml.matches("<w:pgSz w:w=\"15840\" w:h=\"12240\"").count(), 1, "{xml}");
 }

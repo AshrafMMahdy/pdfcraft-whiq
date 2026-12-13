@@ -2,7 +2,7 @@ use super::as_html::allowed;
 use super::layout::{Cell, Item, MAX_COLS, Page, items};
 
 /// Markdown's deepest heading.
-const MAX_HEADING: u8 = 6;
+pub(crate) const MAX_HEADING: u8 = 6;
 
 /// `s` as Markdown text on one line: line breaks become spaces, control characters are dropped,
 /// and every character Markdown would read as markup is escaped with a backslash.
