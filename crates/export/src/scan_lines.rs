@@ -7,7 +7,8 @@
 //!   against the tint they are printed on; tinted rows and filled bands do not, a row being taller than its text. On
 //!   dark ground (a band with white letters, where the same square is darker than the page's split between ink and the rest)
 //!   the dark between the letters is ground, not a line; there a line is a light thin mark (a white top-hat: a header's white
-//!   separators), and the band's edge, where its dark meets the light, is a line too. Features are
+//!   separators), and the band's edge, where its dark meets the light, is a line too (the dark pixel at the meeting and the one
+//!   before it: a scan's soft edge has a pixel between that falls either side of the split). Features are
 //!   told from their ground by Otsu's split of the top-hat, taken twice (the second, among the lower values, keeps a light grey
 //!   border beside black text).
 //! - A piece of a line is a straight run longer than the tallest word in its rows (no letter's stroke is longer than its word
@@ -161,15 +162,17 @@ pub fn scan_lines(rgba: &[u8], width: usize, height: usize, scale: f64, page_hei
     let feature: Vec<bool> =
         (0..grey.len()).map(|i| if light_ground[i] { tophat[i] >= split } else { white_split.is_some_and(|s| white[i] >= s) }).collect();
     drop((tophat, light_ground, white));
-    // and where dark ground meets light, the band's edge is a line too (the dark pixel at the meeting)
+    // and where dark ground meets light, the band's edge is a line too: the dark pixel at the meeting, and the one before it
+    // (a scan's soft edge has a pixel between dark and light that falls either side of the split, so the meeting moves between
+    // two rows from pixel to pixel; the dark pixel before it is at the meeting either way)
     let dark = |i: usize| grey[i] < light;
     let edge_level = |x: usize, y: usize| {
         let i = y * width + x;
-        dark(i) && ((y + 1 < height && !dark(i + width)) || (y > 0 && !dark(i - width)))
+        dark(i) && (1..=2).any(|d| (y + d < height && !dark(i + d * width)) || (y >= d && !dark(i - d * width)))
     };
     let edge_plumb = |x: usize, y: usize| {
         let i = y * width + x;
-        dark(i) && ((x + 1 < width && !dark(i + 1)) || (x > 0 && !dark(i - 1)))
+        dark(i) && (1..=2).any(|d| (x + d < width && !dark(i + d)) || (x >= d && !dark(i - d)))
     };
     // the runs no letter's stroke could outgrow first (the shortest word there is), then each against the words in its rows (a
     // level piece's stroke would be a letter's of a word in its row: a line laid askew prints as steps, each shorter than the

@@ -349,6 +349,37 @@ mod tests {
     }
 
     #[test]
+    fn a_table_turned_level_again_keeps_its_header_bands_edge_as_a_line() {
+        // (item 79.10) a ruled table under a dark header band, turned 5° (a scan at a slant) and back by what its words measure
+        // (4.87°: Vision gives whole pixels): its edges soft and a fraction of a degree off level, as a straightened scan's. The
+        // band's lower edge stays a line across the table (else its first row joins the header); the platform's reading check
+        // (pdfReadingFlow, section 8) runs the same through a whole page at four slants
+        let (w, h) = (1000u32, 700u32);
+        let src = raster(w, h, |x, y| {
+            let (x, y) = (i64::from(x), i64::from(y));
+            if !((100..900).contains(&x) && (100..500).contains(&y)) {
+                return [255, 255, 255];
+            }
+            if (100..180).contains(&y) {
+                return [16, 46, 80];
+            }
+            let ruled = [180, 260, 340, 420, 499].contains(&y) || [100, 400, 650, 899].contains(&x);
+            if ruled { [221, 221, 221] } else { [255, 255, 255] }
+        });
+        let rgba = |o: Warped| o.rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect::<Vec<u8>>();
+        let slanted = rgba(turn(&src, w, h, 5.0).unwrap());
+        let level = rgba(turn(&slanted, w, h, -4.87).unwrap());
+        // words 20 px tall, in the header and the rows (visible points, y up: the page is 700 tall, one pixel a point)
+        let words: Vec<[f64; 4]> = [130.0, 210.0, 290.0, 370.0, 450.0]
+            .iter()
+            .flat_map(|&top| [[120.0, 680.0 - top, 220.0, 700.0 - top], [420.0, 680.0 - top, 500.0, 700.0 - top]])
+            .collect();
+        let found = pdfcraft_export::scan_lines(&level, w as usize, h as usize, 1.0, f64::from(h), &words);
+        let edge = found.rules.iter().any(|r| r[1] == r[3] && (r[1] - 520.0).abs() <= 3.0 && r[0] <= 110.0 && r[2] >= 890.0);
+        assert!(edge, "{:?}", found.rules);
+    }
+
+    #[test]
     fn the_corner_order_does_not_matter() {
         let src = raster(64, 48, |x, y| [(x * 4) as u8, (y * 5) as u8, 128]);
         let q = [[4.0, 3.0], [60.0, 6.0], [58.0, 44.0], [2.0, 40.0]];

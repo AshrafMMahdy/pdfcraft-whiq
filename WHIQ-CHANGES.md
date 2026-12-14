@@ -618,6 +618,14 @@ words. Acrobat straightens such a page with Enhance Scans ▸ Deskew, which writ
 - First built as a turn of the page's content (a `cm`): the renderer draws a picture without `/Interpolate` by its nearest pixel,
   as the PDF asks, so the turned lines came out as steps and the bordered-table reader lost them. A new picture, as Acrobat's, has
   none of that.
-- Tests: `a_turn_goes_clockwise_about_the_centre_keeps_the_size_and_leaves_white_corners`; in the WHIQ scanned-pages test, the
-  table's scan turned 12° and scanned again, straightened by `deskew -12`, reads as the table (its lines and words meet), the note
-  for a page that had text, and the refusals (no turn, no such page, not a scan).
+- **The bordered-table reader keeps a soft band edge** (`scan_lines`, item 75's): where a dark band (a header printed white on
+  navy) meets the light, the edge is the dark pixel at the meeting AND the one before it. A scan's soft edge has a pixel between
+  dark and light that falls either side of the page's split from pixel to pixel, so the meeting moved between two rows in runs
+  shorter than any word, none was kept, and the band's lower edge went missing over a column or two: the first row joined the
+  header ("Rate 4850"). Found straightening the platform's test page at 5°, 20° and −15° (the slant Vision's whole-pixel outlines
+  give is a tenth of a degree off, as any real scan's is); a scan laid a fraction of a degree askew on the glass meets it too.
+- Tests: `a_turn_goes_clockwise_about_the_centre_keeps_the_size_and_leaves_white_corners`,
+  `a_table_turned_level_again_keeps_its_header_bands_edge_as_a_line`; in the WHIQ scanned-pages test, the table's scan turned 12°
+  and scanned again, straightened by `deskew -12`, reads as the table (its lines and words meet), the note for a page that had
+  text, and the refusals (no turn, no such page, not a scan). The platform's pdfReadingFlow section 8 runs the whole page through
+  Google Vision's route at 5°, 15°, 20° and −15° (three of the four lost a row before the edge fix).
