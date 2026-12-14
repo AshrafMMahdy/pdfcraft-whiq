@@ -491,7 +491,7 @@ fn command_parameters_by_their_names() {
     for (c, p, want) in [
         ("rotate", json!({"pages": "1", "angle": 90}), "unknown argument \"angle\""),
         ("set_metadata", json!({"title": "x", "colour": "red"}), "set_metadata: `colour` is not a parameter (it takes title, author"),
-        ("ocr", json!({"pages": "1", "colour": "red"}), "ocr: `colour` is not a parameter (it takes pages, dpi, skip_text_pages)"),
+        ("ocr", json!({"pages": "1", "colour": "red"}), "ocr: `colour` is not a parameter (it takes pages, dpi, skip_text_pages, words)"),
     ] {
         let e = s.err("execute", json!({"command": c, "params": p}));
         assert!(e["reason"].as_str().unwrap_or_default().contains(want), "{c}: {e}");
@@ -710,60 +710,77 @@ fn a_read_that_panics_after_some_pages_keeps_them() {
     assert_eq!(e["code"], "internal", "{e}");
 }
 
-/// A page OCR'd and then left out of the answer by the byte budget is not listed in ocr_pages and
-/// is not OCR'd again: the next call (continue_from) answers it from what was read.
+/// WHIQ (item 79.7, one OCR path): a page with no text layer is not read by OCR here — the read marks it and names the platform's
+/// OCR tool, Export PDF refuses a scan alone and names the scans it leaves out — and `ocr` makes a scan searchable, by its own
+/// recognition or with the words another OCR engine read, after which Export PDF lays the page out (a bordered table from its
+/// picture).
 #[test]
-fn a_page_cut_by_the_byte_budget_is_not_ocrd_twice() {
+fn scanned_pages_are_named_for_the_platforms_ocr_and_ocr_makes_them_searchable() {
     if !models_present() {
         eprintln!("skipped: no OCR models (cargo xtask models)");
         return;
     }
-    let mut s = Server::start_env(&[], &HOOKS);
-    let lines = [
-        "The slab on level one was poured on Monday morning.",
-        "The columns on level two were struck on Tuesday.",
-        "The bars on level three were fixed on Wednesday.",
-    ];
-    let body = |n: &str| format!("# {n} Site Record\n\n{}\n\n", lines.iter().map(|l| format!("{l} {l}")).collect::<Vec<_>>().join("\n\n"));
-    let md = ["Alpha", "Bravo", "Charlie"].iter().map(|n| body(n)).collect::<Vec<_>>().join("\\pagebreak\n\n");
-    let r = s.ok("convert", json!({"markdown": md, "path": "src.pdf", "font_size": 14}));
-    assert_eq!(r["pages"], json!(3), "{r}");
-    let shot = s.ok("render", json!({"document": r["document"], "pages": "1-3", "format": "png", "dpi": 150, "out_dir": "scan"}));
-    let mut inputs = Vec::new();
-    for (i, p) in shot["pages"].as_array().unwrap().iter().enumerate() {
-        let name = format!("scan-{}.png", i + 1);
-        std::fs::copy(p["path"].as_str().unwrap(), s.inp().join(&name)).unwrap();
-        inputs.push(name);
-    }
-    let doc = s.ok("convert", json!({"inputs": inputs, "path": "scan.pdf"}))["document"].clone();
-    let pages = |a: &Value| a["pages"].as_array().unwrap().iter().map(|p| p["page"].as_u64().unwrap()).collect::<Vec<_>>();
-    let args = |from: u64| json!({"document": doc, "format": "text", "continue_from": from, "__count_ocr": true});
-
-    // (item 26: one answer size, the platform's — the three pages fit one answer, each OCR'd once; a page that did not fit was kept for
-    // the next call and answered from what was read, which no small page shows any more)
-    let a = s.ok("export_markdown", args(0));
-    assert_eq!(pages(&a), [1, 2, 3], "{a}");
-    assert_eq!(a["ocr_pages"], json!([1, 2, 3]), "{a}");
-    assert_eq!(a["__ocr_runs"], json!(3), "{a}");
-    assert!(a.get("continue_from").is_none(), "{a}");
-}
-
-#[test]
-fn scanned_pages_are_read_by_ocr_and_ocr_makes_them_searchable() {
-    if !models_present() {
-        eprintln!("skipped: no OCR models (cargo xtask models)");
-        return;
-    }
-    // (the test hooks, for a stop part-way through an export's OCR)
-    let mut s = Server::start_env(&[], &HOOKS);
+    let mut s = Server::start(&[]);
     let r = s.ok("convert", json!({"markdown": "# Concrete Pour Record\n\nThe slab on level three was poured on Monday morning.\n\nInspection passed without remarks.\n", "path": "src.pdf", "font_size": 16}));
     let shot = s.ok("render", json!({"document": r["document"], "format": "png", "dpi": 200, "out_dir": "scan"}));
     let png = PathBuf::from(shot["pages"][0]["path"].as_str().unwrap());
     std::fs::copy(&png, s.inp().join("scan.png")).unwrap();
     let scan = s.ok("convert", json!({"inputs": ["scan.png"], "path": "scan.pdf"}));
+    // the read marks the page and names the tool that reads it
     let read = s.ok("export_markdown", json!({"document": scan["document"], "format": "text"}));
-    assert_eq!(read["ocr_pages"], json!([1]), "{read}");
-    let text = read["pages"][0]["text"].as_str().unwrap().to_lowercase();
+    assert_eq!(read["pages"][0]["no_text_layer"], json!(true), "{read}");
+    assert!(read.get("ocr_pages").is_none(), "{read}");
+    assert_eq!(
+        read["notes"],
+        json!([
+            "page 1 has no text layer (a scan), so its text is not here: read it with ocr_to_markdown, the platform's OCR tool, which gives the text and the tables as Markdown"
+        ]),
+        "{read}"
+    );
+    let bad = s.err("export_markdown", json!({"document": scan["document"], "ocr": "auto"}));
+    assert!(bad.to_string().contains("`ocr` is not an argument of this tool"), "{bad}");
+    // Export PDF of the scan alone: refused in words, nothing written
+    let e = s.err("execute", json!({"document": scan["document"], "command": "doc_export_office", "params": {"path": "scan.md"}}));
+    assert!(e.to_string().contains("page 1 has no text layer (a scan), so there is nothing to export"), "{e}");
+    assert!(e.to_string().contains("ocr_to_markdown"), "{e}");
+    assert!(!s.out().join("scan.md").exists());
+    // a typed page and a scan: the typed page exported, the scan named (in a batch too)
+    std::fs::write(s.inp().join("typed.md"), "# Typed page\n\nPoured on Monday.\n").unwrap();
+    let mixed = s.ok("convert", json!({"inputs": [s.inp().join("typed.md"), "scan.png"], "path": "mixed.pdf"}));
+    let ex = s.ok("execute", json!({"document": mixed["document"], "command": "doc_export_office", "params": {"path": "mixed.md"}}));
+    assert_eq!(ex["no_text_pages"], json!([2]), "{ex}");
+    assert!(
+        ex["notes"][0]
+            .as_str()
+            .is_some_and(|n| n.starts_with("page 2 has no text layer (a scan), so its text is not in the export: read it with ocr_to_markdown")),
+        "{ex}"
+    );
+    assert!(std::fs::read_to_string(s.out().join("mixed.md")).unwrap().contains("Poured on Monday."));
+    let b = s.ok(
+        "batch",
+        json!({"document": mixed["document"], "commands": [{"command": "doc_export_office", "params": {"path": "b.xlsx", "sheets": "page"}}]}),
+    );
+    let step = &b["results"][0]["result"];
+    assert_eq!(step["no_text_pages"], json!([2]), "{b}");
+    assert!(step["notes"].to_string().contains("its text is not in the export"), "{b}");
+    // a wrong argument is refused before anything is written
+    for (params, says) in [
+        (json!({"path": "x.md", "ocr": "auto"}), "`ocr` is not a parameter (it takes path, pages, sheets, decimal, overwrite, caller)"),
+        (json!({"path": "x.txt"}), "does not end in a format Export PDF writes"),
+        (json!({"pages": "1"}), "needs `path`"),
+        (json!({"path": "/etc/x.md"}), "cannot be written"),
+        // a workbook's layout (item 79)
+        (json!({"path": "x.xlsx"}), "a workbook needs `sheets`"),
+        (json!({"path": "x.xlsx", "sheets": "page", "decimal": "dot"}), "`decimal` takes"),
+        (json!({"path": "x.md", "sheets": "page"}), "are a workbook's"),
+    ] {
+        let bad = s.err("execute", json!({"document": mixed["document"], "command": "doc_export_office", "params": params}));
+        assert!(bad.to_string().contains(says), "{bad}");
+    }
+    // The command ocr makes the scan searchable; save writes the searchable PDF.
+    let o = s.ok("execute", json!({"document": scan["document"], "command": "ocr"}));
+    assert!(o["words"].as_u64().unwrap() > 0, "{o}");
+    let text = s.ok("export_markdown", json!({"document": scan["document"], "format": "text"}))["pages"][0]["text"].as_str().unwrap().to_lowercase();
     let words = [
         "concrete",
         "pour",
@@ -786,108 +803,62 @@ fn scanned_pages_are_read_by_ocr_and_ocr_makes_them_searchable() {
     let hits = words.iter().filter(|w| got.contains(w)).count();
     eprintln!("OCR word accuracy {hits}/{}: {text}", words.len());
     assert!(hits * 100 >= words.len() * 85, "OCR read {hits} of {} words: {text}", words.len());
-    // ocr off: no text, said so.
-    let off = s.ok("export_markdown", json!({"document": scan["document"], "ocr": "off"}));
-    assert_eq!(off["pages"][0]["no_text_layer"], json!(true));
-    // WHIQ (item 75): Export PDF reads the scanned page by OCR first (Acrobat's Recognize text if needed), says so, and leaves the
-    // PDF as it was; with ocr off the page's text is missing, said so (it was missing without a word)
-    let ex = s.ok("execute", json!({"document": scan["document"], "command": "doc_export_office", "params": {"path": "scan.md"}}));
-    assert_eq!(ex["ocr_pages"], json!([1]), "{ex}");
-    assert!(ex["notes"][0].as_str().is_some_and(|n| n.starts_with("page 1 was read by OCR")), "{ex}");
-    let md = std::fs::read_to_string(s.out().join("scan.md")).unwrap().to_lowercase();
-    assert!(md.contains("inspection"), "{md}");
-    let after = s.ok("export_markdown", json!({"document": scan["document"], "ocr": "off"}));
-    assert_eq!(after["pages"][0]["no_text_layer"], json!(true), "the export left no text in the PDF");
-    let bare =
-        s.ok("execute", json!({"document": scan["document"], "command": "doc_export_office", "params": {"path": "scan-off.md", "ocr": "off"}}));
-    assert_eq!(bare["no_text_pages"], json!([1]), "{bare}");
-    assert!(bare["notes"][0].as_str().is_some_and(|n| n.contains("its text is not in the export")), "{bare}");
-    // a wrong argument is refused before any page is read (a long OCR run is not spent on a call that fails after it)
-    for (params, says) in [
-        (json!({"path": "x.md", "ocr": "maybe"}), "`ocr` takes"),
-        (json!({"path": "x.txt"}), "does not end in a format Export PDF writes"),
-        (json!({"pages": "1"}), "needs `path`"),
-        (json!({"path": "x.md", "dpi": 300}), "`dpi` is not a parameter (it takes path, pages, ocr, sheets, decimal, overwrite, caller)"),
-        (json!({"path": "/etc/x.md"}), "cannot be written"),
-        // a workbook's layout (item 79), before any page is read
-        (json!({"path": "x.xlsx"}), "a workbook needs `sheets`"),
-        (json!({"path": "x.xlsx", "sheets": "page", "decimal": "dot"}), "`decimal` takes"),
-        (json!({"path": "x.md", "sheets": "page"}), "are a workbook's"),
-    ] {
-        let bad = s.err("execute", json!({"document": scan["document"], "command": "doc_export_office", "params": params}));
-        assert!(bad.to_string().contains(says), "{bad}");
-    }
-    // stopped while pages are read: nothing exported, the document as it was, said in the export's own words
-    let two = s.ok("convert", json!({"inputs": ["scan.png", "scan.png"], "path": "scan2.pdf"}));
-    let stop = s.err(
-        "execute",
-        json!({"document": two["document"], "command": "doc_export_office", "params": {"path": "stopped.md", "__stop_after_pages": 1}}),
-    );
-    assert!(
-        stop.to_string().contains("the export was stopped while pages were read by OCR: nothing was exported and the document is as it was"),
-        "{stop}"
-    );
-    assert!(!s.out().join("stopped.md").exists());
-    let kept = s.ok("export_markdown", json!({"document": two["document"], "ocr": "off"}));
-    assert_eq!(kept["pages"][0]["no_text_layer"], json!(true), "{kept}");
-    // (item 75) a scanned table printed with its borders is read from them: the lines are found in the picture
+    let saved = s.ok("save", json!({"document": scan["document"], "path": "scan-searchable.pdf"}));
+    assert!(saved["path"].as_str().unwrap().ends_with("scan-searchable.pdf"), "{saved}");
+    let back = s.ok("open", json!({"path": s.out().join("scan-searchable.pdf")}));
+    let found = s.ok("execute", json!({"document": back["document"], "command": "search", "params": {"query": "inspection passed"}}));
+    assert_eq!(found["count"], json!(1), "{found}");
+
+    // (item 75) a scanned table printed with its borders: once searchable, Export PDF reads it from the lines in the picture
     let t = s.ok(
         "convert",
         json!({"markdown": "# Pour schedule\n\n| Item | Qty | Rate |\n|---|---|---|\n| Concrete | 104 | 4850 |\n| Steel | 156 | 4200 |\n| Formwork | 286 | 680 |\n", "path": "table.pdf", "font_size": 16}),
     );
     let shot = s.ok("render", json!({"document": t["document"], "format": "png", "dpi": 200, "out_dir": "tscan"}));
     std::fs::copy(PathBuf::from(shot["pages"][0]["path"].as_str().unwrap()), s.inp().join("table.png")).unwrap();
-    let tscan = s.ok("convert", json!({"inputs": ["table.png"], "path": "table-scan.pdf"}));
-    s.ok("execute", json!({"document": tscan["document"], "command": "doc_export_office", "params": {"path": "table-scan.md"}}));
+    let rows = ["| Item | Qty | Rate |", "| Concrete | 104 | 4850 |", "| Steel | 156 | 4200 |", "| Formwork | 286 | 680 |"];
+    let own = s.ok("convert", json!({"inputs": ["table.png"], "path": "table-scan.pdf"}));
+    s.ok("execute", json!({"document": own["document"], "command": "ocr"}));
+    s.ok("execute", json!({"document": own["document"], "command": "doc_export_office", "params": {"path": "table-scan.md"}}));
     let md = std::fs::read_to_string(s.out().join("table-scan.md")).unwrap();
-    for row in ["| Item | Qty | Rate |", "| Concrete | 104 | 4850 |", "| Steel | 156 | 4200 |", "| Formwork | 286 | 680 |"] {
+    for row in rows {
         assert!(md.contains(row), "{row} in {md}");
     }
-    // (item 79) the same scanned table into a workbook: the workbook's own note (the heading outside the table) and OCR's both said
-    let wb = s.ok(
-        "execute",
-        json!({"document": tscan["document"], "command": "doc_export_office", "params": {"path": "table-scan.xlsx", "sheets": "table"}}),
-    );
-    let notes: Vec<&str> = wb["notes"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    assert!(notes.iter().any(|n| n.starts_with("1 paragraph of text outside the tables")), "{wb}");
-    assert!(notes.iter().any(|n| n.starts_with("page 1 was read by OCR")), "{wb}");
-    assert_eq!(wb["sheets"], json!(["Table 1"]), "{wb}");
-    // and in a batch (the page as it stands: no text layer, said beside the workbook's own note)
-    let b = s.ok(
-        "batch",
-        json!({"document": tscan["document"], "commands": [{"command": "doc_export_office", "params": {"path": "b.xlsx", "sheets": "page", "ocr": "off"}}]}),
-    );
-    let step = &b["results"][0]["result"];
-    assert_eq!(step["sheets"], json!(["Page 1"]), "{b}");
-    assert!(step["notes"].to_string().contains("no text layer and ocr is off"), "{b}");
-    // force reads a page that has a text layer too
-    let typed = s.ok("convert", json!({"markdown": "# Typed page\n\nPoured on Monday.\n", "path": "typed.pdf"}));
-    let forced =
-        s.ok("execute", json!({"document": typed["document"], "command": "doc_export_office", "params": {"path": "typed.md", "ocr": "force"}}));
-    // its text layer already held every word: nothing added, said so (not "read by OCR: check its figures")
-    assert!(forced.get("ocr_pages").is_none(), "{forced}");
-    assert!(forced["notes"].to_string().contains("already has every word OCR read"), "{forced}");
-    // in a batch the export takes the document as it stands: force is said not run, the page with no text is named
-    let b = s.ok(
-        "batch",
-        json!({"document": scan["document"], "commands": [{"command": "doc_export_office", "params": {"path": "b.md", "ocr": "force"}}]}),
-    );
-    let r = &b["results"][0]["result"];
-    assert_eq!(r["no_text_pages"], json!([1]), "{b}");
-    assert!(r["notes"].to_string().contains("ocr: \\\"force\\\" was not run"), "{b}");
-    let off = s.ok(
-        "batch",
-        json!({"document": scan["document"], "commands": [{"command": "doc_export_office", "params": {"path": "b2.md", "ocr": "off"}}]}),
-    );
-    assert_eq!(off["results"][0]["result"]["no_text_pages"], json!([1]), "{off}");
-    // The command ocr makes it searchable; save writes the searchable PDF.
-    let o = s.ok("execute", json!({"document": scan["document"], "command": "ocr"}));
-    assert!(o["words"].as_u64().unwrap() > 0, "{o}");
-    let saved = s.ok("save", json!({"document": scan["document"], "path": "scan-searchable.pdf"}));
-    assert!(saved["path"].as_str().unwrap().ends_with("scan-searchable.pdf"), "{saved}");
-    let back = s.ok("open", json!({"path": s.out().join("scan-searchable.pdf")}));
-    let found = s.ok("execute", json!({"document": back["document"], "command": "search", "params": {"query": "inspection passed"}}));
-    assert_eq!(found["count"], json!(1), "{found}");
+    // (item 79.7) the same with the words another OCR engine read (here: where the typed table has them, scaled to the scan's
+    // page, one point to a pixel of the picture)
+    let given = s.ok("convert", json!({"inputs": ["table.png"], "path": "table-given.pdf"}));
+    let width = |s: &mut Server, d: &Value| s.ok("inspect", json!({"document": d, "kind": "pages"}))["pages"][0]["width"].as_f64().unwrap();
+    let k = width(&mut s, &given["document"]) / width(&mut s, &t["document"]);
+    let mut words = Vec::new();
+    for w in ["Pour", "schedule", "Item", "Qty", "Rate", "Concrete", "104", "4850", "Steel", "156", "4200", "Formwork", "286", "680"] {
+        let f = s.ok("execute", json!({"document": t["document"], "command": "search", "params": {"query": w}}));
+        let m = &f["matches"][0];
+        let b: Vec<f64> = m["rects"][0].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() * k).collect();
+        words.push(json!({"page": m["page"], "text": w, "box": b}));
+    }
+    let added = s.ok("execute", json!({"document": given["document"], "command": "ocr", "params": {"words": words}}));
+    assert_eq!(added["words"], json!(14), "{added}");
+    assert_eq!(added["pages"], json!([{"page": 1, "words": 14, "already_on_page": 0}]), "{added}");
+    s.ok("execute", json!({"document": given["document"], "command": "doc_export_office", "params": {"path": "table-given.md"}}));
+    let md = std::fs::read_to_string(s.out().join("table-given.md")).unwrap();
+    for row in rows {
+        assert!(md.contains(row), "{row} in {md}");
+    }
+    // given again, every word is on the page already: none added twice
+    let again = s.ok("execute", json!({"document": given["document"], "command": "ocr", "params": {"words": words}}));
+    assert_eq!(again["pages"], json!([{"page": 1, "words": 0, "already_on_page": 14}]), "{again}");
+    // words refused in words
+    for (params, says) in [
+        (json!({"words": []}), "`words` must be a list of words"),
+        (json!({"words": [{"page": 9, "text": "x", "box": [0, 0, 1, 1]}]}), "words[0] names page 9 and the document has 1"),
+        (json!({"words": [{"page": 1, "text": " ", "box": [0, 0, 1, 1]}]}), "words[0] has no text"),
+        (json!({"words": [{"page": 1, "text": "x", "box": [0, 0, 1]}]}), "words[0] has no box of four numbers"),
+        (json!({"words": [{"page": 1, "text": "x", "box": [5, 0, 1, 1]}]}), "which is empty"),
+        (json!({"words": [{"page": 1, "text": "x", "box": [0, 0, 1, 1]}], "dpi": 300}), "`dpi` is recognition's"),
+    ] {
+        let bad = s.err("execute", json!({"document": given["document"], "command": "ocr", "params": params}));
+        assert!(bad.to_string().contains(says), "{says}: {bad}");
+    }
 }
 
 /// The Arabic model too: beside the binary, `PDFCRAFT_MODELS`, or the source tree's models/.
@@ -898,11 +869,10 @@ fn arabic_model_present() -> bool {
     beside || env || at(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models"))
 }
 
-/// An Arabic scan with Latin words and numbers in it: read by OCR in typed order (right to left,
-/// the Latin and the numbers left to right where they stand), and `ocr` makes it searchable in
-/// Arabic.
+/// An Arabic scan with Latin words and numbers in it: `ocr` makes it searchable in Arabic, its text read in typed order (right to
+/// left, the Latin and the numbers left to right where they stand).
 #[test]
-fn arabic_scans_are_read_in_typed_order_and_ocr_makes_them_searchable() {
+fn arabic_scans_are_made_searchable_in_typed_order() {
     if !models_present() || !arabic_model_present() {
         eprintln!("skipped: no OCR models with the Arabic model (cargo xtask models; models/)");
         return;
@@ -921,8 +891,9 @@ fn arabic_scans_are_read_in_typed_order_and_ocr_makes_them_searchable() {
     let png = PathBuf::from(shot["pages"][0]["path"].as_str().unwrap());
     std::fs::copy(&png, s.inp().join("scan.png")).unwrap();
     let scan = s.ok("convert", json!({"inputs": ["scan.png"], "path": "scan.pdf"}));
+    let o = s.ok("execute", json!({"document": scan["document"], "command": "ocr"}));
+    assert!(o["words"].as_u64().unwrap() >= 15, "{o}");
     let read = s.ok("export_markdown", json!({"document": scan["document"], "format": "text"}));
-    assert_eq!(read["ocr_pages"], json!([1]), "{read}");
     let text = read["pages"][0]["text"].as_str().unwrap();
     let words = [
         "تقرير",
@@ -954,13 +925,11 @@ fn arabic_scans_are_read_in_typed_order_and_ocr_makes_them_searchable() {
     assert!(pos("تقرير") < pos("اليومي") && pos("بمقاومة") < pos("C30") && pos("C30") < pos("فحص"), "{text}");
     assert!(pos("نسبة") < pos("47") && pos("47") < pos("البرنامج"), "{text}");
     // The searchable PDF holds the Arabic in its text layer, in typed order.
-    let o = s.ok("execute", json!({"document": scan["document"], "command": "ocr"}));
-    assert!(o["words"].as_u64().unwrap() >= 15, "{o}");
     s.ok("save", json!({"document": scan["document"], "path": "scan-searchable.pdf"}));
     let reopened = s.ok("open", json!({"path": s.out().join("scan-searchable.pdf")}));
     let found = s.ok("execute", json!({"document": reopened["document"], "command": "search", "params": {"query": "الخرسانة"}}));
     assert_eq!(found["count"], json!(1), "{found}");
-    let back = s.ok("export_markdown", json!({"path": s.out().join("scan-searchable.pdf"), "format": "text", "ocr": "off"}));
+    let back = s.ok("export_markdown", json!({"path": s.out().join("scan-searchable.pdf"), "format": "text"}));
     let layer = back["pages"][0]["text"].as_str().unwrap();
     assert!(layer.contains("الخرسانة") && layer.contains("C30"), "{layer}");
     let at = |w: &str| layer.find(w).unwrap_or_else(|| panic!("{w} missing in {layer}"));
@@ -1372,7 +1341,7 @@ fn wait_recovered(s: &Server, ms: u64) -> Option<PathBuf> {
 
 /// A text-layer read of a PDF, OCR off.
 fn page_texts(s: &mut Server, path: &Path) -> Vec<String> {
-    let r = s.ok("export_markdown", json!({"path": path, "format": "text", "ocr": "off"}));
+    let r = s.ok("export_markdown", json!({"path": path, "format": "text"}));
     r["pages"].as_array().unwrap().iter().map(|p| p["text"].as_str().unwrap_or_default().trim().to_string()).collect()
 }
 
@@ -1402,7 +1371,7 @@ fn a_panic_mid_edit_puts_the_document_back_and_releases_only_it() {
     let text = page_texts(&mut s, &rec).join(" ");
     assert!(text.contains("Typed before the call") && !text.contains("Half of the batch"), "{text}");
     // The other document is still open with its unsaved work.
-    let o = s.ok("export_markdown", json!({"document": other, "format": "text", "ocr": "off"}));
+    let o = s.ok("export_markdown", json!({"document": other, "format": "text"}));
     assert!(o["pages"][0]["text"].as_str().unwrap().contains("Work in the other document"), "{o}");
     // Retrying once on the reopened file applies the batch once.
     let back = s.ok("open", json!({"path": rec}))["document"].clone();
@@ -1410,7 +1379,7 @@ fn a_panic_mid_edit_puts_the_document_back_and_releases_only_it() {
         "batch",
         json!({"document": back, "commands": [{"command": "add_text", "params": {"page": 1, "text": "Half of the batch", "at": [72, 650]}}]}),
     );
-    let t = s.ok("export_markdown", json!({"document": back, "format": "text", "ocr": "off"}))["pages"][0]["text"].as_str().unwrap().to_string();
+    let t = s.ok("export_markdown", json!({"document": back, "format": "text"}))["pages"][0]["text"].as_str().unwrap().to_string();
     assert_eq!(t.matches("Half of the batch").count(), 1, "{t}");
 }
 
@@ -1508,7 +1477,7 @@ fn ocr_keeps_each_page_as_it_is_read_through_cancel_and_panic() {
     let scan = s.ok("convert", json!({"inputs": inputs, "path": "scan.pdf"}));
     let doc = scan["document"].clone();
     let has_text = |s: &mut Server, doc: &Value| -> Vec<bool> {
-        let r = s.ok("export_markdown", json!({"document": doc, "format": "text", "ocr": "off"}));
+        let r = s.ok("export_markdown", json!({"document": doc, "format": "text"}));
         r["pages"].as_array().unwrap().iter().map(|p| !p["text"].as_str().unwrap_or_default().trim().is_empty()).collect()
     };
     assert_eq!(has_text(&mut s, &doc), [false, false, false]);
@@ -1630,7 +1599,7 @@ fn a_batch_longer_than_the_undo_history_still_rolls_back_whole() {
     let e = s.err("batch", json!({"commands": ops}));
     assert_eq!(e["failed_at"], json!(120));
     assert_eq!(e["rolled_back"], json!(true));
-    let r = s.ok("export_markdown", json!({"format": "text", "ocr": "off"}));
+    let r = s.ok("export_markdown", json!({"format": "text"}));
     assert_eq!(r["pages"][0]["text"], json!(""), "{r}");
     let st = s.ok("inspect", json!({}));
     // Nothing of the batch is left to undo either (a new document stays unsaved by design).
@@ -1729,7 +1698,7 @@ fn every_answer_says_what_it_did_to_the_documents() {
     assert_eq!(d["documents_touched"], json!({"opened": [{"document": h, "path": null}], "active": h}), "{d}");
     let r = s.ok("execute", json!({"command": "add_text", "params": {"page": 1, "text": "Hello", "at": [72, 72]}}));
     assert_eq!(r["documents_touched"], json!({"changed": [h]}), "{r}");
-    assert!(s.ok("export_markdown", json!({"format": "text", "ocr": "off"})).get("documents_touched").is_none());
+    assert!(s.ok("export_markdown", json!({"format": "text"})).get("documents_touched").is_none());
     assert!(s.ok("execute", json!({"command": "search", "params": {"query": "Hello"}})).get("documents_touched").is_none());
     let e = s.err("batch", json!({"commands": [{"command": "add_text", "params": {"page": 1, "text": "x", "at": [9, 9]}}, {"command": "rotate", "params": {"degrees": 45}}]}));
     assert!(e.get("documents_touched").is_none(), "a batch put back touched nothing: {e}");

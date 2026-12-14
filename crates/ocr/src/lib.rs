@@ -434,6 +434,63 @@ fn ink_extent(text: &str) -> (f64, f64) {
     (if tall { CAP_HEIGHT } else { X_HEIGHT }, if low { -DESCENT } else { 0.0 })
 }
 
+/// The span (em fractions, top and bottom) a word's box covers in the text layer: its letters' ink when Helvetica holds the word
+/// ([`ink_extent`]), else the glyphless font's em ([`text_layer`] draws it there).
+fn word_extent(text: &str) -> (f64, f64) {
+    if pdfcraft_fonts::first_undrawable(text).is_none() {
+        ink_extent(text)
+    } else {
+        (pdfcraft_fonts::glyphless::GLYPHLESS_ASCENT, pdfcraft_fonts::glyphless::GLYPHLESS_DESCENT)
+    }
+}
+
+/// WHIQ (item 79.7): one line's words (image space, y down) given one type size and one baseline, as a line of type has. A box's
+/// height is no guide to either: a recogniser pads a short word's box ("on" as tall as a line and a half), another engine boxes the
+/// ink or the whole line, and a word set from its own box came out larger than its neighbours, so a reader took the gap beside it
+/// for no gap ("onlevel"). Widths are: the size is the median of each word's width over its width in Helvetica (the font the layer
+/// is written in), and the baseline the median of where each box's middle puts it, the box taken as centred on its word's ink. A
+/// line with no word Helvetica draws (Arabic) takes the median of what the boxes' heights say. Each box becomes its word's span at
+/// that size.
+pub fn even_line(words: &mut [Word]) {
+    // (a size that is not a positive number, a box of no width or height, says nothing)
+    let median = |mut v: Vec<f32>| -> Option<f32> {
+        v.retain(|x| x.is_finite());
+        let middle = v.len() / 2;
+        v.sort_by(f32::total_cmp);
+        v.get(middle).copied()
+    };
+    let sizes = |v: Vec<f32>| median(v.into_iter().filter(|x| *x > 0.0).collect());
+    let by_width = words
+        .iter()
+        .filter(|w| pdfcraft_fonts::first_undrawable(&w.text).is_none())
+        .map(|w| (w.rect[2] - w.rect[0]) / helvetica_width(&w.text, 1.0) as f32)
+        .collect();
+    let by_height = || {
+        words
+            .iter()
+            .map(|w| {
+                let (top, bottom) = word_extent(&w.text);
+                (w.rect[3] - w.rect[1]) / (top - bottom) as f32
+            })
+            .collect()
+    };
+    let Some(em) = sizes(by_width).or_else(|| sizes(by_height())) else { return };
+    // each box taken as centred on its word's ink (a recogniser pads it evenly; a box as tall as the type is near enough)
+    let baselines = words
+        .iter()
+        .map(|w| {
+            let (top, bottom) = word_extent(&w.text);
+            (w.rect[1] + w.rect[3]) / 2.0 + em * ((top + bottom) / 2.0) as f32
+        })
+        .collect();
+    let Some(baseline) = median(baselines) else { return };
+    for w in words {
+        let (top, bottom) = word_extent(&w.text);
+        w.rect[1] = baseline - em * top as f32;
+        w.rect[3] = baseline - em * bottom as f32;
+    }
+}
+
 fn num(v: f64) -> String {
     let s = format!("{:.4}", if v.abs() < 1e-9 { 0.0 } else { v });
     let s = s.trim_end_matches('0').trim_end_matches('.');
@@ -463,6 +520,7 @@ pub fn text_layer(words: &[PlacedWord]) -> Vec<u8> {
         if w.up[0].hypot(w.up[1]) <= 0.0 {
             continue;
         }
+        let (top, bottom) = word_extent(&w.text);
         if pdfcraft_fonts::first_undrawable(&w.text).is_none() {
             let width = helvetica_width(&w.text, 1.0);
             if width <= 0.0 {
@@ -475,7 +533,6 @@ pub fn text_layer(words: &[PlacedWord]) -> Vec<u8> {
             // The em square: the word's own ink (cap height or x-height, descenders or not)
             // spans the box, so the text is as tall as the scanned word; its width is stretched
             // to fit the word.
-            let (top, bottom) = ink_extent(&w.text);
             write_word(&mut out, w, width, top, bottom, &pdfcraft_fonts::literal(&pdfcraft_fonts::win_ansi(&w.text)));
         } else {
             let codes = pdfcraft_fonts::glyphless::glyphless_codes(&visual_word(&w.text));
@@ -490,26 +547,25 @@ pub fn text_layer(words: &[PlacedWord]) -> Vec<u8> {
                 helvetica = false;
             }
             let hex: String = codes.iter().map(|b| format!("{b:02X}")).collect();
-            write_word(
-                &mut out,
-                w,
-                width,
-                pdfcraft_fonts::glyphless::GLYPHLESS_ASCENT,
-                pdfcraft_fonts::glyphless::GLYPHLESS_DESCENT,
-                format!("<{hex}>").as_bytes(),
-            );
+            write_word(&mut out, w, width, top, bottom, format!("<{hex}>").as_bytes());
         }
     }
     out.extend_from_slice(b"ET\nQ\nEMC\n");
     out
 }
 
+/// Where a word's baseline starts and its em (the vector up one em), when the span from `bottom` to `top` (em fractions) fills its
+/// box.
+fn baseline_of(w: &PlacedWord, top: f64, bottom: f64) -> ([f64; 2], [f64; 2]) {
+    let em = [w.up[0] / (top - bottom), w.up[1] / (top - bottom)];
+    ([w.origin[0] - em[0] * bottom, w.origin[1] - em[1] * bottom], em)
+}
+
 /// One word: a text matrix that fits `width` (text space units at size 1) across the word's box
 /// and the span from `bottom` to `top` (em fractions) up it, then the string.
 fn write_word(out: &mut Vec<u8>, w: &PlacedWord, width: f64, top: f64, bottom: f64, string: &[u8]) {
-    let em = [w.up[0] / (top - bottom), w.up[1] / (top - bottom)];
+    let (o, em) = baseline_of(w, top, bottom);
     let ax = [w.across[0] / width, w.across[1] / width];
-    let o = [w.origin[0] - em[0] * bottom, w.origin[1] - em[1] * bottom];
     let m = [ax[0], ax[1], em[0], em[1], o[0], o[1]];
     let nums: Vec<String> = m.iter().map(|v| num(*v)).collect();
     out.extend_from_slice(nums.join(" ").as_bytes());
@@ -807,5 +863,56 @@ mod tests {
             }
             (w, h, px)
         }
+    }
+
+    /// WHIQ (item 79.7): a line's words get one size and one baseline whatever their boxes are — a recogniser's padded box, a
+    /// box round the ink, a box as tall as the type — from the words' widths and the boxes' middles.
+    #[test]
+    fn a_line_gets_one_size_and_baseline_from_any_kind_of_box() {
+        let (em, baseline) = (40.0f32, 100.0f32);
+        // the words at em 40 in Helvetica, starting at x
+        let at = |text: &str, x: f32, top: f32, bottom: f32| Word {
+            text: text.into(),
+            rect: [x, top, x + helvetica_width(text, 1.0) as f32 * em, bottom],
+        };
+        let ink = |text: &str, x: f32| {
+            let (t, b) = ink_extent(text);
+            at(text, x, baseline - em * t as f32, baseline - em * b as f32)
+        };
+        let kinds: [Vec<Word>; 3] = [
+            // a recogniser's: the short word padded to a line and a half
+            vec![at("on", 0.0, 60.0, 115.0), at("level", 60.0, 66.0, 104.0), at("Monday", 170.0, 67.0, 103.0)],
+            // round the ink
+            vec![ink("on", 0.0), ink("level", 60.0), ink("Monday", 170.0)],
+            // as tall as the type (from DESCENT below the baseline to 0.8 em above)
+            vec![
+                at("on", 0.0, baseline - 0.8 * em, baseline + 0.2 * em),
+                at("level", 60.0, baseline - 0.8 * em, baseline + 0.2 * em),
+                at("Monday", 170.0, baseline - 0.8 * em, baseline + 0.2 * em),
+            ],
+        ];
+        for mut words in kinds {
+            even_line(&mut words);
+            for w in &words {
+                let (t, b) = ink_extent(&w.text);
+                let size = (w.rect[3] - w.rect[1]) / (t - b) as f32;
+                let base = w.rect[3] + size * b as f32;
+                assert!((size - em).abs() < 0.5, "{} at {size}: {words:?}", w.text);
+                assert!((base - baseline).abs() < 0.1 * em, "{} on {base}: {words:?}", w.text);
+            }
+            let sizes: Vec<f32> = words.iter().map(|w| (w.rect[3] - w.rect[1]) / (ink_extent(&w.text).0 - ink_extent(&w.text).1) as f32).collect();
+            assert!(sizes.windows(2).all(|p| (p[0] - p[1]).abs() < 1e-3), "{sizes:?}");
+        }
+        // a line Helvetica draws no word of (Arabic) is sized by its boxes' heights, the glyphless font's em
+        let mut arabic = vec![
+            Word { text: "تقرير".into(), rect: [0.0, 60.0, 80.0, 100.0] },
+            Word { text: "الموقع".into(), rect: [90.0, 62.0, 170.0, 102.0] },
+            Word { text: "اليومي".into(), rect: [180.0, 61.0, 260.0, 101.0] },
+        ];
+        even_line(&mut arabic);
+        assert!(arabic.iter().all(|w| (w.rect[3] - w.rect[1] - 40.0).abs() < 1e-3 && (w.rect[1] - arabic[0].rect[1]).abs() < 1e-3), "{arabic:?}");
+        // nothing to go by: left as it was
+        let mut none: Vec<Word> = Vec::new();
+        even_line(&mut none);
     }
 }

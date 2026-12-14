@@ -41,7 +41,7 @@ tool-table MCP server unchanged.
 - `engine.rs` — documents by handle (`doc-N`), paths (reads in the read root, then the write
   root; writes in the write root), `OLD_<name>` renames unless `overwrite` or
   `--automation-no-old-copies`, checkpoints and eviction.
-- `read.rs` — structured, windowed reading with OCR for pages without a text layer.
+- `read.rs` — structured, windowed reading; a page without a text layer is marked and named for the platform's OCR tool.
 - `preview.rs` — the preview pane's renderer: SVG (vector, with an invisible selectable text
   layer) or PNG, windowed.
 - `edit.rs` — the batch editor and `list_operations`.
@@ -62,7 +62,7 @@ page); `pdfcraft-create` exposes `append_page` and `set_document_title`.
 |---|---|
 | `server_status`, `job_status`, `list_jobs`, `cancel`, `evict` | the shared craft-engine tools |
 | `open_document`, `new_document`, `save_document`, `close_document`, `document_info` | documents by handle |
-| `read` | pages as Markdown (headings, pipe tables, paragraphs) or plain text, OCR for scans, metadata, windowed |
+| `read` | pages as Markdown (headings, pipe tables, paragraphs) or plain text, metadata, windowed; a scanned page is marked `no_text_layer` |
 | `search` | find text: page and rectangles per match |
 | `list_content` | comments, fields, bookmarks, images, links, attachments, fonts, layers, pages |
 | `render_preview` | SVG (vector + text layer) or PNG of a window of pages |
@@ -70,7 +70,7 @@ page); `pdfcraft-create` exposes `append_page` and `set_document_title`.
 | `list_operations` | the operations and their schemas |
 | `convert` | images / text / HTML / Markdown to PDF |
 | `combine` | files to one PDF |
-| `ocr` | a searchable PDF from a scan |
+| `ocr` | a searchable PDF from a scan, by its own recognition or with the words another OCR engine read |
 
 ## 3. Tests
 
@@ -506,3 +506,32 @@ Agreed by the owner 2026-12-13 from item 75.8: "lets do (a) and (b) not (c)".
   counted, a continued sheet's real names are given; "01." is Word's leading-zero numbering; heading levels past Word's nine (HTML's
   and Markdown's six) are said when hit; the answer gives `headings_from` (tags, bookmarks or type sizes) and counts the pictures a
   Markdown, RTF or workbook export leaves out; a JSON `null` is not sent; the OCR layer adds its notes to the export's.
+
+## Item 79.7 (2026-12-14): one OCR path — a scan is read by the platform's OCR tool, PdfCraft lays it out
+
+Agreed by the owner 2026-12-14: "ok go with the single OCR path". The simulator run of item 79 had the agent re-read 368 of 420
+rows of a scanned bill that Export PDF had read by PdfCraft's own OCR; the platform's OCR tool (`ocr_to_markdown`) is the one that
+reads a scan.
+
+- **`export_markdown` reads no page by OCR.** A page with no text layer is answered `no_text_layer: true`, and `notes` names the
+  pages and the tool that reads them (`ocr_to_markdown`). `ocr`, `ocr_dpi`, `ocr_pages`, `ocr_unavailable` are gone.
+- **Export PDF (`doc_export_office`) reads no page by OCR.** Every page asked for a scan: refused in words, nothing written, the
+  next step `ocr_to_markdown`. Some: the pages with text are exported, the scans named in `no_text_pages` and a note (the same in a
+  batch). Its `ocr` parameter is gone.
+- **`ocr` with `words`** (`[{page, text, box: [x0, y0, x1, y1]}]`, points from the top-left of the displayed page): the words
+  another OCR engine read are added as the page's text layer, as PdfCraft's own recognition adds its words (a word the page's text
+  already has is left out and counted in `already_on_page`), in one undoable step; nothing is recognised; `pages`, `dpi` and
+  `skip_text_pages` (recognition's) are refused beside it. Export PDF then lays the page out — a bordered table read from the
+  lines in the page picture (item 75). This is the layout step of the platform's OCR tool for an engine that gives words and their
+  places, not tables (`Session::place_words`).
+- **A searchable scan's line is one line of type** (`pdfcraft_ocr::even_line`, for PdfCraft's recognition and for given words):
+  each line's words get one size, from their widths in Helvetica (the layer's font), and one baseline, each box taken as centred
+  on its word's ink. A word set from its own box came out larger than its neighbours when the recogniser padded it ("on" 76 against
+  52), and a reader of the searchable PDF took the gap beside it for none: "The slab onlevel three was poured onMondaymorning" is
+  now "The slab on level three was poured on Monday morning", one line at the scan's size (43.8 against the true 44.4). A box as
+  tall as the type and a box round the ink give the same line. A line with no word Helvetica draws (Arabic) is sized by its boxes'
+  heights. Measured with `even_line`'s unit test (three kinds of box) and the WHIQ test of a scan read back.
+- Tests: `scanned_pages_are_named_for_the_platforms_ocr_and_ocr_makes_them_searchable` (the read's note, the refusal, a typed page
+  beside a scan, a batch, the arguments, `ocr` by recognition and by given words, a bordered scanned table both ways, given words
+  refused in words), `arabic_scans_are_made_searchable_in_typed_order` (skips without an Arabic face, as before);
+  `a_page_cut_by_the_byte_budget_is_not_ocrd_twice` went with the read's OCR.

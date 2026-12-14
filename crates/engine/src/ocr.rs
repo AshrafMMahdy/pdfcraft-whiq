@@ -160,7 +160,10 @@ impl OcrJob {
         if let Some(e) = shot.error {
             return Err(e);
         }
-        let lines = ocr.recognize(&shot.rgba, shot.width, shot.height).map_err(|e| e.to_string())?;
+        let mut lines = ocr.recognize(&shot.rgba, shot.width, shot.height).map_err(|e| e.to_string())?;
+        for l in &mut lines {
+            pdfcraft_ocr::even_line(&mut l.words);
+        }
         let scale = shot.width as f32 / info.width.max(1e-3);
         let to_user = |x: f32, y: f32| {
             let [u, v] = info.view_to_user(x / scale, y / scale);
@@ -256,6 +259,43 @@ impl Session {
             editor.undo.push(first);
         }
         applied.map(|()| found.words.len())
+    }
+
+    /// WHIQ (item 79.7): words another OCR engine read on `page` (0-based), each with its box in points from the top-left of the
+    /// displayed page, placed as this engine's own recognition places its words: in lines as they stand (a line with right-to-left
+    /// text left to right, as a page draws it), and a word the page's own text already has left out (counted in
+    /// `already_on_page`). Nothing is recognised; add them with [`Self::apply_ocr`].
+    pub fn place_words(&self, id: DocId, page: usize, words: &[(String, [f32; 4])]) -> Result<OcrPage, String> {
+        let doc = self.get(id).ok_or("no such document")?;
+        let info = doc.info.pages.get(page).ok_or_else(|| format!("the document has no page {}", page + 1))?;
+        let config = RenderConfig { password: doc.password.as_deref().map(Arc::from), ..Default::default() };
+        let mut r = PageRenderer::new(doc.bytes.clone(), config);
+        let existing: Vec<[f32; 4]> = r
+            .render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() })
+            .text
+            .map(|t| t.glyphs.iter().filter(|g| !g.text.trim().is_empty()).map(|g| g.rect).collect())
+            .unwrap_or_default();
+        // the lines as the words run: a word whose middle lies inside the line's height goes on with it
+        let mut lines: Vec<pdfcraft_ocr::Line> = Vec::new();
+        for (text, rect) in words {
+            let word = pdfcraft_ocr::Word { text: text.clone(), rect: *rect };
+            let middle = (rect[1] + rect[3]) / 2.0;
+            match lines.last_mut().filter(|l| l.words.last().is_some_and(|w| w.rect[1] <= middle && middle <= w.rect[3])) {
+                Some(line) => line.words.push(word),
+                None => lines.push(pdfcraft_ocr::Line { words: vec![word], rtl: false }),
+            }
+        }
+        for l in &mut lines {
+            pdfcraft_ocr::even_line(&mut l.words);
+        }
+        let to_user = |x: f32, y: f32| {
+            let [u, v] = info.view_to_user(x, y);
+            [u as f64, v as f64]
+        };
+        let (fresh, already): (Vec<_>, Vec<_>) =
+            lines.iter().flat_map(|l| l.words_left_to_right()).partition(|w| covered(w.rect, &existing) < ALREADY_ON_PAGE);
+        let words = fresh.into_iter().map(|w| PlacedWord::place(w, to_user)).collect();
+        Ok(OcrPage { page, words, already_on_page: already.len(), skipped: None })
     }
 
     /// Recognise text on `pages` and add it, in one call (the CLI and agents use this).

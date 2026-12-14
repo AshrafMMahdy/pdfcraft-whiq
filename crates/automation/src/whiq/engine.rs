@@ -135,10 +135,6 @@ pub struct Engine {
     pub(crate) replaced_unreported: Vec<String>,
     pub(crate) recovered_all: Vec<Value>,
     pub(crate) ocr: Option<Arc<pdfcraft_engine::ocr::Ocr>>,
-    /// The page a `read` OCR'd and then left out of its answer (the byte budget was spent):
-    /// (document, generation, page, dpi bits, text), so the next call answers it without
-    /// reading it again.
-    pub(crate) read_carry: Option<(u64, u64, usize, u64, String)>,
     /// SVG renderers per document, rebuilt when its displayed bytes change.
     pub(crate) svg: HashMap<u64, pdfcraft_render::SvgRenderer>,
     /// Who the running call is for: its `caller`, else `--author`. Comments carry it.
@@ -244,7 +240,6 @@ impl Engine {
             replaced_unreported: Vec::new(),
             recovered_all: Vec::new(),
             ocr: None,
-            read_carry: None,
             svg: HashMap::new(),
             caller: None,
             call_start: Vec::new(),
@@ -978,6 +973,9 @@ impl Engine {
     /// failure keeps the pages done and names the ones left.
     pub(crate) fn ocr(&mut self, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
         let id = self.target(a, Some("path"))?;
+        if let Some(words) = a.get("words").filter(|w| !w.is_null()) {
+            return self.ocr_words(id, a, words, ctx);
+        }
         let count = self.doc(id)?.info.pages.len();
         let pages = super::contract::parse_pages(a.get("pages").unwrap_or(&Value::Null), count)?;
         let mut args = json!({"doc": id});
@@ -1045,6 +1043,67 @@ impl Engine {
             o.insert("document".into(), self.summary(id));
         }
         Ok(v.into())
+    }
+
+    /// WHIQ (item 79.7): `ocr` with `words` — the words another OCR engine read, added as the text layer of their pages as this
+    /// engine's own recognition adds its words, in one undoable step; nothing is recognised (the platform's OCR tool reads a scan
+    /// and PdfCraft lays it out: one OCR path).
+    fn ocr_words(&mut self, id: u64, a: &Map<String, Value>, words: &Value, ctx: &Ctx) -> Res<Reply> {
+        if let Some(k) = ["pages", "dpi", "skip_text_pages"].into_iter().find(|k| a.get(*k).is_some_and(|v| !v.is_null())) {
+            return Err(WhiqError::invalid(
+                format!("`{k}` is recognition's and `words` gives the words already read, so nothing was added"),
+                "send words alone (their pages are the pages they name), or leave words out to recognise the pages",
+            ));
+        }
+        let count = self.doc(id)?.info.pages.len();
+        let bad = |i: usize, what: String| {
+            WhiqError::invalid(
+                format!("words[{i}] {what}, so nothing was added"),
+                "send each word as {page, text, box: [x0, y0, x1, y1]}: page 1-based, box in points from the top-left of the displayed page, x0 < x1 and y0 < y1",
+            )
+        };
+        let Some(list) = words.as_array().filter(|l| !l.is_empty()) else {
+            return Err(WhiqError::invalid(
+                format!("`words` must be a list of words; it was sent as {words}, so nothing was added"),
+                "send words as [{page, text, box: [x0, y0, x1, y1]}, …], or leave it out to recognise the pages",
+            ));
+        };
+        let mut by_page: std::collections::BTreeMap<usize, Vec<(String, [f32; 4])>> = std::collections::BTreeMap::new();
+        for (i, w) in list.iter().enumerate() {
+            let page = match w.get("page").and_then(Value::as_u64) {
+                Some(p) if p >= 1 && (p as usize) <= count => p as usize - 1,
+                Some(p) => return Err(bad(i, format!("names page {p} and the document has {count}"))),
+                None => return Err(bad(i, "has no page (a whole number from 1)".into())),
+            };
+            let Some(text) = w.get("text").and_then(Value::as_str).filter(|t| !t.trim().is_empty()) else {
+                return Err(bad(i, "has no text".into()));
+            };
+            let b: Vec<f64> = w.get("box").and_then(Value::as_array).map(|b| b.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+            let [x0, y0, x1, y1] = b[..] else { return Err(bad(i, "has no box of four numbers".into())) };
+            if !(x0 < x1 && y0 < y1) {
+                return Err(bad(i, format!("has the box [{x0}, {y0}, {x1}, {y1}], which is empty")));
+            }
+            by_page.entry(page).or_default().push((text.trim().to_string(), [x0 as f32, y0 as f32, x1 as f32, y1 as f32]));
+        }
+        let doc = self.doc(id)?;
+        if let Some(why) = doc.read_only_reason.clone() {
+            return Err(classify(&why, "ocr"));
+        }
+        ctx.stage_counting("adding the words", by_page.len() as u64, "pages");
+        let mut found = Vec::new();
+        for (k, (page, ws)) in by_page.iter().enumerate() {
+            ctx.check()?;
+            found.push(self.auto.session.place_words(pdfcraft_engine::DocId(id), *page, ws).map_err(|m| classify(&m, "ocr"))?);
+            ctx.step((k + 1) as u64);
+        }
+        ctx.check()?;
+        let added = self.auto.session.apply_ocr(pdfcraft_engine::DocId(id), &found).map_err(|err| classify(&err.to_string(), "ocr"))?;
+        if added > 0 {
+            self.publish_recovery();
+        }
+        let pages: Vec<Value> =
+            found.iter().map(|p| json!({"page": p.page + 1, "words": p.words.len(), "already_on_page": p.already_on_page})).collect();
+        Ok(json!({"words": added, "pages": pages, "document": self.summary(id)}).into())
     }
 
     /// Add one page's recognised text to document `id` and record it in the run; whether to go

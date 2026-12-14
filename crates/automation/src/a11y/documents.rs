@@ -339,7 +339,7 @@ impl Automation {
 
 /// WHIQ (item 79): for a path ending in `ext`, a workbook's `sheets` (required: how its worksheets are laid out) and `decimal`
 /// (optional: the decimal separator its figures are read with), checked — `None` for another format, which takes neither. The WHIQ
-/// layer checks them with this before a page is read by OCR.
+/// layer checks them with this before the pages are read.
 pub(crate) fn workbook_args(
     ext: &str,
     sheets: Option<&str>,
