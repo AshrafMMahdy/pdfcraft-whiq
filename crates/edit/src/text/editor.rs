@@ -49,6 +49,25 @@ pub fn text_editor_fonts(doc: &Document, page: usize) -> Result<Vec<TextEditorFo
     Ok(result)
 }
 
+/// WHIQ (item 79.6): each font page `page` names, by its base font (as [`TextLine::base_font`] carries it), with the typeface family
+/// it sets text in ([`pdfcraft_fonts::pdf::family_within`]) — the exports set their text in it. A font with no name is left out.
+pub fn page_font_families(doc: &Document, page: usize) -> Result<Vec<(String, String)>, EditError> {
+    let p = page_dict(doc, page)?;
+    let resources = p.dict.get(b"Resources").and_then(|o| doc.dict(o)).unwrap_or_default();
+    let fonts = resources.get(b"Font").and_then(|o| doc.dict(o)).unwrap_or_default();
+    // the page's own decode allowance (cos's agreed MAX_PAGE_DECODED), each program counted once; a font past it keeps its
+    // PostScript name's family
+    let mut decode = DecodeBudget::page();
+    Ok(fonts
+        .iter()
+        .filter_map(|(_, font)| {
+            let font = doc.dict(font)?;
+            let base = Metrics::from_dict(doc, &font).base_font;
+            Some((base, pdfcraft_fonts::pdf::family_within(doc, &font, &mut decode)?))
+        })
+        .collect())
+}
+
 /// Load an explicit full face into this page's resources. Nothing on the page is replaced;
 /// the new resource can complete matching source subsets or be chosen in a text style.
 pub fn register_text_font(doc: &mut Document, page: usize, bytes: &[u8]) -> Result<String, EditError> {

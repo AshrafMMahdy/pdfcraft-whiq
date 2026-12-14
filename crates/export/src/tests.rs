@@ -12,6 +12,7 @@ fn varied_page(n: usize) -> Page {
             color: [(i % 256) as f64 / 255.0, (i / 256 % 256) as f64 / 255.0, 0.5],
             rotation: 0.0,
             space_around: [false; 2],
+            font: String::new(),
         })
         .collect();
     Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, ..Default::default() }
@@ -51,6 +52,7 @@ fn page() -> Page {
         color: [0.0; 3],
         rotation: 0.0,
         space_around: [false; 2],
+        font: String::new(),
     };
     Page {
         width: 612.0,
@@ -159,6 +161,7 @@ fn word_overlap_does_not_consume_invoice_body_space() {
         color: [0.8; 3],
         rotation: 0.0,
         space_around: [false; 2],
+        font: String::new(),
     });
     p.images = page().images;
     let xml = part(&docx(&[p], "Invoice"), "word/document.xml");
@@ -246,6 +249,7 @@ fn word_opens_text_with_control_characters_and_long_pages() {
         color: [0.0; 3],
         rotation: 0.0,
         space_around: [false; 2],
+        font: String::new(),
     });
     let xml = part(&docx(&[p.clone()], "Receipt\u{1}"), "word/document.xml");
     assert!(xml.contains(">Total 4.50\tGBP</w:t>"), "{xml}");
@@ -300,6 +304,7 @@ fn rtf_escapes_and_sizes() {
         color: [0.0; 3],
         rotation: 0.0,
         space_around: [false; 2],
+        font: String::new(),
     });
     let r = rtf(&[p]);
     assert!(r.starts_with("{\\rtf1") && r.ends_with('}'));
@@ -318,6 +323,7 @@ fn table_page() -> Page {
         color: [0.0; 3],
         rotation: 0.0,
         space_around: [false; 2],
+        font: String::new(),
     };
     Page {
         width: 612.0,
@@ -342,6 +348,7 @@ fn table_page() -> Page {
                 color: [0.0; 3],
                 rotation: 0.0,
                 space_around: [false; 2],
+                font: String::new(),
             },
         ],
         images: Vec::new(),
@@ -404,6 +411,7 @@ fn a_staircase_of_blocks_is_not_a_huge_table() {
                 color: [0.0; 3],
                 rotation: 0.0,
                 space_around: [false; 2],
+                font: String::new(),
             }
         })
         .collect();
@@ -432,6 +440,7 @@ fn word_opens_tables_up_to_its_column_limit() {
                         color: [0.0; 3],
                         rotation: 0.0,
                         space_around: [false; 2],
+                        font: String::new(),
                     }
                 })
             })
@@ -447,7 +456,52 @@ fn word_opens_tables_up_to_its_column_limit() {
 }
 
 fn block(t: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> Block {
-    Block { text: t.into(), rect: [x0, y0, x1, y1], size: 12.0, bold: false, italic: false, color: [0.0; 3], rotation: 0.0, space_around: [false; 2] }
+    Block {
+        text: t.into(),
+        rect: [x0, y0, x1, y1],
+        size: 12.0,
+        bold: false,
+        italic: false,
+        color: [0.0; 3],
+        rotation: 0.0,
+        space_around: [false; 2],
+        font: String::new(),
+    }
+}
+
+/// WHIQ (item 79.6): the exports are set in the PDF's typefaces — Word's and a slide's runs each in its own, the document in its body text's.
+#[test]
+fn the_exports_are_set_in_the_pdfs_typefaces() {
+    let set = |t: &str, y: f64, font: &str| Block { font: font.into(), ..block(t, 72.0, y, 400.0, y + 12.0) };
+    let p = Page {
+        width: 612.0,
+        height: 792.0,
+        blocks: vec![
+            set("The contract sum is a lump sum.", 700.0, "Carlito"),
+            set("Payment is monthly, against an application.", 680.0, "Carlito"),
+            set("Code 7", 660.0, "Source Code Pro"),
+            set("Untitled", 640.0, ""),
+        ],
+        ..Default::default()
+    };
+    let bytes = docx(std::slice::from_ref(&p), "Fonts");
+    let styles = part(&bytes, "word/styles.xml");
+    assert!(styles.contains("<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Carlito\" w:hAnsi=\"Carlito\""), "{styles}");
+    let doc = part(&bytes, "word/document.xml");
+    assert_eq!(doc.matches("w:ascii=\"Carlito\"").count(), 2, "{doc}");
+    assert_eq!(doc.matches("w:ascii=\"Source Code Pro\"").count(), 1, "{doc}");
+    // the siblings: HTML's, RTF's and the workbook's text in the body typeface, a slide's runs each in its own
+    let one = std::slice::from_ref(&p);
+    assert!(crate::html(one, "Fonts").contains("font-family:'Carlito',sans-serif"));
+    assert!(crate::rtf(one).starts_with("{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Carlito;}}"));
+    let book = crate::xlsx(one, crate::Sheets::Document, None, "Fonts");
+    assert!(part(&book.bytes, "xl/styles.xml").contains("<name val=\"Carlito\"/>"));
+    let slide = part(&crate::pptx(one, "Fonts"), "ppt/slides/slide1.xml");
+    assert!(slide.contains("<a:latin typeface=\"Source Code Pro\"/>") && slide.contains("<a:latin typeface=\"Carlito\"/>"), "{slide}");
+    // a PDF that names no font: no font is set, each format's own stays
+    let none = Page { blocks: vec![set("Plain", 700.0, "")], ..p };
+    assert!(!part(&docx(std::slice::from_ref(&none), "None"), "word/styles.xml").contains("docDefaults"));
+    assert!(crate::rtf(std::slice::from_ref(&none)).contains("{\\f0 Helvetica;}"));
 }
 
 /// #2806: a sentence whose link is set in another colour or font runs on as separate blocks
@@ -568,6 +622,7 @@ fn two_column_body_text_is_not_mistaken_for_a_table() {
         color: [0.0; 3],
         rotation: 0.0,
         space_around: [false; 2],
+        font: String::new(),
     };
     let p = Page {
         width: 612.0,
@@ -807,6 +862,7 @@ fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
         color: [0.0; 3],
         rotation: 0.0,
         space_around: [false; 2],
+        font: String::new(),
     };
     let p = Page {
         width: 612.0,
@@ -853,7 +909,17 @@ fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
 
 /// A block of body text at `rect` (y up).
 fn body(text: &str, rect: [f64; 4]) -> Block {
-    Block { text: text.into(), rect, size: 10.0, bold: false, italic: false, color: [0.0; 3], rotation: 0.0, space_around: [false; 2] }
+    Block {
+        text: text.into(),
+        rect,
+        size: 10.0,
+        bold: false,
+        italic: false,
+        color: [0.0; 3],
+        rotation: 0.0,
+        space_around: [false; 2],
+        font: String::new(),
+    }
 }
 
 #[test]
@@ -1716,6 +1782,46 @@ fn a_tables_first_rows_at_a_page_foot_and_a_row_the_break_split_join_it() {
     assert_eq!(rows.len(), 5, "{rows:?}");
 }
 
+/// WHIQ (item 79.6): a row the page break cut with text on both pages — the next page's first row has nothing in its first column,
+/// where every other row has — is one row, each cell's text going on; in a table where rows with an empty first column are rows of
+/// their own (a bill's notes), it stays a row.
+#[test]
+fn a_row_the_break_cut_with_text_on_both_pages_is_one_row() {
+    let w3 = |a: &str, b: &str, c: &str, y: f64, line: usize| {
+        [(a, 95.0), (b, 195.0), (c, 395.0)]
+            .into_iter()
+            .filter(|(t, _)| !t.is_empty())
+            .map(|(t, x)| word(t, x, y, x + 60.0, y + 10.0, line))
+            .collect::<Vec<_>>()
+    };
+    let xs = [90.0, 190.0, 390.0, 522.0];
+    let mut words = w3("Clause", "Obligation", "Impact", 113.0, 0);
+    words.extend(w3("C-008", "5% held", "HIGH", 95.0, 1));
+    words.extend(w3("C-010", "10% guarantee +", "HIGH -", 77.0, 2));
+    let foot = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &[126.0, 108.0, 90.0, 72.0]), ..Default::default() };
+    let mut words = w3("", "2% warranty", "bank cost", 707.0, 0);
+    words.extend(w3("C-012", "33 months", "HIGH", 687.0, 1));
+    let top = Page { number: 1, width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &[720.0, 700.0, 680.0]), ..Default::default() };
+    let rows = |pages: &[Page]| word_table_rows(&part(&docx(pages, "T"), "word/document.xml"));
+    assert_eq!(
+        rows(&[foot.clone(), top.clone()]),
+        [
+            ["Clause", "Obligation", "Impact"],
+            ["C-008", "5% held", "HIGH"],
+            ["C-010", "10% guarantee + 2% warranty", "HIGH - bank cost"],
+            ["C-012", "33 months", "HIGH"]
+        ]
+        .map(|r| r.map(String::from).to_vec())
+        .to_vec()
+    );
+    // a table with a row of its own that has an empty first column: the next page's first row is a row too
+    let mut words = w3("Clause", "Obligation", "Impact", 113.0, 0);
+    words.extend(w3("", "Note: all sums excl. VAT", "", 95.0, 1));
+    words.extend(w3("C-010", "10% guarantee +", "HIGH -", 77.0, 2));
+    let foot = Page { words, ..foot };
+    assert_eq!(rows(&[foot, top]).len(), 5);
+}
+
 /// A table the page break cut draws no line along its open edge: the band its column lines close is a row.
 #[test]
 fn a_drawn_tables_open_edge_is_a_row() {
@@ -2245,4 +2351,12 @@ fn running_headers_and_footers_leave_the_flowing_text() {
     assert_eq!(running_lines(&pages), ["1"]);
     let md = markdown(&pages);
     assert!(md.contains("Carried forward 1,555,921") && md.contains("Carried forward 1,702,118"), "{md}");
+}
+
+/// WHIQ (item 79.6): a line that ends in a hyphen after a letter or a digit runs on without a space; a dash after a space does not.
+#[test]
+fn a_line_end_hyphen_runs_on_and_a_dash_does_not() {
+    for (text, runs_on) in [("on-", true), ("28-", true), ("HIGH -", false), ("—", false), ("-", false), ("end.", false), ("", false)] {
+        assert_eq!(hyphen_runs_on(text), runs_on, "{text:?}");
+    }
 }

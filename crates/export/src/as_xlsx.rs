@@ -240,7 +240,7 @@ impl Looks {
         self.all.len() - 1
     }
 
-    fn xml(&self) -> String {
+    fn xml(&self, font: &str) -> String {
         let mut formats: Vec<&str> = Vec::new();
         let mut fonts: Vec<(u32, bool, bool, Option<[u8; 3]>)> = vec![(22, false, false, None)];
         let mut fills: Vec<Option<[u8; 3]>> = vec![None, None];
@@ -310,7 +310,12 @@ impl Looks {
             if let Some([r, g, b]) = color {
                 s.push_str(&format!("<color rgb=\"FF{r:02X}{g:02X}{b:02X}\"/>"));
             }
-            s.push_str("<name val=\"Calibri\"/><family val=\"2\"/></font>");
+            // WHIQ (item 79.6): the PDF's body typeface; Excel's own (Calibri) when the PDF names none
+            if font.is_empty() {
+                s.push_str("<name val=\"Calibri\"/><family val=\"2\"/></font>");
+            } else {
+                s.push_str(&format!("<name val=\"{}\"/></font>", esc(font)));
+            }
         }
         s.push_str("</fonts>");
         s.push_str(&format!(
@@ -591,7 +596,7 @@ pub fn xlsx(pages: &[Page], sheets: Sheets, decimal: Option<char>, title: &str) 
     }
     report.sheets = sheets_out.iter().map(|s| s.name.clone()).collect();
     report.continued = continued.iter().map(|&(at, parts)| (report.sheets[at].clone(), report.sheets[at + 1..at + parts].to_vec())).collect();
-    report.bytes = package(&sheets_out, &b.looks, title);
+    report.bytes = package(&sheets_out, &b.looks, title, &crate::layout::body_font(pages));
     report
 }
 
@@ -683,7 +688,7 @@ fn sheet_xml(s: &Sheet) -> String {
     x
 }
 
-fn package(sheets: &[Sheet], looks: &Looks, title: &str) -> Vec<u8> {
+fn package(sheets: &[Sheet], looks: &Looks, title: &str, font: &str) -> Vec<u8> {
     let mut types = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
 <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
@@ -724,7 +729,7 @@ fn package(sheets: &[Sheet], looks: &Looks, title: &str) -> Vec<u8> {
     z.add("docProps/core.xml", core.as_bytes(), true);
     z.add("xl/workbook.xml", book.as_bytes(), true);
     z.add("xl/_rels/workbook.xml.rels", book_rels.as_bytes(), true);
-    z.add("xl/styles.xml", looks.xml().as_bytes(), true);
+    z.add("xl/styles.xml", looks.xml(font).as_bytes(), true);
     for (i, s) in sheets.iter().enumerate() {
         z.add(&format!("xl/worksheets/sheet{}.xml", i + 1), sheet_xml(s).as_bytes(), true);
     }

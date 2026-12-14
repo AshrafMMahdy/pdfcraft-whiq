@@ -39,10 +39,15 @@ pub(crate) fn base64(data: &[u8]) -> String {
 /// rule between pages.
 pub fn html(pages: &[Page], title: &str) -> String {
     let mut s = format!(
-        "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>{}</title>\n<style>body{{max-width:46em;margin:2em auto;font-family:sans-serif;line-height:1.45}}\
+        "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>{}</title>\n<style>body{{max-width:46em;margin:2em auto;font-family:{}sans-serif;line-height:1.45}}\
 img{{max-width:100%}}hr{{border:0;border-top:1px solid #ccc;margin:2em 0}}\
 table{{border-collapse:collapse;margin:1em 0}}td,th{{border:1px solid #999;padding:2px 6px;vertical-align:top}}</style>\n</head>\n<body>\n",
-        esc(title)
+        esc(title),
+        // WHIQ (item 79.6): the PDF's body typeface first (the browser's sans-serif where it has not got it)
+        match super::layout::body_font(pages) {
+            f if f.is_empty() => String::new(),
+            f => format!("'{}',", esc(&f).replace('\'', "\\'")),
+        }
     );
     for it in items(pages) {
         match it {

@@ -795,3 +795,21 @@ fn low_codes_resolve_to_the_covering_range() {
     assert_eq!(covered, [5, 6, 7, 100, 101]);
     assert_eq!((u.covering(0xFFFF).is_some(), u.covering(0x1_0001).is_some(), u.covering(0x1_0002).is_none()), (true, true, true));
 }
+
+/// WHIQ (item 79.6): a PostScript font name's family, as the exports name a run's typeface when the font carries no other.
+#[test]
+fn a_postscript_name_gives_its_family() {
+    for (base, family) in [
+        ("ABCDEF+Carlito-Bold", Some("Carlito")),
+        ("ArialMT", Some("Arial")),
+        ("TimesNewRomanPS-BoldMT", Some("TimesNewRoman")),
+        ("TimesNewRomanPSMT", Some("TimesNewRoman")),
+        ("Calibri,Bold", Some("Calibri")),
+        ("Inter", Some("Inter")),
+        ("ABC+Odd", Some("ABC+Odd")),
+        ("MT", Some("MT")),
+        ("-Bold", None),
+    ] {
+        assert_eq!(postscript_family(base).as_deref(), family, "{base}");
+    }
+}

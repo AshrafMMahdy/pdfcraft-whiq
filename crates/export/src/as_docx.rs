@@ -14,9 +14,14 @@ pub(crate) fn hex(c: [f64; 3]) -> Option<String> {
     (r | g | b != 0).then(|| format!("{r:02X}{g:02X}{b:02X}"))
 }
 
-/// A formatted text run (shared by paragraphs and table cells).
-fn run_xml(text: &str, size: f64, bold: bool, italic: bool, color: [f64; 3]) -> String {
+/// A formatted text run (shared by paragraphs and table cells); `font` its typeface family, set on the run when there is one (WHIQ
+/// item 79.6: a run with none takes the document's, its body text's).
+fn run_xml(text: &str, size: f64, bold: bool, italic: bool, color: [f64; 3], font: &str) -> String {
     let mut rpr = String::new();
+    if !font.is_empty() {
+        let f = esc(font);
+        rpr.push_str(&format!("<w:rFonts w:ascii=\"{f}\" w:hAnsi=\"{f}\" w:cs=\"{f}\" w:eastAsia=\"{f}\"/>"));
+    }
     if bold {
         rpr.push_str("<w:b/>");
     }
@@ -71,7 +76,7 @@ pub(crate) fn docx_table(t: &Table) -> String {
             };
             s.push_str(&format!(
                 "<w:tc><w:tcPr><w:tcW w:w=\"{w}\" w:type=\"dxa\"/>{span}{shade}</w:tcPr><w:p>{jc}{}</w:p></w:tc>",
-                run_xml(&c.text, c.size, c.bold, c.italic, c.color)
+                run_xml(&c.text, c.size, c.bold, c.italic, c.color, "")
             ));
             column = column.saturating_add(c.span);
         }
@@ -188,7 +193,7 @@ fn positioned_page<'a>(page: &'a Page, media: &mut Vec<(String, &'a Image)>, sha
         );
         s.push_str(&format!(
             "<w:r><w:pict><v:rect id=\"Text{}\" style=\"{style}\" filled=\"f\" stroked=\"f\"><v:textbox inset=\"0,0,0,0\" style=\"mso-fit-shape-to-text:t\"><w:txbxContent><w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>{}</w:p></w:txbxContent></v:textbox><w10:wrap type=\"none\"/></v:rect></w:pict></w:r>",
-            shape_id, run_xml(&b.text, b.size, b.bold, b.italic, b.color)
+            shape_id, run_xml(&b.text, b.size, b.bold, b.italic, b.color, &b.font)
         ));
     }
     for im in &page.images {
@@ -344,7 +349,7 @@ pub fn docx(pages: &[Page], title: &str) -> Vec<u8> {
                                 Some(_) if k == skip => r.text.trim_start(),
                                 _ => r.text.as_str(),
                             };
-                            body.push_str(&run_xml(text, r.block.size, r.block.bold, r.block.italic, r.block.color));
+                            body.push_str(&run_xml(text, r.block.size, r.block.bold, r.block.italic, r.block.color, &r.block.font));
                         }
                         body.push_str("</w:p>");
                     }
@@ -458,7 +463,7 @@ xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawin
         doc_rels.push_str("<Relationship Id=\"rIdNumbering\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering\" Target=\"numbering.xml\"/>");
     }
     doc_rels.push_str("</Relationships>");
-    let styles = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+    let styles = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">[defaults]\
 <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:pPr><w:spacing w:after=\"120\"/></w:pPr></w:style>\
 <w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:pPr><w:keepNext/><w:spacing w:before=\"240\"/><w:outlineLvl w:val=\"0\"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>\
 <w:style w:type=\"paragraph\" w:styleId=\"Heading2\"><w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:pPr><w:keepNext/><w:spacing w:before=\"200\"/><w:outlineLvl w:val=\"1\"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>{}\
@@ -468,6 +473,17 @@ xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawin
         .map(|l| format!("<w:style w:type=\"paragraph\" w:styleId=\"Heading{l}\"><w:name w:val=\"heading {l}\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:pPr><w:keepNext/><w:spacing w:before=\"200\"/><w:outlineLvl w:val=\"{}\"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>", l - 1))
         .collect();
     let styles = styles.replace("{}", &deeper);
+    // WHIQ (item 79.6): the document's font is its body text's (a table's cells and every run with no font of its own take it)
+    let body_font = super::layout::body_font(pages);
+    let defaults = if body_font.is_empty() {
+        String::new()
+    } else {
+        let f = esc(&body_font);
+        format!(
+            "<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"{f}\" w:hAnsi=\"{f}\" w:cs=\"{f}\" w:eastAsia=\"{f}\"/></w:rPr></w:rPrDefault></w:docDefaults>"
+        )
+    };
+    let styles = styles.replace("[defaults]", &defaults);
     let core = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>{}</dc:title></cp:coreProperties>",
         esc(title)
@@ -623,7 +639,7 @@ fn furniture_paragraphs(page: &Page, marks: &[Option<Furniture>], header: bool) 
             }
             // two texts at one place: a word space between them
             if last == Some(place) {
-                out.push_str(&run_xml(" ", b.size, b.bold, b.italic, b.color));
+                out.push_str(&run_xml(" ", b.size, b.bold, b.italic, b.color, &b.font));
             }
             last = Some(place);
             // the text, its page number Word's own
@@ -633,7 +649,7 @@ fn furniture_paragraphs(page: &Page, marks: &[Option<Furniture>], header: bool) 
             while !rest.is_empty() {
                 let start = rest.find(|c: char| c.is_ascii_digit()).unwrap_or(rest.len());
                 if start > 0 {
-                    out.push_str(&run_xml(&rest[..start], b.size, b.bold, b.italic, b.color));
+                    out.push_str(&run_xml(&rest[..start], b.size, b.bold, b.italic, b.color, &b.font));
                 }
                 rest = &rest[start..];
                 if rest.is_empty() {
@@ -641,7 +657,7 @@ fn furniture_paragraphs(page: &Page, marks: &[Option<Furniture>], header: bool) 
                 }
                 let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
                 let digits = &rest[..end];
-                let run = run_xml(digits, b.size, b.bold, b.italic, b.color);
+                let run = run_xml(digits, b.size, b.bold, b.italic, b.color, &b.font);
                 if f.varies.get(n).copied().unwrap_or(false) {
                     out.push_str(&format!("<w:fldSimple w:instr=\" PAGE \">{run}</w:fldSimple>"));
                 } else {

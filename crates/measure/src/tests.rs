@@ -480,3 +480,22 @@ fn filled_boxes_carry_their_device_colour_and_rings_are_left_out() {
     let fills = snap::geometry(&d, 0).unwrap().fills;
     assert_eq!(fills, vec![([0.0, 100.0, 200.0, 120.0], [0.5; 3]), ([0.0, 300.0, 50.0, 320.0], [0.2, 0.4, 0.6])], "{fills:?}");
 }
+
+/// WHIQ (item 79.6): a box drawn as a closed path of four straight sides square to the axes (`m l l l h f`, as a report writer
+/// draws a table's banded rows) is a filled box as `re` draws one, under a flipped matrix too; a slanted or curved shape is not,
+/// and neither is a ring drawn that way, nor a stroked one.
+#[test]
+fn a_box_drawn_with_lines_is_a_filled_box() {
+    let content = [
+        "q 1 0 0 -1 0 792 cm 0.827 0.875 0.933 rg 90 89 m 306 89 l 306 118 l 90 118 l h f Q", // a band, the page flipped
+        "0.5 g 0 400 m 100 400 l 100 420 l 0 420 l 0 400 l f",                                // five corners, back to the first
+        "0 g 0 500 m 100 510 l 100 530 l 0 520 l h f",                                        // slanted: not a box
+        "0 g 0 600 m 100 600 l 100 620 c 0 620 l h f",                                        // a curve: not a box
+        "0 g 200 0 m 300 0 l 300 100 l 200 100 l h 210 10 m 210 90 l 290 90 l 290 10 l h f",  // a ring
+        "0 g 400 0 m 500 0 l 500 50 l 400 50 l h S",                                          // stroked only
+    ]
+    .join(" ");
+    let d = fixture(&content, "", &[]);
+    let fills = snap::geometry(&d, 0).unwrap().fills;
+    assert_eq!(fills, vec![([90.0, 674.0, 306.0, 703.0], [0.827, 0.875, 0.933]), ([0.0, 400.0, 100.0, 420.0], [0.5; 3])], "{fills:?}");
+}

@@ -37,8 +37,8 @@ fn height_emu(pt: f64) -> i64 {
     }
 }
 
-/// A formatted DrawingML text run (`<a:r>`).
-fn run_drawingml(text: &str, size: f64, bold: bool, italic: bool, color: [f64; 3]) -> String {
+/// A formatted DrawingML text run (`<a:r>`); `font` its typeface family, set when there is one (WHIQ item 79.6).
+fn run_drawingml(text: &str, size: f64, bold: bool, italic: bool, color: [f64; 3], font: &str) -> String {
     let mut rpr = String::new();
     let sz = if size.is_finite() { (size * 100.0).round().clamp(100.0, 400000.0) as i64 } else { 1200 };
     rpr.push_str(&format!(" sz=\"{sz}\""));
@@ -49,7 +49,8 @@ fn run_drawingml(text: &str, size: f64, bold: bool, italic: bool, color: [f64; 3
         rpr.push_str(" i=\"1\"");
     }
     let fill = if let Some(h) = hex(color) { format!("<a:solidFill><a:srgbClr val=\"{h}\"/></a:solidFill>") } else { String::new() };
-    format!("<a:r><a:rPr{rpr}>{fill}</a:rPr><a:t>{}</a:t></a:r>", esc(text))
+    let face = if font.is_empty() { String::new() } else { format!("<a:latin typeface=\"{0}\"/><a:cs typeface=\"{0}\"/>", esc(font)) };
+    format!("<a:r><a:rPr{rpr}>{fill}{face}</a:rPr><a:t>{}</a:t></a:r>", esc(text))
 }
 
 /// Generates a DrawingML table inside a `<p:graphicFrame>` with explicit cell borders.
@@ -93,7 +94,7 @@ fn pptx_table(shape_id: usize, t: &Table, x: i64, y: i64, content_w: i64) -> (St
                 crate::Align::Center => "<a:pPr algn=\"ctr\"/>",
                 crate::Align::Right => "<a:pPr algn=\"r\"/>",
             };
-            let run = format!("{algn}{}", run_drawingml(&c.text, c.size, c.bold, c.italic, c.color));
+            let run = format!("{algn}{}", run_drawingml(&c.text, c.size, c.bold, c.italic, c.color, ""));
             let pr = tc_pr(c.fill);
             if span > 1 {
                 rows_xml.push_str(&format!("<a:tc gridSpan=\"{span}\"><a:txBody><a:bodyPr/><a:lstStyle/><a:p>{run}</a:p></a:txBody>{pr}</a:tc>"));
@@ -173,7 +174,8 @@ pub fn pptx(pages: &[Page], title: &str) -> Vec<u8> {
 
         if let Some(title_block) = title_idx.and_then(|ti| p.blocks.get(ti)) {
             let title_h = height_emu((title_block.size * 1.5).max(36.0));
-            let mut title_run = run_drawingml(&title_block.text, title_block.size, title_block.bold, title_block.italic, title_block.color);
+            let mut title_run =
+                run_drawingml(&title_block.text, title_block.size, title_block.bold, title_block.italic, title_block.color, &title_block.font);
             // WHIQ (item 79): a title that reads right to left is set right to left, as the paragraphs are
             if crate::layout::reads_right_to_left([title_block.text.as_str()]) {
                 title_run.insert_str(0, "<a:pPr algn=\"r\" rtl=\"1\"/>");
@@ -200,7 +202,7 @@ pub fn pptx(pages: &[Page], title: &str) -> Vec<u8> {
                             paras_xml.push_str("<a:pPr algn=\"r\" rtl=\"1\"/>");
                         }
                         for r in runs {
-                            paras_xml.push_str(&run_drawingml(&r.text, r.block.size, r.block.bold, r.block.italic, r.block.color));
+                            paras_xml.push_str(&run_drawingml(&r.text, r.block.size, r.block.bold, r.block.italic, r.block.color, &r.block.font));
                         }
                         paras_xml.push_str("</a:p>");
                         let len = runs.iter().map(|r| r.text.len()).fold(0usize, usize::saturating_add);

@@ -101,6 +101,53 @@ const MAX_SFNT: usize = 16 << 20;
 
 /// [`embedded_sfnt`], decoding against `budget`, which an enumeration of a page's fonts shares:
 /// each program decoded is charged whether or not it turns out to be usable.
+/// WHIQ (item 79.6): the typeface family a PDF font sets its text in, as a word processor names it ("Carlito", "Times New Roman"):
+/// the embedded program's own name (its typographic family, else its family), else the font descriptor's `/FontFamily`, else the
+/// font's PostScript name without its subset tag and its style ("ABCDEF+Carlito-Bold" is "Carlito", "ArialMT" is "Arial"). `None`
+/// for a font with no name at all (a Type 3 font may have none).
+pub fn family_within(doc: &Document, font: &Dict, budget: &mut DecodeBudget) -> Option<String> {
+    use skrifa::{MetadataProvider as _, string::StringId};
+    let descendant = dict(doc, font.get(b"DescendantFonts").and_then(|o| doc.resolve(o).as_array().and_then(|a| a.first()).cloned()).as_ref());
+    let descriptor = dict(doc, descendant.as_ref().unwrap_or(font).get(b"FontDescriptor"));
+    let clean = |s: String| Some(s.trim().to_string()).filter(|s| !s.is_empty() && s.len() <= 128);
+    for key in [b"FontFile2".as_slice(), b"FontFile3".as_slice()] {
+        let Some(object) = descriptor.as_ref().and_then(|d| d.get(key)) else { continue };
+        let object = doc.resolve(object);
+        let Object::Stream(stream) = object.as_ref() else { continue };
+        let Ok(bytes) = budget.decode_within(stream, MAX_SFNT) else { continue };
+        let Ok(face) = skrifa::FontRef::from_index(&bytes, 0) else { continue };
+        let name = |id| {
+            let first = face.localized_strings(id).find(|s| s.language() == Some("en")).or_else(|| face.localized_strings(id).next());
+            first.and_then(|s| clean(s.to_string()))
+        };
+        if let Some(family) = name(StringId::TYPOGRAPHIC_FAMILY_NAME).or_else(|| name(StringId::FAMILY_NAME)) {
+            return Some(family);
+        }
+    }
+    if let Some(family) = descriptor
+        .as_ref()
+        .and_then(|d| d.get(b"FontFamily"))
+        .and_then(|o| doc.resolve(o).as_string().map(|s| String::from_utf8_lossy(&s.bytes).into_owned()))
+        .and_then(clean)
+    {
+        return Some(family);
+    }
+    let base = font.get(b"BaseFont").and_then(|o| doc.resolve(o).as_name().map(|n| String::from_utf8_lossy(n).into_owned()))?;
+    postscript_family(&base)
+}
+
+/// A PostScript font name's family: without a subset tag ("ABCDEF+"), the style after a hyphen or comma, and the "PSMT", "PS" or
+/// "MT" Monotype and Adobe append ("TimesNewRomanPSMT" is "TimesNewRoman": the name has no spaces to give back).
+fn postscript_family(base: &str) -> Option<String> {
+    let base = match base.split_once('+') {
+        Some((tag, rest)) if tag.len() == 6 && tag.chars().all(|c| c.is_ascii_uppercase()) => rest,
+        _ => base,
+    };
+    let family = base.split(['-', ',']).next().unwrap_or(base);
+    let family = ["PSMT", "PS", "MT"].iter().find_map(|s| family.strip_suffix(s).filter(|f| !f.is_empty())).unwrap_or(family);
+    Some(family.trim().to_string()).filter(|f| !f.is_empty())
+}
+
 pub fn embedded_sfnt_within(doc: &Document, font: &Dict, budget: &mut DecodeBudget) -> Option<Vec<u8>> {
     use skrifa::{MetadataProvider as _, raw::TableProvider as _};
     let descendant = dict(doc, font.get(b"DescendantFonts").and_then(|o| doc.resolve(o).as_array().and_then(|a| a.first()).cloned()).as_ref());

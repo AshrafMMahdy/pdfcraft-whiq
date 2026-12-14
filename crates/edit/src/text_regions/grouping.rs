@@ -398,9 +398,13 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             block.invisible &= line.origin.state.render_mode == 3;
             block.lines.push(index);
         }
-        // a line that ends in a hyphen runs on into the next without a space, the hyphen kept: it may belong to the word
-        // ("on-demand"; WHIQ item 79.6 — it was dropped, "ondemand")
-        if !block.text.is_empty() && !block.text.ends_with('-') {
+        // a line that ends in a hyphen after a letter or a digit runs on into the next without a space, the hyphen kept: it may
+        // belong to the word ("on-demand"; WHIQ item 79.6 — it was dropped, "ondemand"); a dash after a space is a word of its own
+        let runs_on = {
+            let mut cs = block.text.chars().rev();
+            cs.next() == Some('-') && cs.next().is_some_and(char::is_alphanumeric)
+        };
+        if !block.text.is_empty() && !runs_on {
             block.text.push(' ');
         }
         let row_text = if rtl && ordered.len() > 1 { crate::bidi::paired_brackets(&row_text) } else { row_text };

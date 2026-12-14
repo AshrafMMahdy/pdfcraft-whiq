@@ -242,6 +242,8 @@ impl crate::Document {
         let mut lines_unread: Vec<usize> = Vec::new();
         // WHIQ (item 79.6): the pages whose text is a scan's OCR layer (their figures are OCR's reading)
         let mut ocr_pages: Vec<usize> = Vec::new();
+        // WHIQ (item 79.6): each font's typeface family, by its base font, read once for the document
+        let mut families: HashMap<String, String> = HashMap::new();
         // WHIQ (item 79): the document's own headings, each page's titles and their levels: its heading tags (H1 to H6) when it is
         // tagged with them, as Acrobat's export reads a tagged PDF; otherwise its outline (bookmarks), each at its depth. A document
         // with neither has its headings judged from the type sizes.
@@ -296,11 +298,17 @@ impl crate::Document {
                         }
                     }
                 }
+                if reading.blocks.iter().any(|b| !families.contains_key(&b.base_font)) {
+                    for (base, family) in pdfcraft_edit::page_font_families(cos, i).unwrap_or_default() {
+                        families.entry(base).or_insert(family);
+                    }
+                }
                 let blocks = reading
                     .blocks
                     .into_iter()
                     .filter(|b| !b.text.trim().is_empty())
                     .flat_map(|b| {
+                        let font = families.get(&b.base_font).cloned().unwrap_or_default();
                         let f = b.base_font.to_ascii_lowercase();
                         let (bold, italic) =
                             (f.contains("bold") || f.contains("black") || f.contains("heavy"), f.contains("italic") || f.contains("oblique"));
@@ -317,6 +325,7 @@ impl crate::Document {
                                 italic,
                                 color: b.color,
                                 rotation,
+                                font: font.clone(),
                             })
                             .collect::<Vec<_>>()
                     })
@@ -583,7 +592,7 @@ fn written_paragraphs(b: &pdfcraft_edit::TextBlock, lines: &[pdfcraft_edit::Text
     let rtl = pdfcraft_export::reads_right_to_left(texts.iter().copied());
     let mut breaks = Vec::new();
     for k in 0..rows.len() - 1 {
-        if texts[k].trim_end().ends_with('-') {
+        if pdfcraft_export::hyphen_runs_on(texts[k].trim_end()) {
             continue;
         }
         // the next row's first word as read: its leftmost word box (its rightmost, right to left)
@@ -606,7 +615,7 @@ fn written_paragraphs(b: &pdfcraft_edit::TextBlock, lines: &[pdfcraft_edit::Text
     for end in breaks.into_iter().chain([rows.len() - 1]) {
         let mut text = String::new();
         for t in &texts[start..=end] {
-            if !text.is_empty() && !text.ends_with('-') {
+            if !text.is_empty() && !pdfcraft_export::hyphen_runs_on(&text) {
                 text.push(' ');
             }
             text.push_str(t);

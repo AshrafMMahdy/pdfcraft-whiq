@@ -206,7 +206,7 @@ pub(crate) fn join_wrapped<'a>(mut paras: Vec<Vec<Run<'a>>>, level: impl Fn(&[Ru
                 // stays, as it may belong to the word ("well-known").
                 if let Some(end) = prev.last_mut()
                     && !end.text.ends_with(char::is_whitespace)
-                    && !end.text.ends_with('-')
+                    && !super::layout::hyphen_runs_on(&end.text)
                 {
                     end.text.push(' ');
                 }

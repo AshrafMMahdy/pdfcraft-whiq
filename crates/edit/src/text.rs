@@ -42,7 +42,7 @@ pub use blocks::{
     reading_layout, replace_block, text_blocks,
 };
 use editor::layout_draft;
-pub use editor::{TextEditLayout, TextEditorFont, register_text_font, text_edit_layout, text_editor_fonts};
+pub use editor::{TextEditLayout, TextEditorFont, page_font_families, register_text_font, text_edit_layout, text_editor_fonts};
 #[cfg(test)]
 pub(crate) use fallback::SOURCE_SPACE_CALLS;
 use fallback::{

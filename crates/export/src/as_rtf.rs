@@ -52,7 +52,12 @@ pub fn rtf(pages: &[Page]) -> String {
         count_lookup_steps(1);
         slot.get(&c).map_or(String::new(), |i| format!("\\cf{}", i + 1))
     };
-    let mut s = String::from("{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Helvetica;}}\n");
+    // WHIQ (item 79.6): the PDF's body typeface (Helvetica, as before, when the PDF names none)
+    let face = match super::layout::body_font(pages) {
+        f if f.is_empty() => "Helvetica".to_string(),
+        f => f.replace(['\\', '{', '}', ';'], ""),
+    };
+    let mut s = format!("{{\\rtf1\\ansi\\deff0{{\\fonttbl{{\\f0 {face};}}}}\n");
     if !colors.is_empty() {
         s.push_str("{\\colortbl;");
         for [r, g, b] in &colors {

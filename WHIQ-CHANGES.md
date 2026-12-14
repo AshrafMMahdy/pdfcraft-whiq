@@ -535,3 +535,33 @@ reads a scan.
   beside a scan, a batch, the arguments, `ocr` by recognition and by given words, a bordered scanned table both ways, given words
   refused in words), `arabic_scans_are_made_searchable_in_typed_order` (skips without an Arabic face, as before);
   `a_page_cut_by_the_byte_budget_is_not_ocrd_twice` went with the read's OCR.
+
+## Item 79.6 (2026-12-14): what the simulator of item 79 found in the exports, fixed
+
+- **A line its writer broke on purpose ends a paragraph** (`compare.rs` `written_paragraphs`): a row the next row's first word
+  would have fitted on, with a word space, was broken on purpose ("Prepared for: …" / "Date: …" / "Contract: …", read before as one
+  paragraph); a wrapped paragraph's rows run on. In the read and in every export. The reading block carries each row's text
+  (`TextBlock::row_texts`).
+- **A line-end hyphen is kept** (`grouping.rs`, `hyphen_runs_on`): "on-" + "demand" is "on-demand" (the read dropped it:
+  "ondemand"); it runs on without a space only after a letter or a digit, so a dash after a space ("HIGH -") keeps its space. One
+  rule for the reading blocks, the export's paragraphs, a table cell's lines and a sentence over a page break.
+- **Banded row fills are read** (`measure::snap`): a box filled as a closed path of four straight sides square to the axes
+  (`m l l l h f`, as Word's PDF writer draws a table's banded rows) is a filled box as `re` draws one. The sample report's light-blue
+  bands: 0 fills on its table pages before, 20 on one now; its Word file shades 158 cells.
+- **The exports are set in the PDF's typefaces** (`fonts::pdf::family_within`, `edit::page_font_families`): each block's family
+  — the embedded font's own name, else its descriptor's `/FontFamily`, else its PostScript name without the subset tag and style.
+  Word: the document's font is the body text's (`docDefaults`) and each run carries its own; PowerPoint: each run; HTML, RTF and the
+  workbook: the body text's. The sample report's Word file is set in Carlito (Word and LibreOffice used a serif before).
+- **A row the page break cut with text on both pages is one row** (`layout.rs`): the next page's first row has nothing in its
+  first column where every other row of the table has, so its cells' text goes on in the cut row's (the report's C-010). A table
+  with rows of its own whose first column is empty (a bill's notes) keeps the row. The report's tables: 87 of 87 rows, 100% of
+  cells (99% before).
+- **A workbook of a scan's OCR layer** says its figures are OCR's reading (`ocr_pages`; counted, to check against the page) and
+  does not point to `decimal` for them.
+- **The lines OCR leaves out as scan noise are named**: each page of `ocr`'s answer lists them (`left_out_as_noise`, their text
+  when the document allows copying), and the warning names the first page.
+- Scores on the samples after all of it: the report 100% (99%), the fitted bill 100%, the split bill 66%, the fitted milestones
+  69%, the lookahead 100% (unchanged). Tests: `exported_paragraphs_end_at_a_written_break_and_keep_a_line_end_hyphen`,
+  `a_box_drawn_with_lines_is_a_filled_box`, `the_exports_are_set_in_the_pdfs_typefaces`, `a_postscript_name_gives_its_family`,
+  `a_row_the_break_cut_with_text_on_both_pages_is_one_row`, `a_line_end_hyphen_runs_on_and_a_dash_does_not`,
+  `specks_left_out_are_named`, and the workbook note in the WHIQ scanned-pages test.

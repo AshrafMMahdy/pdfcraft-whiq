@@ -18,6 +18,9 @@ pub struct Block {
     /// which `text` leaves out. A block that continues this one on its line is a run of the same
     /// paragraph, and these say whether a space separates them (#4158).
     pub space_around: [bool; 2],
+    /// WHIQ (item 79.6): the typeface's family as the PDF names it ("Carlito" for "ABCDEF+Carlito-Bold": the subset prefix and
+    /// the style dropped); empty when the PDF names none. The writers that set a typeface set this one.
+    pub font: String,
 }
 
 /// An image of a page.
@@ -155,6 +158,20 @@ pub(crate) fn count_lookup_steps(_n: usize) {
 }
 
 /// The body text size: the size most of the document's characters are set in.
+/// WHIQ (item 79.6): the typeface family most of the pages' text is set in (by characters; the first seen of equals), the body
+/// text's; empty when no block names one.
+pub(crate) fn body_font(pages: &[Page]) -> String {
+    let mut by: Vec<(&str, usize)> = Vec::new();
+    for b in pages.iter().flat_map(|p| &p.blocks).filter(|b| !b.font.is_empty()) {
+        match by.iter_mut().find(|e| e.0 == b.font) {
+            Some(e) => e.1 = e.1.saturating_add(b.text.len()),
+            None => by.push((&b.font, b.text.len())),
+        }
+    }
+    let most = by.iter().map(|e| e.1).max().unwrap_or(0);
+    by.into_iter().find(|e| e.1 == most).map(|e| e.0.to_string()).unwrap_or_default()
+}
+
 pub(crate) fn body_size(pages: &[Page]) -> f64 {
     // Sizes in first-seen order (which breaks ties), and where each one is in it.
     let mut by: Vec<(i64, usize)> = Vec::new();
@@ -375,6 +392,13 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
 /// presentation forms).
 fn right_to_left(c: char) -> bool {
     matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}')
+}
+
+/// Whether a line that ends `text` runs on into the next without a space: it ends in a hyphen after a letter or a digit
+/// ("on-" "demand" is "on-demand"); a dash after a space ("HIGH -") is a word of its own, and a space follows it.
+pub fn hyphen_runs_on(text: &str) -> bool {
+    let mut cs = text.chars().rev();
+    cs.next() == Some('-') && cs.next().is_some_and(char::is_alphanumeric)
 }
 
 /// Whether text reads right to left: more of its letters Arabic or Hebrew than not, as the
@@ -894,11 +918,7 @@ fn cell_text(words: &[Word], ws: &[usize]) -> String {
         if line.is_empty() {
             continue;
         }
-        let runs_on = {
-            let mut cs = out.chars().rev();
-            cs.next() == Some('-') && cs.next().is_some_and(char::is_alphanumeric)
-        };
-        if !out.is_empty() && !runs_on {
+        if !out.is_empty() && !hyphen_runs_on(&out) {
             out.push(' ');
         }
         out.push_str(&line);
@@ -1265,13 +1285,41 @@ fn items_from<'a>(pages: &'a [Page], mut found: Vec<(Vec<Table>, Vec<bool>)>, ru
                         && a.iter().any(|x| !x.text.is_empty())
                         && b.iter().any(|y| !y.text.is_empty())
                 };
+                let mut rows: Vec<Vec<Cell>> = rows.collect();
+                // WHIQ (item 79.6): a row the break cut with text on both pages (a cell's lines go on over the page): this page's
+                // first row has no text in its first column, where every other row of the table has — its text goes on in the
+                // cut row's cells ("10% on-demand guarantee (€3.98M) +" / "2% warranty guarantee")
+                let keyed = |r: &[Cell]| r.first().is_some_and(|c| !c.text.trim().is_empty());
+                let goes_on = |a: &[Cell], b: &[Cell]| {
+                    a.len() == b.len()
+                        && a.iter().zip(b).all(|(x, y)| x.span == y.span)
+                        && keyed(a)
+                        && !keyed(b)
+                        && b.iter().any(|y| !y.text.trim().is_empty())
+                };
+                let body_keyed = table.rows.iter().skip(table.header_rows).all(|r| keyed(r)) && rows.iter().skip(1).all(|r| keyed(r));
                 if let Some(last) = table.rows.last_mut()
-                    && rows.peek().is_some_and(|r| halves(last, r))
-                    && let Some(rest) = rows.next()
+                    && let Some(first) = rows.first()
                 {
-                    for (cell, other) in last.iter_mut().zip(rest) {
-                        if cell.text.is_empty() {
-                            *cell = Cell { fill: cell.fill.or(other.fill), ..other };
+                    if halves(last, first) {
+                        for (cell, other) in last.iter_mut().zip(rows.remove(0)) {
+                            if cell.text.is_empty() {
+                                *cell = Cell { fill: cell.fill.or(other.fill), ..other };
+                            }
+                        }
+                    } else if body_keyed && goes_on(last, first) {
+                        for (cell, other) in last.iter_mut().zip(rows.remove(0)) {
+                            match (cell.text.trim().is_empty(), other.text.trim().is_empty()) {
+                                (_, true) => {}
+                                (true, false) => *cell = Cell { fill: cell.fill.or(other.fill), ..other },
+                                (false, false) => {
+                                    // as a cell's lines run on: with a space, or straight on after a line-end hyphen
+                                    if !hyphen_runs_on(&cell.text) && !cell.text.ends_with(char::is_whitespace) {
+                                        cell.text.push(' ');
+                                    }
+                                    cell.text.push_str(other.text.trim_start());
+                                }
+                            }
                         }
                     }
                 }
@@ -1282,7 +1330,7 @@ fn items_from<'a>(pages: &'a [Page], mut found: Vec<(Vec<Table>, Vec<bool>)>, ru
             {
                 // WHIQ (item 79): a sentence the page break cut is one paragraph, as in the flowing text of Acrobat's export: the
                 // page ends inside a sentence and the next page goes on in lower case
-                let hyphen = a.last().is_some_and(|r| r.text.trim_end().ends_with('-'));
+                let hyphen = a.last().is_some_and(|r| hyphen_runs_on(r.text.trim_end()));
                 if let Some(last) = a.last_mut()
                     && !hyphen
                     && !last.text.ends_with(char::is_whitespace)

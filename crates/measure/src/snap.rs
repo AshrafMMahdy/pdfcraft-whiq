@@ -9,10 +9,33 @@ const MAX_SEGMENTS: usize = 20_000;
 /// Endpoints and midpoints together, across the whole page.
 const MAX_TARGETS: usize = 2 * MAX_SEGMENTS;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
+/// WHIQ (item 79.6): a subpath of straight lines (its corners in user space, as drawn) that is a box square to the axes — four
+/// corners, or five with the last back on the first, each side level or upright in turn — as `[x0, y0, x1, y1]`, and the way it
+/// turns (as `re`'s box is told apart from a ring's hole).
+fn square_box(corners: &[Point]) -> Option<([f64; 4], bool)> {
+    let c = match corners {
+        [a, b, c, d, e] if a == e => [*a, *b, *c, *d],
+        [a, b, c, d] => [*a, *b, *c, *d],
+        _ => return None,
+    };
+    let level = |p: Point, q: Point| p[1] == q[1] && p[0] != q[0];
+    let upright = |p: Point, q: Point| p[0] == q[0] && p[1] != q[1];
+    let sides = [(c[0], c[1]), (c[1], c[2]), (c[2], c[3]), (c[3], c[0])];
+    let square =
+        (level(sides[0].0, sides[0].1) && upright(sides[1].0, sides[1].1) && level(sides[2].0, sides[2].1) && upright(sides[3].0, sides[3].1))
+            || (upright(sides[0].0, sides[0].1) && level(sides[1].0, sides[1].1) && upright(sides[2].0, sides[2].1) && level(sides[3].0, sides[3].1));
+    if !square || !c.iter().flatten().all(|v| v.is_finite()) {
+        return None;
+    }
+    let turn = (c[1][0] - c[0][0]) * (c[2][1] - c[0][1]) - (c[1][1] - c[0][1]) * (c[2][0] - c[0][0]) > 0.0;
+    Some(([c[0][0].min(c[2][0]), c[0][1].min(c[2][1]), c[0][0].max(c[2][0]), c[0][1].max(c[2][1])], turn))
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Geometry {
     pub segments: Vec<[Point; 2]>,
-    /// WHIQ (item 75): the rectangles (`re`) the page fills, as `[x0, y0, x1, y1]` in user space,
+    /// WHIQ (item 75): the rectangles the page fills (`re`, or a closed path of four straight sides square to the axes, item
+    /// 79.6), as `[x0, y0, x1, y1]` in user space,
     /// with their fill colour as sRGB in 0..=1: the export gives a table's cells their fill. Only a
     /// colour set in DeviceGray, DeviceRGB or DeviceCMYK is read (a fill in another colour space is
     /// left out, its colour unknown); a rectangle turned off the axes is left out, and so is a ring
@@ -275,6 +298,9 @@ impl Walker<'_> {
         let (mut fill, mut space) = initial_fill;
         let mut fills_stack: Vec<(Option<[f64; 3]>, Space)> = Vec::new();
         let mut boxes: Vec<([f64; 4], bool)> = Vec::new();
+        // WHIQ (item 79.6): the corners of the subpath being drawn while it is straight lines only (a box drawn `m l l l h`, as
+        // a report writer draws a table's banded rows, is a box as `re` draws it); none after a curve
+        let mut corners: Option<Vec<Point>> = None;
         let mut start = None;
         let mut current = None;
         let mut closures = Vec::new();
@@ -319,6 +345,8 @@ impl Walker<'_> {
                             break;
                         }
                         let p = point(matrix, x, y);
+                        boxes.extend(corners.take().and_then(|c| square_box(&c)));
+                        corners = Some(vec![p]);
                         current = Some(p);
                         start = Some(p);
                     }
@@ -327,10 +355,14 @@ impl Walker<'_> {
                     if let (Some(a), Some([x, y])) = (current, op.nums::<2>()) {
                         let b = point(matrix, x, y);
                         path.edge(a, b);
+                        if let Some(c) = corners.as_mut() {
+                            c.push(b);
+                        }
                         current = Some(b);
                     }
                 }
                 "c" | "v" | "y" => {
+                    corners = None;
                     if let Some(a) = current {
                         let curve = match String::from_utf8_lossy(&op.op).as_ref() {
                             "c" => op
@@ -387,6 +419,7 @@ impl Walker<'_> {
                     };
                 }
                 "re" => {
+                    boxes.extend(corners.take().and_then(|c| square_box(&c)));
                     if let Some([x, y, w, h]) = op.nums::<4>() {
                         // the box on the page, when the matrix keeps it square to the axes
                         let (a, c) = (point(matrix, x, y), point(matrix, x + w, y + h));
@@ -413,6 +446,7 @@ impl Walker<'_> {
                     }
                 }
                 "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
+                    boxes.extend(corners.take().and_then(|c| square_box(&c)));
                     let paint = String::from_utf8_lossy(&op.op);
                     if paint != "S" && paint != "s" {
                         if let Some(colour) = fill.filter(|c| c.iter().all(|v| v.is_finite())) {
@@ -462,6 +496,7 @@ impl Walker<'_> {
                     start = None;
                 }
                 "n" => {
+                    corners = None;
                     boxes.clear();
                     self.geometry.truncated |= path.truncated;
                     path = Geometry::default();
