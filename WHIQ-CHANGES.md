@@ -611,10 +611,13 @@ words. Acrobat straightens such a page with Enhance Scans ▸ Deskew, which writ
 - **`deskew` (execute; the automation tool `page_deskew`)**: each listed page (default all), a scan, becomes its picture turned by
   `degrees` about the page's centre — clockwise as shown, counter-clockwise when negative — read at the scan's own resolution (at
   most 600 dpi), blended from the four pixels around each point (`camera::turn`); the page keeps its size, so what turns past the
-  edge is cut off by it and a corner the picture leaves is white. One undoable step through Replace Pages, as Enhance ▸ Camera
-  image (the two now share the page's reading and the picture's encoding: `page_picture`, `picture_pdf`), so comments, links and
-  bookmarks stay. A page that is not a scan is refused in words (turning it would make its text a picture); text recognised on a
-  page before goes with its old picture, and the answer says so with the way to have it again.
+  edge is cut off by it and a corner the picture leaves is white. Through Replace Pages, as Enhance ▸ Camera image (the two now
+  share the page's reading and the picture's encoding: `page_picture`, `picture_pdf`) and as Acrobat's: comments, links and
+  bookmarks stay where they are, not turned with the picture (on a page shown turned by /Rotate they can land off their content;
+  the description says so). Each page is its own undoable step, made and applied in turn, so a long scan's pictures are never
+  held at once (the blind review: all of them were, before one batch); a page that fails after others were straightened names
+  them. A page that is not a scan is refused in words (turning it would make its text a picture); text recognised on a page
+  before goes with its old picture, and the answer says so with the way to have it again.
 - First built as a turn of the page's content (a `cm`): the renderer draws a picture without `/Interpolate` by its nearest pixel,
   as the PDF asks, so the turned lines came out as steps and the bordered-table reader lost them. A new picture, as Acrobat's, has
   none of that.

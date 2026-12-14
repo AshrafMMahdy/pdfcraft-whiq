@@ -174,9 +174,11 @@ impl Session {
     /// Enhance Scans ▸ Deskew (Acrobat): each of `pages` (0-based) of document `id`, a scan, becomes its picture turned by
     /// `degrees` about the page's centre — clockwise as the page is shown, counter-clockwise when negative — read at the scan's
     /// own resolution (at most 600 dpi), the page keeping its size: what turns past the edge is cut off by it, and a corner the
-    /// picture leaves is white. One undoable step, through Replace Pages, so the pages' comments, links and bookmarks stay; a text
-    /// layer recognised on a page before goes with its old picture. A page that is not a scan (pictures cover less than half of
-    /// it) is refused: turning it would make its text a picture. Every page is checked before any is changed.
+    /// picture leaves is white. Through Replace Pages, as Acrobat's: the pages' comments, links and bookmarks stay where they
+    /// are, not turned with the picture; a text layer recognised on a page before goes with its old picture. A page that is not
+    /// a scan (pictures cover less than half of it) is refused: turning it would make its text a picture. Every page is checked
+    /// before any is changed; then each page is one undoable step, made and applied in turn (a whole long scan's pictures are
+    /// never held at once). A page that fails after others were straightened says which were.
     pub fn deskew_pages(&mut self, id: DocId, pages: &[usize], degrees: f64) -> Result<(), EditError> {
         if !degrees.is_finite() || degrees == 0.0 {
             return Err(EditError::Invalid(format!(
@@ -193,21 +195,33 @@ impl Session {
                 )));
             }
         }
-        let mut edits = Vec::with_capacity(pages.len());
-        for &p in pages {
-            let (shot, k, _) = self.page_picture(id, p)?;
-            let out = turn(&shot.rgba, shot.width, shot.height, degrees).map_err(EditError::Invalid)?;
-            let grey = out.rgb.as_chunks::<3>().0.iter().all(|[r, g, b]| r == g && g == b);
-            let pixels = if grey {
-                crate::camera_clean::Pixels::Grey(out.rgb.as_chunks::<3>().0.iter().map(|[r, ..]| *r).collect())
-            } else {
-                crate::camera_clean::Pixels::Rgb(out.rgb)
-            };
-            let bytes = self.picture_pdf(&pixels, crate::camera_clean::Look::Original, out.width, out.height, k)?;
-            edits.push(Edit::ReplacePages { pages: vec![p], name: "deskew.pdf".into(), bytes, src_pages: vec![0] });
+        for (done, &p) in pages.iter().enumerate() {
+            self.deskew_page(id, p, degrees).map_err(|e| match done {
+                0 => e,
+                _ => EditError::Invalid(format!(
+                    "page {} could not be straightened ({e}); the pages before it ({}) were, each its own undoable step",
+                    p + 1,
+                    pages[..done].iter().map(|q| (q + 1).to_string()).collect::<Vec<_>>().join(", ")
+                )),
+            })?;
         }
-        let label = if pages.len() == 1 { "Deskew page" } else { "Deskew pages" };
-        self.apply(id, Edit::Batch { label: label.into(), edits })
+        Ok(())
+    }
+
+    /// One page of [`Session::deskew_pages`], checked already: its picture turned, encoded and put in its place.
+    fn deskew_page(&mut self, id: DocId, page: usize, degrees: f64) -> Result<(), EditError> {
+        let (shot, k, _) = self.page_picture(id, page)?;
+        let out = turn(&shot.rgba, shot.width, shot.height, degrees).map_err(EditError::Invalid)?;
+        drop(shot);
+        let grey = out.rgb.as_chunks::<3>().0.iter().all(|[r, g, b]| r == g && g == b);
+        let pixels = if grey {
+            crate::camera_clean::Pixels::Grey(out.rgb.as_chunks::<3>().0.iter().map(|[r, ..]| *r).collect())
+        } else {
+            crate::camera_clean::Pixels::Rgb(out.rgb)
+        };
+        let bytes = self.picture_pdf(&pixels, crate::camera_clean::Look::Original, out.width, out.height, k)?;
+        let replace = Edit::ReplacePages { pages: vec![page], name: "deskew.pdf".into(), bytes, src_pages: vec![0] };
+        self.apply(id, Edit::Batch { label: "Deskew page".into(), edits: vec![replace] })
     }
 
     /// Page `page` of document `id` rendered as Enhance reads it: at its picture's own resolution (at most 600 dpi; 300 dpi for
