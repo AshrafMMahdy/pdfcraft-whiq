@@ -72,6 +72,10 @@ pub struct Page {
 }
 
 /// The export's rule for upright text (as a page's turned text is told apart for the layout): within a tenth of a degree of level.
+// AGREED LIMIT (owner, 2026-12-14): 0.1° — text within it of level is upright; text turned further stays out of tables and makes
+// the Word export lay its page out as fixed text boxes — why: a line between level text and text turned on purpose (a watermark,
+// a stamp); the platform straightens every scan it reads before its words are laid out (item 79.10), so the rule meets turned
+// text and text layers other tools wrote slightly tilted — arbitrary by agreement ("keep 0.1° and mark it agreed").
 pub(crate) fn upright(rotation: f64) -> bool {
     rotation.abs() <= 0.1
 }
