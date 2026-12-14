@@ -10,9 +10,10 @@
 //!   separators), and the band's edge, where its dark meets the light, is a line too. Features are
 //!   told from their ground by Otsu's split of the top-hat, taken twice (the second, among the lower values, keeps a light grey
 //!   border beside black text).
-//! - A piece of a line is a straight run longer than the tallest word on the page (no letter's stroke is), so a line set a
-//!   little askew, which prints as steps, is still found as its steps. Pieces that touch row to row (column to column) are one
-//!   line; a line is longer than the widest word (no word is) and thinner than the words' middle height.
+//! - A piece of a line is a straight run longer than the tallest word in its rows (no letter's stroke is longer than its word
+//!   is tall; the page's tallest where no word lies there), so a line set a little askew, which prints as steps, is still found
+//!   as its steps. Pieces that touch row to row (column to column) are one line; a level line is longer than the widest word in
+//!   its columns (a plumb one the tallest in its rows) and thinner than the words' middle height.
 //! - The page's tilt is the middle slope of its lines; the lines are turned level by it, and [`Straight`] turns the words the
 //!   same way, so words and lines meet as they were printed.
 
@@ -104,12 +105,22 @@ pub fn scan_lines(rgba: &[u8], width: usize, height: usize, scale: f64, page_hei
     if words.is_empty() || width == 0 || height == 0 || rgba.len() < width.saturating_mul(height).saturating_mul(4) || !(scale > 0.0) {
         return none;
     }
-    // the words' measures, in pixels
-    let widest = words.iter().map(|w| w[2] - w[0]).fold(0.0, f64::max) * scale;
-    let tallest = words.iter().map(|w| w[3] - w[1]).fold(0.0, f64::max) * scale;
-    let mut heights: Vec<f64> = words.iter().map(|w| (w[3] - w[1]) * scale).collect();
+    // the words' boxes and measures, in pixels (y down)
+    let boxes: Vec<[f64; 4]> =
+        words.iter().map(|w| [w[0] * scale, (page_height - w[3]) * scale, w[2] * scale, (page_height - w[1]) * scale]).collect();
+    let widest = boxes.iter().map(|b| b[2] - b[0]).fold(0.0, f64::max);
+    let tallest = boxes.iter().map(|b| b[3] - b[1]).fold(0.0, f64::max);
+    let narrowest = boxes.iter().map(|b| b[2] - b[0]).fold(f64::INFINITY, f64::min);
+    let shortest = boxes.iter().map(|b| b[3] - b[1]).fold(f64::INFINITY, f64::min);
+    let mut heights: Vec<f64> = boxes.iter().map(|b| b[3] - b[1]).collect();
     heights.sort_by(f64::total_cmp);
     let middle_height = heights[heights.len() / 2];
+    // what a run must outgrow to be a line: no letter's stroke is longer than its own word is tall (wide), so a plumb run is
+    // measured against the tallest word in its rows, a level one against the widest word in its columns (a header band's
+    // separators are longer than its words but may be shorter than the page's title); where no word lies there, against the
+    // page's tallest (widest) word
+    let plumb_bar = |from: f64, to: f64| boxes.iter().filter(|b| b[1] < to && b[3] > from).map(|b| b[3] - b[1]).reduce(f64::max).unwrap_or(tallest);
+    let level_bar = |from: f64, to: f64| boxes.iter().filter(|b| b[0] < to && b[2] > from).map(|b| b[2] - b[0]).reduce(f64::max).unwrap_or(widest);
     // grey levels (Rec. 601 luma); ink against paper
     let grey: Vec<u8> = rgba
         .chunks_exact(4)
@@ -157,10 +168,13 @@ pub fn scan_lines(rgba: &[u8], width: usize, height: usize, scale: f64, page_hei
         let i = y * width + x;
         dark(i) && ((x + 1 < width && !dark(i + 1)) || (x > 0 && !dark(i - 1)))
     };
-    let rows = runs(height, width, tallest, |y, x| feature[y * width + x] || edge_level(x, y));
-    let cols = runs(width, height, tallest, |x, y| feature[y * width + x] || edge_plumb(x, y));
-    let level: Vec<Found> = lines_of(&rows).into_iter().filter(|f| f.to - f.from > widest && f.thick < middle_height).collect();
-    let plumb: Vec<Found> = lines_of(&cols).into_iter().filter(|f| f.to - f.from > tallest && f.thick < middle_height).collect();
+    // the runs no word could outgrow first (the shortest bar there is), then each against its own
+    let mut rows = runs(height, width, narrowest, |y, x| feature[y * width + x] || edge_level(x, y));
+    rows.retain(|p| (p.to - p.from) as f64 > level_bar(p.from as f64, p.to as f64));
+    let mut cols = runs(width, height, shortest, |x, y| feature[y * width + x] || edge_plumb(x, y));
+    cols.retain(|p| (p.to - p.from) as f64 > plumb_bar(p.from as f64, p.to as f64));
+    let level: Vec<Found> = lines_of(&rows).into_iter().filter(|f| f.to - f.from > level_bar(f.from, f.to) && f.thick < middle_height).collect();
+    let plumb: Vec<Found> = lines_of(&cols).into_iter().filter(|f| f.to - f.from > plumb_bar(f.from, f.to) && f.thick < middle_height).collect();
     if level.is_empty() && plumb.is_empty() {
         return none;
     }
@@ -478,6 +492,23 @@ mod tests {
         let found = scan_lines(&px, 600, 400, 2.0, 200.0, &words());
         assert!(near(&level_ys(&found), &ROWS), "{:?}", level_ys(&found));
         assert!(near(&plumb_xs(&found), &COLS), "{:?}", plumb_xs(&found));
+    }
+
+    #[test]
+    fn a_dark_header_bands_light_separators_are_lines_beside_a_taller_title() {
+        // the grid's first row a dark band, its borders light grey (so the band's light bottom border is a step no top-hat
+        // sees, and the separators break there), the page's title 45 pt tall: taller than the 30 pt band
+        let px = page(&COLS, &ROWS, 200, 0.0, &|u, v| (v >= 40.0 && v < 100.0 && u >= 40.0 && u < 520.0).then_some(40));
+        let mut ws = words();
+        ws.push([30.0, 5.0, 250.0, 50.0]);
+        let found = scan_lines(&px, 600, 400, 2.0, 200.0, &ws);
+        // every column's line runs through the band (35 pt from the top) and through the rows under it (100 pt)
+        for c in COLS {
+            for at in [165.0, 100.0] {
+                let through = found.rules.iter().any(|r| r[0] == r[2] && (r[0] - c).abs() <= 1.0 && r[1] < at && r[3] > at);
+                assert!(through, "no line at {c} through {at}: {:?}", found.rules);
+            }
+        }
     }
 
     #[test]
