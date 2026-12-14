@@ -218,7 +218,7 @@ impl crate::Document {
     }
 
     fn export_pages_of(&self, which: impl Iterator<Item = usize>, images: bool, image_budget: usize) -> (Vec<pdfcraft_export::Page>, Vec<usize>) {
-        let (pages, truncated, _) = self.export_pages_read(which, images, image_budget, false);
+        let (pages, truncated, _, _) = self.export_pages_read(which, images, image_budget, false);
         (pages, truncated)
     }
 
@@ -230,8 +230,8 @@ impl crate::Document {
         images: bool,
         image_budget: usize,
         scans: bool,
-    ) -> (Vec<pdfcraft_export::Page>, Vec<usize>, Vec<usize>) {
-        let Some(cos) = self.editor.as_ref().map(|e| &e.cos) else { return (Vec::new(), Vec::new(), Vec::new()) };
+    ) -> (Vec<pdfcraft_export::Page>, Vec<usize>, Vec<usize>, Vec<usize>) {
+        let Some(cos) = self.editor.as_ref().map(|e| &e.cos) else { return (Vec::new(), Vec::new(), Vec::new(), Vec::new()) };
         let mut truncated = Vec::new();
         // Each image object is encoded once and shared by every place that draws it.
         let mut encoded: HashMap<ObjRef, PreparedImage> = HashMap::new();
@@ -240,6 +240,8 @@ impl crate::Document {
         // picture could not be rendered (their tables are read from the text layout)
         let mut scan: Option<Option<pdfcraft_render::PageRenderer>> = None;
         let mut lines_unread: Vec<usize> = Vec::new();
+        // WHIQ (item 79.6): the pages whose text is a scan's OCR layer (their figures are OCR's reading)
+        let mut ocr_pages: Vec<usize> = Vec::new();
         // WHIQ (item 79): the document's own headings, each page's titles and their levels: its heading tags (H1 to H6) when it is
         // tagged with them, as Acrobat's export reads a tagged PDF; otherwise its outline (bookmarks), each at its depth. A document
         // with neither has its headings judged from the type sizes.
@@ -278,6 +280,9 @@ impl crate::Document {
                 let forms_unread = reading.truncated;
                 // an OCR layer over a picture (a searchable scan): its table lines are in the picture
                 let ocr_layer = reading.blocks.iter().any(|b| b.invisible);
+                if ocr_layer {
+                    ocr_pages.push(i);
+                }
                 // each line's angle, as its block's (a watermark's words are turned), and whether it is an OCR layer's
                 let mut turn = vec![0.0f64; lines.len()];
                 let mut invisible = vec![false; lines.len()];
@@ -295,20 +300,25 @@ impl crate::Document {
                     .blocks
                     .into_iter()
                     .filter(|b| !b.text.trim().is_empty())
-                    .map(|b| {
+                    .flat_map(|b| {
                         let f = b.base_font.to_ascii_lowercase();
-                        // `text` is trimmed; the editor text keeps the source's own spaces.
-                        let space_around = [b.editor_text.starts_with(char::is_whitespace), b.editor_text.ends_with(char::is_whitespace)];
-                        pdfcraft_export::Block {
-                            space_around,
-                            text: b.text,
-                            rect: visible_rect(b.rect),
-                            size: b.size * unit,
-                            bold: f.contains("bold") || f.contains("black") || f.contains("heavy"),
-                            italic: f.contains("italic") || f.contains("oblique"),
-                            color: b.color,
-                            rotation: turned(b.rotation - f64::from(info.rotation)),
-                        }
+                        let (bold, italic) =
+                            (f.contains("bold") || f.contains("black") || f.contains("heavy"), f.contains("italic") || f.contains("oblique"));
+                        let (size, rotation) = (b.size * unit, turned(b.rotation - f64::from(info.rotation)));
+                        // WHIQ (item 79.6): a paragraph ends where its writer broke a line on purpose
+                        written_paragraphs(&b, &lines)
+                            .into_iter()
+                            .map(|(text, rect, space_around)| pdfcraft_export::Block {
+                                space_around,
+                                text,
+                                rect: visible_rect(rect),
+                                size,
+                                bold,
+                                italic,
+                                color: b.color,
+                                rotation,
+                            })
+                            .collect::<Vec<_>>()
                     })
                     .collect();
                 let placed = if images { pdfcraft_edit::reading_images(cos, i).unwrap_or_default() } else { Vec::new() };
@@ -424,7 +434,7 @@ impl crate::Document {
                 }
             })
             .collect();
-        (pages, truncated, lines_unread)
+        (pages, truncated, lines_unread, ocr_pages)
     }
 
     /// WHIQ (item 75): page `i` rendered as OCR reads it (its scan's own resolution, at most OCR's), for the lines its picture
@@ -467,7 +477,7 @@ impl crate::Document {
         // RTF and Markdown leave pictures out.
         let images = !matches!(format, OfficeFormat::Rtf | OfficeFormat::Markdown);
         let all = self.info.pages.len();
-        let (pages, truncated_pages, lines_unread) = match pages {
+        let (pages, truncated_pages, lines_unread, _) = match pages {
             None => self.export_pages_read(0..all, images, MAX_EXPORT_IMAGE_BYTES, true),
             Some(list) => self.export_pages_read(list.iter().copied().filter(|&p| p < all), images, MAX_EXPORT_IMAGE_BYTES, true),
         };
@@ -523,6 +533,8 @@ pub struct WorkbookExport {
     pub running_lines: Vec<String>,
     /// The pictures on the exported pages: a workbook holds none.
     pub pictures_left_out: usize,
+    /// WHIQ (item 79.6): the exported pages (0-based) whose text is a scan's OCR layer: their figures are OCR's reading.
+    pub ocr_pages: Vec<usize>,
 }
 
 impl crate::Document {
@@ -531,7 +543,7 @@ impl crate::Document {
     /// figures are read with (`None`: the one the document's own figures show). Pictures are not part of a workbook.
     pub fn export_workbook_pages(&self, pages: Option<&[usize]>, sheets: pdfcraft_export::Sheets, decimal: Option<char>) -> WorkbookExport {
         let all = self.info.pages.len();
-        let (pages, truncated_pages, lines_unread) = match pages {
+        let (pages, truncated_pages, lines_unread, ocr_pages) = match pages {
             None => self.export_pages_read(0..all, false, MAX_EXPORT_IMAGE_BYTES, true),
             Some(list) => self.export_pages_read(list.iter().copied().filter(|&p| p < all), false, MAX_EXPORT_IMAGE_BYTES, true),
         };
@@ -544,12 +556,73 @@ impl crate::Document {
             lines_unread,
             running_lines,
             pictures_left_out,
+            ocr_pages,
         }
     }
 }
 
 /// WHIQ (item 75): an angle in degrees as the turn it is, in (-180, 180] (text on a page shown turned by 270° is upright at 0,
 /// not at -360).
+/// WHIQ (item 79.6): a reading block as the paragraphs its writer made — each one's text, its box (user space) and whether the
+/// source had a word space before and after it. A row the next row's first word would have fitted on, with a word space, was broken
+/// on purpose ("Prepared for: …" / "Date: …" / "Contract: …"), so a paragraph ends after it; the rows of a wrapped paragraph run on
+/// (a row that ends in a hyphen always does). The block's own width is the measure: the rows' widest. Upright blocks only: a
+/// turned block keeps its rows together.
+fn written_paragraphs(b: &pdfcraft_edit::TextBlock, lines: &[pdfcraft_edit::TextLine]) -> Vec<(String, [f64; 4], [bool; 2])> {
+    let whole = || vec![(b.text.clone(), b.rect, [b.editor_text.starts_with(char::is_whitespace), b.editor_text.ends_with(char::is_whitespace)])];
+    let texts: Vec<&str> = b.row_texts.iter().map(String::as_str).collect();
+    if b.rows.len() < 2 || texts.len() != b.rows.len() || b.rotation.abs() > 0.1 {
+        return whole();
+    }
+    let rows: Vec<Vec<&pdfcraft_edit::TextLine>> = b.rows.iter().map(|r| r.iter().filter_map(|&i| lines.get(i)).collect()).collect();
+    if rows.iter().any(Vec::is_empty) {
+        return whole();
+    }
+    let span = |r: &[&pdfcraft_edit::TextLine]| r.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |s, l| [s[0].min(l.rect[0]), s[1].max(l.rect[2])]);
+    let (left, right) = rows.iter().map(|r| span(r)).fold((f64::INFINITY, f64::NEG_INFINITY), |(a, z), s| (a.min(s[0]), z.max(s[1])));
+    let rtl = pdfcraft_export::reads_right_to_left(texts.iter().copied());
+    let mut breaks = Vec::new();
+    for k in 0..rows.len() - 1 {
+        if texts[k].trim_end().ends_with('-') {
+            continue;
+        }
+        // the next row's first word as read: its leftmost word box (its rightmost, right to left)
+        let inks = rows[k + 1].iter().flat_map(|l| l.ink.iter());
+        let first = if rtl { inks.max_by(|a, c| a[2].total_cmp(&c[2])) } else { inks.min_by(|a, c| a[0].total_cmp(&c[0])) };
+        let Some(first) = first else { continue };
+        let row = span(&rows[k]);
+        let free = if rtl { row[0] - left } else { right - row[1] };
+        // a word space: a quarter of the type size (most fonts' space is 0.25–0.28 em)
+        let space = rows[k].iter().map(|l| l.size).fold(0.0, f64::max) * 0.25;
+        if free > (first[2] - first[0]) + space {
+            breaks.push(k);
+        }
+    }
+    if breaks.is_empty() {
+        return whole();
+    }
+    let mut out = Vec::new();
+    let mut start = 0;
+    for end in breaks.into_iter().chain([rows.len() - 1]) {
+        let mut text = String::new();
+        for t in &texts[start..=end] {
+            if !text.is_empty() && !text.ends_with('-') {
+                text.push(' ');
+            }
+            text.push_str(t);
+        }
+        let rect = rows[start..=end].iter().flatten().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |r, l| {
+            [r[0].min(l.rect[0]), r[1].min(l.rect[1]), r[2].max(l.rect[2]), r[3].max(l.rect[3])]
+        });
+        // the source's own spaces around it: the editor text's, at the block's ends; none inside it (a row ends a line there)
+        let editor = b.editor_text.as_str();
+        let around = [start == 0 && editor.starts_with(char::is_whitespace), end == rows.len() - 1 && editor.ends_with(char::is_whitespace)];
+        out.push((text, rect, around));
+        start = end + 1;
+    }
+    out
+}
+
 fn turned(degrees: f64) -> f64 {
     let r = degrees.rem_euclid(360.0);
     if r > 180.0 { r - 360.0 } else { r }

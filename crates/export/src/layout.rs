@@ -380,7 +380,7 @@ fn right_to_left(c: char) -> bool {
 /// Whether text reads right to left: more of its letters Arabic or Hebrew than not, as the
 /// reading of a row judges it, so an English line that opens with an Arabic name, or an Arabic
 /// line that ends in "PDF", keeps its direction.
-pub(crate) fn reads_right_to_left<'s>(texts: impl IntoIterator<Item = &'s str>) -> bool {
+pub fn reads_right_to_left<'s>(texts: impl IntoIterator<Item = &'s str>) -> bool {
     let (rtl, other) = texts
         .into_iter()
         .flat_map(str::chars)

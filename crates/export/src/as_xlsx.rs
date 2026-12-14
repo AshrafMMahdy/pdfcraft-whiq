@@ -41,6 +41,8 @@ pub struct Workbook {
     /// Worksheets longer than a worksheet holds (Excel's 1,048,576 rows): each one's name and those of the worksheets it goes
     /// on in.
     pub continued: Vec<(String, Vec<String>)>,
+    /// WHIQ (item 79.6): the table cells whose figure became a number.
+    pub numbers: usize,
 }
 
 /// Excel's most characters in a cell (its specification's limit): a longer text goes on in the cells below, and the answer says so.
@@ -466,7 +468,10 @@ impl Builder {
     /// A table cell's value: a number when its text is a figure of the document, its text otherwise; and the number's format.
     fn value_of(&mut self, c: &Cell) -> (Value, String) {
         match figure(&c.text, self.decimal) {
-            Figure::Number(n, format) => (Value::Number(n), format),
+            Figure::Number(n, format) => {
+                self.report.numbers += 1;
+                (Value::Number(n), format)
+            }
             Figure::Either => {
                 self.report.ambiguous += 1;
                 self.report.ambiguous_first.get_or_insert_with(|| c.text.trim().to_string());

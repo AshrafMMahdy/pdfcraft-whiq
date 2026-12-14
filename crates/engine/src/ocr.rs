@@ -71,6 +71,8 @@ pub struct OcrPage {
     pub already_on_page: usize,
     /// Why the page was not read, if it was skipped.
     pub skipped: Option<String>,
+    /// The text of the lines read and left out as scan noise ([`pdfcraft_ocr::noise_rule`]).
+    pub noise: Vec<String>,
 }
 
 impl OcrPage {
@@ -134,7 +136,7 @@ impl OcrJob {
                 break;
             }
             let Some(info) = self.infos.get(page) else { continue };
-            let skip = |why: &str| OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(why.into()) };
+            let skip = |why: &str| OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(why.into()), noise: Vec::new() };
             // The boxes of the page's own text (an earlier OCR layer's included), in view space.
             let existing: Vec<[f32; 4]> = r
                 .render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() })
@@ -160,7 +162,19 @@ impl OcrJob {
         if let Some(e) = shot.error {
             return Err(e);
         }
-        let mut lines = ocr.recognize(&shot.rgba, shot.width, shot.height).map_err(|e| e.to_string())?;
+        let (mut lines, noise) = ocr.recognize_noting(&shot.rgba, shot.width, shot.height).map_err(|e| e.to_string())?;
+        if !noise.is_empty() {
+            // said once for the run, with the first page it happened on (its text is in each page's result, where the document's
+            // copy permission is kept)
+            pdfcraft_geom::limits::hit("ocr.noise", || {
+                format!(
+                    "OCR left out scan noise on a page (the first, page {}: {}): {}",
+                    page + 1,
+                    if noise.len() == 1 { "1 line".to_string() } else { format!("{} lines", noise.len()) },
+                    pdfcraft_ocr::noise_rule()
+                )
+            });
+        }
         for l in &mut lines {
             pdfcraft_ocr::even_line(&mut l.words);
         }
@@ -175,7 +189,7 @@ impl OcrJob {
         let (fresh, already): (Vec<_>, Vec<_>) =
             lines.iter().flat_map(|l| l.words_left_to_right()).partition(|w| covered(w.rect.map(|v| v / scale), existing) < ALREADY_ON_PAGE);
         let words = fresh.into_iter().map(|w| PlacedWord::place(w, to_user)).collect();
-        Ok(OcrPage { page, words, already_on_page: already.len(), skipped: None })
+        Ok(OcrPage { page, words, already_on_page: already.len(), skipped: None, noise })
     }
 
     /// The render scale (pixels per point) `page` is read at. A scan is read at its own
@@ -295,7 +309,7 @@ impl Session {
         let (fresh, already): (Vec<_>, Vec<_>) =
             lines.iter().flat_map(|l| l.words_left_to_right()).partition(|w| covered(w.rect, &existing) < ALREADY_ON_PAGE);
         let words = fresh.into_iter().map(|w| PlacedWord::place(w, to_user)).collect();
-        Ok(OcrPage { page, words, already_on_page: already.len(), skipped: None })
+        Ok(OcrPage { page, words, already_on_page: already.len(), skipped: None, noise: Vec::new() })
     }
 
     /// Recognise text on `pages` and add it, in one call (the CLI and agents use this).
@@ -418,6 +432,7 @@ mod tests {
             words: vec![PlacedWord { text: text.into(), origin: [20.0, 100.0], across: [80.0, 0.0], up: [0.0, 12.0] }],
             already_on_page: 0,
             skipped: None,
+            noise: Vec::new(),
         };
         let untitled = s.get(id).unwrap().info.title.clone();
         s.apply(id, Edit::SetInfo { key: "Title".into(), value: "Site scan".into() }).unwrap();
@@ -425,7 +440,8 @@ mod tests {
         // The words are in the document at once: a run stopped here keeps page 1.
         assert_eq!(texts(&s), ["first", "", ""]);
         // A page read with nothing on it (or skipped) adds nothing and no step.
-        let empty = OcrPage { page: 1, words: Vec::new(), already_on_page: 0, skipped: Some("the page already contains text".into()) };
+        let empty =
+            OcrPage { page: 1, words: Vec::new(), already_on_page: 0, skipped: Some("the page already contains text".into()), noise: Vec::new() };
         assert_eq!(s.apply_ocr_page(id, &empty, true).unwrap(), 0);
         assert_eq!(s.apply_ocr_page(id, &found(2, "third"), true).unwrap(), 1);
         assert_eq!(texts(&s), ["first", "", "third"]);

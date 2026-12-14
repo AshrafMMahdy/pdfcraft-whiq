@@ -824,6 +824,14 @@ fn scanned_pages_are_named_for_the_platforms_ocr_and_ocr_makes_them_searchable()
     for row in rows {
         assert!(md.contains(row), "{row} in {md}");
     }
+    // (item 79.6) into a workbook: its figures are OCR's reading, said with the page (not "send decimal")
+    let wb =
+        s.ok("execute", json!({"document": own["document"], "command": "doc_export_office", "params": {"path": "table-scan.xlsx", "sheets": "table"}}));
+    assert_eq!(wb["ocr_pages"], json!([1]), "{wb}");
+    assert!(
+        wb["notes"].to_string().contains("6 figures became numbers; the text of page 1 is a scan's OCR layer, so its figures are numbers as OCR read them"),
+        "{wb}"
+    );
     // (item 79.7) the same with the words another OCR engine read (here: where the typed table has them, scaled to the scan's
     // page, one point to a pixel of the picture)
     let given = s.ok("convert", json!({"inputs": ["table.png"], "path": "table-given.pdf"}));

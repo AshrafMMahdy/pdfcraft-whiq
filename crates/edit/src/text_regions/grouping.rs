@@ -347,6 +347,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             blocks.push(TextBlock {
                 text: String::new(),
                 editor_text: String::new(),
+                row_texts: Vec::new(),
                 reflow_text: String::new(),
                 spans: Vec::new(),
                 rect,
@@ -397,15 +398,14 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             block.invisible &= line.origin.state.render_mode == 3;
             block.lines.push(index);
         }
-        if !block.text.is_empty() {
-            if block.text.ends_with('-') {
-                block.text.pop();
-            } else {
-                block.text.push(' ');
-            }
+        // a line that ends in a hyphen runs on into the next without a space, the hyphen kept: it may belong to the word
+        // ("on-demand"; WHIQ item 79.6 — it was dropped, "ondemand")
+        if !block.text.is_empty() && !block.text.ends_with('-') {
+            block.text.push(' ');
         }
         let row_text = if rtl && ordered.len() > 1 { crate::bidi::paired_brackets(&row_text) } else { row_text };
         block.text.push_str(row_text.trim_matches(paragraph_separator));
+        block.row_texts.push(row_text.trim_matches(paragraph_separator).to_string());
         block.rect = union(block.rect, rect);
         block.rows.push(row.clone());
     }

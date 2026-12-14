@@ -5713,6 +5713,41 @@ trailer <</Root 1 0 R>>
     assert!(d.text_blocks(0).is_empty());
 }
 
+/// WHIQ (item 79.6): a paragraph ends where its writer broke a line on purpose (the next line's first word would have fitted), and
+/// runs on over a wrap; a line that ends in a hyphen runs on with the hyphen kept ("on-demand").
+#[test]
+fn exported_paragraphs_end_at_a_written_break_and_keep_a_line_end_hyphen() {
+    let lines = [
+        (760, "Prepared for: Commercial Manager"),
+        (746, "Date: 20 August 2026"),
+        (732, "Contract: AT-CON-001 Aurora Tower EPC Contract"),
+        (680, "The contractor must self-fund the mobilisation of the"),
+        (666, "precast factory orders before the first interim payment"),
+        (652, "arrives, under a ten percent on-"),
+        (638, "demand guarantee."),
+    ];
+    let ops: String = lines.iter().map(|(y, t)| format!("BT /F1 10 Tf 72 {y} Td ({t}) Tj ET\n")).collect();
+    let pdf = format!(
+        "%PDF-1.4\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj\n3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>> endobj\n4 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>> endobj\n5 0 obj <</Length {}>> stream\n{ops}endstream endobj\ntrailer <</Root 1 0 R>>\n%%EOF\n",
+        ops.len()
+    );
+    let mut s = Session::new();
+    let id = s.open("breaks.pdf", None, Arc::new(pdf.into_bytes()), None).unwrap();
+    let d = s.get(id).unwrap();
+    let blocks: Vec<String> = d.export_pages()[0].blocks.iter().map(|b| b.text.clone()).collect();
+    assert_eq!(
+        blocks,
+        [
+            "Prepared for: Commercial Manager",
+            "Date: 20 August 2026",
+            "Contract: AT-CON-001 Aurora Tower EPC Contract",
+            "The contractor must self-fund the mobilisation of the precast factory orders before the first interim payment arrives, under a ten percent on-demand guarantee.",
+        ]
+    );
+    // (the reading holds the three written lines as one block: the export ends its paragraphs)
+    assert!(d.text_blocks(0).iter().any(|b| b.text.starts_with("Prepared for: Commercial Manager Date:")), "{:?}", d.text_blocks(0));
+}
+
 /// WHIQ (item 79): the export's headings are the document's own — its heading tags when it is tagged with them, its outline
 /// (bookmarks, each at its depth) otherwise — not guessed from type sizes; a document with neither has them judged from sizes.
 #[test]

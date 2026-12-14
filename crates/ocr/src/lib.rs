@@ -204,6 +204,11 @@ impl Ocr {
 
     /// Recognise the text in an RGBA (or RGB, or grey) image, `width` × `height` pixels.
     pub fn recognize(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<Line>, OcrError> {
+        self.recognize_noting(pixels, width, height).map(|(lines, _)| lines)
+    }
+
+    /// [`Self::recognize`], and the text of the lines left out as scan noise ([`noise_rule`]), so the caller can name them.
+    pub fn recognize_noting(&self, pixels: &[u8], width: u32, height: u32) -> Result<(Vec<Line>, Vec<String>), OcrError> {
         if width == 0 || height == 0 || pixels.is_empty() {
             return Err(OcrError::EmptyImage);
         }
@@ -226,8 +231,9 @@ impl Ocr {
         let mut out: Vec<Line> =
             read.iter().zip(&before).map(|(line, before)| line.as_ref().map(|l| latin_line(l, *before)).unwrap_or_default()).collect();
         let Some(model) = &self.arabic else {
-            return Ok(out.into_iter().filter(|l| !l.words.is_empty()).collect());
+            return Ok((out.into_iter().filter(|l| !l.words.is_empty()).collect(), Vec::new()));
         };
+        let mut noise = Vec::new();
         let grey = luma(&rgb, width, height);
         let img = arabic::Grey { px: &grey, width: width as usize, height: height as usize };
         for (slot, verdict) in out.iter_mut().zip(mixed::read(model, &self.engine, &input, &img, &lines)?) {
@@ -235,56 +241,50 @@ impl Ocr {
                 mixed::Verdict::Arabic(line) => *slot = line,
                 // Read unsurely by both models and only a few characters: noise.
                 mixed::Verdict::Unsure if slot.words.iter().map(|w| w.text.chars().count()).sum::<usize>() <= mixed::NOISE_CHARS => {
-                    noise_hit();
+                    noise.push(slot.text());
                     slot.words.clear()
                 }
                 _ => {}
             }
         }
-        let mut out: Vec<Line> = drop_specks(out.into_iter().filter(|l| !l.words.is_empty()).collect());
+        let (mut out, specks) = drop_specks(out.into_iter().filter(|l| !l.words.is_empty()).collect());
+        noise.extend(specks);
         if out.iter().filter(|l| l.rtl).count() * 2 > out.len() {
             out = rtl_reading_order(out);
         }
-        Ok(out)
+        Ok((out, noise))
     }
 }
 
-/// OCR lines left out as scan noise are said, with the thresholds (item 26 rule 7: thresholds are visible).
-fn noise_hit() {
-    pdfcraft_geom::limits::hit("ocr.noise", || {
-        format!(
-            "OCR lines left out as scan noise: read unsurely by both models and of at most {} characters, or of at most 3 characters under {}% of the page's usual line height",
-            mixed::NOISE_CHARS,
-            (SPECK * 100.0).round()
-        )
-    });
+/// Which OCR lines are left out as scan noise, with the thresholds (item 26 rule 7: thresholds are visible): whoever names the lines
+/// left out says it.
+pub fn noise_rule() -> String {
+    format!(
+        "a line is left out as scan noise when both models read it unsurely and it is at most {} characters, or when it is at most 3 characters under {}% of the page's usual line height",
+        mixed::NOISE_CHARS,
+        (SPECK * 100.0).round()
+    )
 }
 
 /// Lines no taller than this share of the page's usual line are specks (noise on a scan read
 /// as a letter or two), not text.
 const SPECK: f32 = 0.45;
 
-/// The page's lines without the ones made of specks: every word in them much shorter than the
-/// page's usual word and only a few characters long.
-fn drop_specks(lines: Vec<Line>) -> Vec<Line> {
+/// The page's lines without the ones made of specks (every word in them much shorter than the page's usual word and only a few
+/// characters long), and the text of those left out.
+fn drop_specks(lines: Vec<Line>) -> (Vec<Line>, Vec<String>) {
     let mut heights: Vec<f32> = lines.iter().flat_map(|l| &l.words).map(|w| w.rect[3] - w.rect[1]).filter(|h| h.is_finite() && *h > 0.0).collect();
     if heights.len() < 8 {
-        return lines;
+        return (lines, Vec::new());
     }
     heights.sort_by(f32::total_cmp);
     let usual = heights.get(heights.len() / 2).copied().unwrap_or(0.0);
-    lines
-        .into_iter()
-        .filter(|l| {
-            let tallest = l.words.iter().map(|w| w.rect[3] - w.rect[1]).fold(0.0f32, f32::max);
-            let chars: usize = l.words.iter().map(|w| w.text.chars().count()).sum();
-            let kept = tallest >= SPECK * usual || chars > 3;
-            if !kept {
-                noise_hit();
-            }
-            kept
-        })
-        .collect()
+    let (kept, specks): (Vec<Line>, Vec<Line>) = lines.into_iter().partition(|l| {
+        let tallest = l.words.iter().map(|w| w.rect[3] - w.rect[1]).fold(0.0f32, f32::max);
+        let chars: usize = l.words.iter().map(|w| w.text.chars().count()).sum();
+        tallest >= SPECK * usual || chars > 3
+    });
+    (kept, specks.iter().map(Line::text).collect())
 }
 
 /// A right-to-left page's lines in its reading order: rows top to bottom, and the lines side by
@@ -914,5 +914,17 @@ mod tests {
         // nothing to go by: left as it was
         let mut none: Vec<Word> = Vec::new();
         even_line(&mut none);
+    }
+
+    /// WHIQ (item 79.6): the lines left out as specks are given back by their text, so the caller names them.
+    #[test]
+    fn specks_left_out_are_named() {
+        let word = |t: &str, h: f32| Word { text: t.into(), rect: [0.0, 0.0, 10.0, h] };
+        let line = |ws: Vec<Word>| Line { words: ws, rtl: false };
+        let mut lines: Vec<Line> = (0..8).map(|i| line(vec![word(&format!("word{i}"), 20.0)])).collect();
+        lines.push(line(vec![word("i:", 4.0)]));
+        let (kept, specks) = drop_specks(lines);
+        assert_eq!(kept.len(), 8);
+        assert_eq!(specks, ["i:"]);
     }
 }

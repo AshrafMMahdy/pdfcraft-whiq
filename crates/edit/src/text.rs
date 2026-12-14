@@ -162,6 +162,7 @@ mod tests {
             lines: Vec::new(),
             rows: Vec::new(),
             editor_text: text.into(),
+            row_texts: vec![text.into()],
             reflow_text: text.into(),
             spans: Vec::new(),
             invisible: false,

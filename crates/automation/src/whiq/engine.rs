@@ -1119,11 +1119,16 @@ impl Engine {
                 run.words += words;
                 run.done.push(found.page);
                 run.remaining.retain(|p| *p != found.page);
-                run.results.push(match &found.skipped {
+                let mut result = match &found.skipped {
                     Some(why) => json!({ "page": found.page + 1, "skipped": why }),
                     None if copy => json!({ "page": found.page + 1, "words": words, "already_on_page": found.already_on_page, "text": found.text() }),
                     None => json!({ "page": found.page + 1, "words": words, "already_on_page": found.already_on_page }),
-                });
+                };
+                // WHIQ (item 79.6): the lines left out as scan noise, named (their text when the document allows copying)
+                if !found.noise.is_empty() {
+                    result["left_out_as_noise"] = if copy { json!(found.noise) } else { json!(found.noise.len()) };
+                }
+                run.results.push(result);
                 if words > 0 {
                     self.publish_recovery();
                 }

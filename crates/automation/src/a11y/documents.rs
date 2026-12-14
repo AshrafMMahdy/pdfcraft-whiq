@@ -82,9 +82,30 @@ impl Automation {
             out["running_lines"] = json!(export.running_lines);
         }
         notes.extend(running_and_pictures(&export.running_lines, false, export.pictures_left_out, "a workbook"));
-        if w.ambiguous > 0 {
+        // WHIQ (item 79.6): a scan's OCR text layer: its figures are OCR's reading, and OCR mixes the separators up, so the
+        // decimal separator is no cure there — the page is
+        let ocr: Vec<usize> = export.ocr_pages.iter().map(|p| p.saturating_add(1)).collect();
+        let (ocr_n, ocr_spec) = (if ocr.len() == 1 { "page" } else { "pages" }, ocr.iter().map(usize::to_string).collect::<Vec<_>>().join(", "));
+        if !ocr.is_empty() {
+            out["ocr_pages"] = json!(ocr);
+        }
+        if !ocr.is_empty() && w.numbers > 0 {
             notes.push(format!(
-                "{} {} (such as {:?}) stayed text: the document's figures do not show whether \",\" or \".\" is its decimal separator, and {} reads either way; send decimal \".\" or \",\" to read them as numbers",
+                "{} {} became numbers; the text of {ocr_n} {ocr_spec} is a scan's OCR layer, so its figures are numbers as OCR read them (a digit or a separator may be misread): check them against the page (a total against its items catches most)",
+                w.numbers,
+                if w.numbers == 1 { "figure" } else { "figures" },
+            ));
+        }
+        if w.ambiguous > 0 {
+            let next = if ocr.is_empty() {
+                "send decimal \".\" or \",\" to read them as numbers".to_string()
+            } else {
+                format!(
+                    "the text of {ocr_n} {ocr_spec} is a scan's OCR layer, where a separator may be misread, so check them against the page (decimal reads every such figure one way)"
+                )
+            };
+            notes.push(format!(
+                "{} {} (such as {:?}) stayed text: the document's figures do not show whether \",\" or \".\" is its decimal separator, and {} reads either way; {next}",
                 w.ambiguous,
                 if w.ambiguous == 1 { "cell" } else { "cells" },
                 w.ambiguous_first.as_deref().unwrap_or(""),
