@@ -15,6 +15,11 @@ use pdfcraft_engine::DocId;
 /// A named operation: its name, the automation tool it runs, and what it is for.
 const NAMED: &[(&str, &str, &str)] = &[
     ("rotate", "page_rotate", "Rotate pages: pages (default all), degrees (multiple of 90, clockwise)."),
+    (
+        "deskew",
+        "page_deskew",
+        "Straighten scans that went through the scanner at a slant (Acrobat's Deskew): pages (default all), degrees (the turn, clockwise; negative counter-clockwise); each page becomes its picture turned about its centre, keeping its size. A page that is not a scan is refused; text recognised on a page before goes with its old picture.",
+    ),
     ("delete_pages", "page_delete", "Delete pages."),
     ("move_pages", "page_move", "Move pages so the first lands at position to."),
     (

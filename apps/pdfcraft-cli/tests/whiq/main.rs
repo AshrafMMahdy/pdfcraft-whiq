@@ -891,6 +891,33 @@ fn scanned_pages_are_named_for_the_platforms_ocr_and_ocr_makes_them_searchable()
         let bad = s.err("execute", json!({"document": given["document"], "command": "ocr", "params": params}));
         assert!(bad.to_string().contains(says), "{says}: {bad}");
     }
+    // (item 79.10) a scan laid 12° askew (the same picture turned, then scanned again): Deskew turns it level, and the words, where
+    // the level page has them, read as the table again: its lines and its words meet
+    let askew = s.ok("convert", json!({"inputs": ["table.png"], "path": "askew-src.pdf"}));
+    let turned = s.ok("execute", json!({"document": askew["document"], "command": "deskew", "params": {"degrees": 12}}));
+    assert_eq!(turned["deskewed"], json!(1), "{turned}");
+    let shot = s.ok("render", json!({"document": askew["document"], "format": "png", "dpi": 72, "out_dir": "askew"}));
+    std::fs::copy(PathBuf::from(shot["pages"][0]["path"].as_str().unwrap()), s.inp().join("askew.png")).unwrap();
+    let scan = s.ok("convert", json!({"inputs": ["askew.png"], "path": "askew.pdf"}));
+    assert!((width(&mut s, &scan["document"]) - width(&mut s, &given["document"])).abs() < 1.0, "the scan keeps the page's size");
+    let level = s.ok("execute", json!({"document": scan["document"], "command": "deskew", "params": {"pages": [1], "degrees": -12}}));
+    assert_eq!(level["deskewed"], json!(1), "{level}");
+    s.ok("execute", json!({"document": scan["document"], "command": "ocr", "params": {"words": words}}));
+    s.ok("execute", json!({"document": scan["document"], "command": "doc_export_office", "params": {"path": "askew.md"}}));
+    let md = std::fs::read_to_string(s.out().join("askew.md")).unwrap();
+    for row in rows {
+        assert!(md.contains(row), "{row} in {md}");
+    }
+    // the text recognised on a page goes with its old picture, said with the way to have it again
+    let again = s.ok("execute", json!({"document": scan["document"], "command": "deskew", "params": {"degrees": 1}}));
+    assert!(again["notes"].to_string().contains("the text on page(s) 1 went with the old picture"), "{again}");
+    // refused in words: no turn, a page the document does not have, a page that is not a scan
+    let bad = s.err("execute", json!({"document": scan["document"], "command": "deskew", "params": {"degrees": 0}}));
+    assert!(bad.to_string().contains("cannot be 0"), "{bad}");
+    let bad = s.err("execute", json!({"document": scan["document"], "command": "deskew", "params": {"pages": [4], "degrees": 3}}));
+    assert!(bad.to_string().contains("page 4 does not exist"), "{bad}");
+    let bad = s.err("execute", json!({"document": t["document"], "command": "deskew", "params": {"degrees": 3}}));
+    assert!(bad.to_string().contains("page 1 is not a scan"), "{bad}");
     // (item 79.6) the typed table and its searchable scan in one workbook: only the scan's figures are OCR's reading
     s.ok("save", json!({"document": own["document"], "path": "own-ocr.pdf"}));
     s.ok("execute", json!({"document": t["document"], "command": "insert_file", "params": {"file": "own-ocr.pdf"}}));

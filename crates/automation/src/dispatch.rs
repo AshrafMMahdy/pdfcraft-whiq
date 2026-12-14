@@ -75,6 +75,28 @@ impl Automation {
                 out["rotated"] = json!(n);
                 out
             }
+            "page_deskew" => {
+                let degrees = a.opt_num("degrees")?.ok_or_else(|| Args::missing("degrees"))?;
+                let pages = match a.opt_ints("pages")? {
+                    Some(_) => self.pages(&a, "pages")?,
+                    None => (0..self.doc(&a)?.info.pages.len()).collect(),
+                };
+                let id = self.doc(&a)?.id;
+                // a text layer recognised on a page goes with its old picture: said, with the way to have it again
+                let texts = self.page_texts(id, &pages)?;
+                let layered: Vec<usize> =
+                    pages.iter().zip(&texts).filter(|(_, t)| t.glyphs.iter().any(|g| !g.text.trim().is_empty())).map(|(p, _)| p + 1).collect();
+                self.session.deskew_pages(id, &pages, degrees).map_err(failed)?;
+                let mut out = summary(self.doc(&a)?);
+                out["deskewed"] = json!(pages.len());
+                if !layered.is_empty() {
+                    out["notes"] = json!([format!(
+                        "the text on page(s) {} went with the old picture (each page is now its straightened picture): recognise it again (ocr) to search or copy it",
+                        layered.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+                    )]);
+                }
+                out
+            }
             "page_enhance_camera" => {
                 let page = self.page(&a)?;
                 let given = a.nums::<8>("corners")?;

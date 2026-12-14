@@ -49,6 +49,20 @@ pub fn warp(rgba: &[u8], width: u32, height: u32, quad: [Point; 4]) -> Result<Wa
     let rect = [[0.0, 0.0], [ow as f64, 0.0], [ow as f64, oh as f64], [0.0, oh as f64]];
     let to_src = Homography::from_points(rect, [tl, tr, br, bl]).ok_or("the four corners must not be in a line")?;
 
+    let mut rgb = Vec::with_capacity(ow as usize * oh as usize * 3);
+    for y in 0..oh {
+        for x in 0..ow {
+            // Sample at the pixel's centre; outside the page is white.
+            let c = to_src.apply([x as f64 + 0.5, y as f64 + 0.5]).map_or([0.0; 4], |[sx, sy]| sample(rgba, w, h, sx, sy));
+            over_white(&mut rgb, c);
+        }
+    }
+    Ok(Warped { width: ow, height: oh, rgb })
+}
+
+/// The premultiplied RGBA raster `rgba` (`w` × `h`) at the point (`sx`, `sy`) in pixels, blended from the four pixels around it;
+/// outside the raster nothing (transparent).
+fn sample(rgba: &[u8], w: usize, h: usize, sx: f64, sy: f64) -> [f64; 4] {
     let px = |x: usize, y: usize| -> [f64; 4] {
         let i = (y * w + x) * 4;
         match rgba.get(i..i + 4) {
@@ -56,35 +70,50 @@ pub fn warp(rgba: &[u8], width: u32, height: u32, quad: [Point; 4]) -> Result<Wa
             None => [0.0; 4],
         }
     };
-    let mut rgb = Vec::with_capacity(ow as usize * oh as usize * 3);
-    for y in 0..oh {
-        for x in 0..ow {
-            // Sample at the pixel's centre; outside the page is white.
-            let mut c = [0.0f64; 4];
-            if let Some([sx, sy]) = to_src.apply([x as f64 + 0.5, y as f64 + 0.5]) {
-                let (fx, fy) = (sx - 0.5, sy - 0.5);
-                if fx > -1.0 && fy > -1.0 && fx < w as f64 && fy < h as f64 {
-                    let (x0, y0) = (fx.floor(), fy.floor());
-                    let (ax, ay) = (fx - x0, fy - y0);
-                    // Clamped to the raster, so every index below is in range.
-                    let clamp = |v: f64, n: usize| v.clamp(0.0, (n - 1) as f64) as usize;
-                    let (xa, xb) = (clamp(x0, w), clamp(x0 + 1.0, w));
-                    let (ya, yb) = (clamp(y0, h), clamp(y0 + 1.0, h));
-                    let (p00, p10, p01, p11) = (px(xa, ya), px(xb, ya), px(xa, yb), px(xb, yb));
-                    for (i, v) in c.iter_mut().enumerate() {
-                        let top = p00[i] * (1.0 - ax) + p10[i] * ax;
-                        let bottom = p01[i] * (1.0 - ax) + p11[i] * ax;
-                        *v = top * (1.0 - ay) + bottom * ay;
-                    }
-                }
-            }
-            // Premultiplied over white: colour + (1 - alpha) × white.
-            for v in &c[..3] {
-                rgb.push((v + 255.0 - c[3]).round().clamp(0.0, 255.0) as u8);
-            }
+    let mut c = [0.0f64; 4];
+    let (fx, fy) = (sx - 0.5, sy - 0.5);
+    if fx > -1.0 && fy > -1.0 && fx < w as f64 && fy < h as f64 {
+        let (x0, y0) = (fx.floor(), fy.floor());
+        let (ax, ay) = (fx - x0, fy - y0);
+        // Clamped to the raster, so every index below is in range.
+        let clamp = |v: f64, n: usize| v.clamp(0.0, (n - 1) as f64) as usize;
+        let (xa, xb) = (clamp(x0, w), clamp(x0 + 1.0, w));
+        let (ya, yb) = (clamp(y0, h), clamp(y0 + 1.0, h));
+        let (p00, p10, p01, p11) = (px(xa, ya), px(xb, ya), px(xa, yb), px(xb, yb));
+        for (i, v) in c.iter_mut().enumerate() {
+            let top = p00[i] * (1.0 - ax) + p10[i] * ax;
+            let bottom = p01[i] * (1.0 - ax) + p11[i] * ax;
+            *v = top * (1.0 - ay) + bottom * ay;
         }
     }
-    Ok(Warped { width: ow, height: oh, rgb })
+    c
+}
+
+/// One sampled pixel, premultiplied, put over white: colour + (1 - alpha) × white.
+fn over_white(rgb: &mut Vec<u8>, c: [f64; 4]) {
+    for v in &c[..3] {
+        rgb.push((v + 255.0 - c[3]).round().clamp(0.0, 255.0) as u8);
+    }
+}
+
+/// A premultiplied RGBA raster turned by `degrees` about its centre, clockwise (negative: counter-clockwise), the same size, over
+/// white: what turns past an edge is cut off by it, and a corner the picture leaves is white (Enhance Scans ▸ Deskew).
+pub fn turn(rgba: &[u8], width: u32, height: u32, degrees: f64) -> Result<Warped, String> {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 || w.checked_mul(h).and_then(|n| n.checked_mul(4)) != Some(rgba.len()) {
+        return Err("the page could not be read as a picture".into());
+    }
+    let (s, c) = degrees.to_radians().sin_cos();
+    let (cx, cy) = (w as f64 / 2.0, h as f64 / 2.0);
+    let mut rgb = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        for x in 0..w {
+            // where this pixel's centre was before the turn (y down: clockwise is the turn by +degrees, undone)
+            let (dx, dy) = (x as f64 + 0.5 - cx, y as f64 + 0.5 - cy);
+            over_white(&mut rgb, sample(rgba, w, h, cx + dx * c + dy * s, cy - dx * s + dy * c));
+        }
+    }
+    Ok(Warped { width, height, rgb })
 }
 
 /// The long side, in pixels, a page is rendered at to look for the document's edges.
@@ -129,6 +158,61 @@ impl Session {
         look: crate::camera_clean::Look,
         level: u8,
     ) -> Result<(), EditError> {
+        let (shot, k, info) = self.page_picture(id, page)?;
+        let quad = corners.map(|[x, y]| {
+            let [vx, vy] = info.user_to_view(x as f32, y as f32);
+            [vx as f64 * k, vy as f64 * k]
+        });
+        let out = warp(&shot.rgba, shot.width, shot.height, quad).map_err(EditError::Invalid)?;
+        let pixels = crate::camera_clean::apply(&out.rgb, out.width, out.height, look, level)
+            .ok_or_else(|| EditError::Invalid("the straightened page could not be cleaned up".into()))?;
+        let bytes = self.picture_pdf(&pixels, look, out.width, out.height, k)?;
+        let replace = Edit::ReplacePages { pages: vec![page], name: "camera.pdf".into(), bytes, src_pages: vec![0] };
+        self.apply(id, Edit::Batch { label: "Enhance camera image".into(), edits: vec![replace] })
+    }
+
+    /// Enhance Scans ▸ Deskew (Acrobat): each of `pages` (0-based) of document `id`, a scan, becomes its picture turned by
+    /// `degrees` about the page's centre — clockwise as the page is shown, counter-clockwise when negative — read at the scan's
+    /// own resolution (at most 600 dpi), the page keeping its size: what turns past the edge is cut off by it, and a corner the
+    /// picture leaves is white. One undoable step, through Replace Pages, so the pages' comments, links and bookmarks stay; a text
+    /// layer recognised on a page before goes with its old picture. A page that is not a scan (pictures cover less than half of
+    /// it) is refused: turning it would make its text a picture. Every page is checked before any is changed.
+    pub fn deskew_pages(&mut self, id: DocId, pages: &[usize], degrees: f64) -> Result<(), EditError> {
+        if !degrees.is_finite() || degrees == 0.0 {
+            return Err(EditError::Invalid(format!(
+                "degrees is the turn to give the pages, clockwise (negative: counter-clockwise), and cannot be {degrees}"
+            )));
+        }
+        let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        for &p in pages {
+            let info = doc.info.pages.get(p).ok_or_else(|| EditError::Invalid(format!("there is no page {}", p.saturating_add(1))))?;
+            if !crate::scan_fields::is_scan(doc, p, info) {
+                return Err(EditError::Invalid(format!(
+                    "page {} is not a scan (pictures cover less than half of it), so it is not straightened: turning it would make its text a picture",
+                    p + 1
+                )));
+            }
+        }
+        let mut edits = Vec::with_capacity(pages.len());
+        for &p in pages {
+            let (shot, k, _) = self.page_picture(id, p)?;
+            let out = turn(&shot.rgba, shot.width, shot.height, degrees).map_err(EditError::Invalid)?;
+            let grey = out.rgb.as_chunks::<3>().0.iter().all(|[r, g, b]| r == g && g == b);
+            let pixels = if grey {
+                crate::camera_clean::Pixels::Grey(out.rgb.as_chunks::<3>().0.iter().map(|[r, ..]| *r).collect())
+            } else {
+                crate::camera_clean::Pixels::Rgb(out.rgb)
+            };
+            let bytes = self.picture_pdf(&pixels, crate::camera_clean::Look::Original, out.width, out.height, k)?;
+            edits.push(Edit::ReplacePages { pages: vec![p], name: "deskew.pdf".into(), bytes, src_pages: vec![0] });
+        }
+        let label = if pages.len() == 1 { "Deskew page" } else { "Deskew pages" };
+        self.apply(id, Edit::Batch { label: label.into(), edits })
+    }
+
+    /// Page `page` of document `id` rendered as Enhance reads it: at its picture's own resolution (at most 600 dpi; 300 dpi for
+    /// a page with no picture), within the pixel budget. With the pixels per point (`k`) and the page's facts.
+    fn page_picture(&self, id: DocId, page: usize) -> Result<(pdfcraft_render::RenderedPage, f64, pdfcraft_render::PageInfo), EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         if let Some(why) = &doc.read_only_reason {
             return Err(EditError::ReadOnly(why.clone()));
@@ -156,23 +240,28 @@ impl Session {
             return Err(EditError::Invalid(format!("page {} could not be rendered: {e}", page + 1)));
         }
         let k = shot.width as f64 / (info.width as f64).max(1e-3);
-        let quad = corners.map(|[x, y]| {
-            let [vx, vy] = info.user_to_view(x as f32, y as f32);
-            [vx as f64 * k, vy as f64 * k]
-        });
-        let out = warp(&shot.rgba, shot.width, shot.height, quad).map_err(EditError::Invalid)?;
-        let pixels = crate::camera_clean::apply(&out.rgb, out.width, out.height, look, level)
-            .ok_or_else(|| EditError::Invalid("the straightened page could not be cleaned up".into()))?;
-        // Black and white is lossless (PNG): JPEG would smear grey around every letter.
+        Ok((shot, k, info.clone()))
+    }
+
+    /// A one-page PDF of `pixels` (`width` × `height`) at `k` pixels a point, so the page keeps its physical size. Black and white
+    /// is lossless (PNG): JPEG would smear grey around every letter.
+    fn picture_pdf(
+        &self,
+        pixels: &crate::camera_clean::Pixels,
+        look: crate::camera_clean::Look,
+        width: u32,
+        height: u32,
+        k: f64,
+    ) -> Result<Arc<Vec<u8>>, EditError> {
         let mut encoded = Vec::new();
-        let (name, written) = match &pixels {
+        let (name, written) = match pixels {
             crate::camera_clean::Pixels::Rgb(rgb) => (
                 "camera.jpg",
                 image::ImageEncoder::write_image(
                     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, QUALITY),
                     rgb,
-                    out.width,
-                    out.height,
+                    width,
+                    height,
                     image::ExtendedColorType::Rgb8,
                 ),
             ),
@@ -181,8 +270,8 @@ impl Session {
                 image::ImageEncoder::write_image(
                     image::codecs::png::PngEncoder::new(&mut encoded),
                     grey,
-                    out.width,
-                    out.height,
+                    width,
+                    height,
                     image::ExtendedColorType::L8,
                 ),
             ),
@@ -191,8 +280,8 @@ impl Session {
                 image::ImageEncoder::write_image(
                     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, QUALITY),
                     grey,
-                    out.width,
-                    out.height,
+                    width,
+                    height,
                     image::ExtendedColorType::L8,
                 ),
             ),
@@ -200,9 +289,7 @@ impl Session {
         written.map_err(|e| EditError::Invalid(format!("the straightened page could not be encoded: {e}")))?;
         // One device pixel per `k` points keeps the page's physical size.
         let dpi = (k * 72.0).clamp(1.0, 1200.0);
-        let bytes = self.create_from_images_with_resolution(&[(name.into(), encoded)], ImageResolution::Dpi(dpi))?;
-        let replace = Edit::ReplacePages { pages: vec![page], name: "camera.pdf".into(), bytes, src_pages: vec![0] };
-        self.apply(id, Edit::Batch { label: "Enhance camera image".into(), edits: vec![replace] })
+        self.create_from_images_with_resolution(&[(name.into(), encoded)], ImageResolution::Dpi(dpi))
     }
 }
 
@@ -241,6 +328,24 @@ mod tests {
         for (x, y) in [(5, 5), (85, 70), (164, 134), (5, 134), (164, 5)] {
             assert!(at(x, y) < 60, "({x}, {y}) = {}", at(x, y));
         }
+    }
+
+    #[test]
+    fn a_turn_goes_clockwise_about_the_centre_keeps_the_size_and_leaves_white_corners() {
+        // a dark block near the top-left of a 100 × 100 raster: turned 90° clockwise it lies near the top-right
+        let src = raster(100, 100, |x, y| if (10..30).contains(&x) && (10..20).contains(&y) { [10, 10, 10] } else { [255, 255, 255] });
+        let out = turn(&src, 100, 100, 90.0).unwrap();
+        assert_eq!((out.width, out.height), (100, 100));
+        let at = |o: &Warped, x: u32, y: u32| o.rgb[((y * o.width + x) * 3) as usize];
+        assert!(at(&out, 85, 20) < 60 && at(&out, 20, 15) > 200, "{} {}", at(&out, 85, 20), at(&out, 20, 15));
+        // counter-clockwise when negative: the block goes to the bottom-left
+        let back = turn(&src, 100, 100, -90.0).unwrap();
+        assert!(at(&back, 15, 80) < 60, "{}", at(&back, 15, 80));
+        // a dark page turned 45°: the middle stays dark, the corners it leaves are white
+        let dark = raster(100, 100, |_, _| [0, 0, 0]);
+        let o = turn(&dark, 100, 100, 45.0).unwrap();
+        assert!(at(&o, 50, 50) < 10 && at(&o, 1, 1) > 245 && at(&o, 98, 98) > 245);
+        assert!(turn(&dark, 100, 99, 5.0).is_err(), "a raster of the wrong size is refused");
     }
 
     #[test]

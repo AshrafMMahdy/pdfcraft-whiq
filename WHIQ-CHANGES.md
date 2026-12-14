@@ -603,3 +603,21 @@ reads a scan.
   `a_box_drawn_with_lines_is_a_filled_box`, `the_exports_are_set_in_the_pdfs_typefaces`, `a_postscript_name_gives_its_family`,
   `a_row_the_break_cut_with_text_on_both_pages_is_one_row`, `a_line_end_hyphen_runs_on_and_a_dash_does_not`,
   `specks_left_out_are_named`, and the workbook note in the WHIQ scanned-pages test.
+
+## Item 79.10 (2026-12-14): Deskew — a scan that went through the scanner at a slant is straightened
+Agreed by the owner 2026-12-14 ("tilted scans — yeah agreed"): a scan tilted 15-20° must still be read normally. Measured before:
+the platform's Google Vision route read a level table perfectly, at 5° gave loose lines with no table, at 15° and 20° scattered
+words. Acrobat straightens such a page with Enhance Scans ▸ Deskew, which writes a new, level picture of the page.
+- **`deskew` (execute; the automation tool `page_deskew`)**: each listed page (default all), a scan, becomes its picture turned by
+  `degrees` about the page's centre — clockwise as shown, counter-clockwise when negative — read at the scan's own resolution (at
+  most 600 dpi), blended from the four pixels around each point (`camera::turn`); the page keeps its size, so what turns past the
+  edge is cut off by it and a corner the picture leaves is white. One undoable step through Replace Pages, as Enhance ▸ Camera
+  image (the two now share the page's reading and the picture's encoding: `page_picture`, `picture_pdf`), so comments, links and
+  bookmarks stay. A page that is not a scan is refused in words (turning it would make its text a picture); text recognised on a
+  page before goes with its old picture, and the answer says so with the way to have it again.
+- First built as a turn of the page's content (a `cm`): the renderer draws a picture without `/Interpolate` by its nearest pixel,
+  as the PDF asks, so the turned lines came out as steps and the bordered-table reader lost them. A new picture, as Acrobat's, has
+  none of that.
+- Tests: `a_turn_goes_clockwise_about_the_centre_keeps_the_size_and_leaves_white_corners`; in the WHIQ scanned-pages test, the
+  table's scan turned 12° and scanned again, straightened by `deskew -12`, reads as the table (its lines and words meet), the note
+  for a page that had text, and the refusals (no turn, no such page, not a scan).
