@@ -13,6 +13,7 @@ fn varied_page(n: usize) -> Page {
             rotation: 0.0,
             space_around: [false; 2],
             font: String::new(),
+            written_break: false,
         })
         .collect();
     Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, ..Default::default() }
@@ -53,6 +54,7 @@ fn page() -> Page {
         rotation: 0.0,
         space_around: [false; 2],
         font: String::new(),
+        written_break: false,
     };
     Page {
         width: 612.0,
@@ -162,6 +164,7 @@ fn word_overlap_does_not_consume_invoice_body_space() {
         rotation: 0.0,
         space_around: [false; 2],
         font: String::new(),
+        written_break: false,
     });
     p.images = page().images;
     let xml = part(&docx(&[p], "Invoice"), "word/document.xml");
@@ -250,6 +253,7 @@ fn word_opens_text_with_control_characters_and_long_pages() {
         rotation: 0.0,
         space_around: [false; 2],
         font: String::new(),
+        written_break: false,
     });
     let xml = part(&docx(&[p.clone()], "Receipt\u{1}"), "word/document.xml");
     assert!(xml.contains(">Total 4.50\tGBP</w:t>"), "{xml}");
@@ -305,6 +309,7 @@ fn rtf_escapes_and_sizes() {
         rotation: 0.0,
         space_around: [false; 2],
         font: String::new(),
+        written_break: false,
     });
     let r = rtf(&[p]);
     assert!(r.starts_with("{\\rtf1") && r.ends_with('}'));
@@ -324,6 +329,7 @@ fn table_page() -> Page {
         rotation: 0.0,
         space_around: [false; 2],
         font: String::new(),
+        written_break: false,
     };
     Page {
         width: 612.0,
@@ -349,6 +355,7 @@ fn table_page() -> Page {
                 rotation: 0.0,
                 space_around: [false; 2],
                 font: String::new(),
+                written_break: false,
             },
         ],
         images: Vec::new(),
@@ -412,6 +419,7 @@ fn a_staircase_of_blocks_is_not_a_huge_table() {
                 rotation: 0.0,
                 space_around: [false; 2],
                 font: String::new(),
+                written_break: false,
             }
         })
         .collect();
@@ -441,6 +449,7 @@ fn word_opens_tables_up_to_its_column_limit() {
                         rotation: 0.0,
                         space_around: [false; 2],
                         font: String::new(),
+                        written_break: false,
                     }
                 })
             })
@@ -466,6 +475,7 @@ fn block(t: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> Block {
         rotation: 0.0,
         space_around: [false; 2],
         font: String::new(),
+        written_break: false,
     }
 }
 
@@ -623,6 +633,7 @@ fn two_column_body_text_is_not_mistaken_for_a_table() {
         rotation: 0.0,
         space_around: [false; 2],
         font: String::new(),
+        written_break: false,
     };
     let p = Page {
         width: 612.0,
@@ -863,6 +874,7 @@ fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
         rotation: 0.0,
         space_around: [false; 2],
         font: String::new(),
+        written_break: false,
     };
     let p = Page {
         width: 612.0,
@@ -919,6 +931,7 @@ fn body(text: &str, rect: [f64; 4]) -> Block {
         rotation: 0.0,
         space_around: [false; 2],
         font: String::new(),
+        written_break: false,
     }
 }
 
@@ -1818,8 +1831,28 @@ fn a_row_the_break_cut_with_text_on_both_pages_is_one_row() {
     let mut words = w3("Clause", "Obligation", "Impact", 113.0, 0);
     words.extend(w3("", "Note: all sums excl. VAT", "", 95.0, 1));
     words.extend(w3("C-010", "10% guarantee +", "HIGH -", 77.0, 2));
+    let noted = Page { words, ..foot.clone() };
+    assert_eq!(rows(&[noted, top.clone()]).len(), 5);
+    // a bill's "Brought forward" row under the last item of the page before: each has its amount, a figure no break cuts — two rows
+    let mut words = w3("Item", "Description", "Amount", 113.0, 0);
+    words.extend(w3("A.33", "Trench 33", "1,000.00", 95.0, 1));
+    words.extend(w3("A.34", "Trench 34", "1,340.00", 77.0, 2));
     let foot = Page { words, ..foot };
-    assert_eq!(rows(&[foot, top]).len(), 5);
+    let mut words = w3("", "Brought forward", "34,595.00", 707.0, 0);
+    words.extend(w3("A.35", "Trench 35", "900.00", 687.0, 1));
+    let top = Page { words, ..top };
+    assert_eq!(
+        rows(&[foot, top]),
+        [
+            ["Item", "Description", "Amount"],
+            ["A.33", "Trench 33", "1,000.00"],
+            ["A.34", "Trench 34", "1,340.00"],
+            ["", "Brought forward", "34,595.00"],
+            ["A.35", "Trench 35", "900.00"]
+        ]
+        .map(|r| r.map(String::from).to_vec())
+        .to_vec()
+    );
 }
 
 /// A table the page break cut draws no line along its open edge: the band its column lines close is a row.

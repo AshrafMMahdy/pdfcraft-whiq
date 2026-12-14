@@ -741,9 +741,18 @@ fn scanned_pages_are_named_for_the_platforms_ocr_and_ocr_makes_them_searchable()
     assert!(bad.to_string().contains("`ocr` is not an argument of this tool"), "{bad}");
     // Export PDF of the scan alone: refused in words, nothing written
     let e = s.err("execute", json!({"document": scan["document"], "command": "doc_export_office", "params": {"path": "scan.md"}}));
-    assert!(e.to_string().contains("page 1 has no text layer (a scan), so there is nothing to export"), "{e}");
+    assert!(
+        e.to_string().contains(
+            "page 1 has no text layer (a scan): Export PDF writes the text a page holds, so the file would hold only its picture; nothing was written"
+        ),
+        "{e}"
+    );
     assert!(e.to_string().contains("ocr_to_markdown"), "{e}");
     assert!(!s.out().join("scan.md").exists());
+    // and in a batch
+    let e = s.err("batch", json!({"document": scan["document"], "commands": [{"command": "doc_export_office", "params": {"path": "scan.docx"}}]}));
+    assert!(e.to_string().contains("page 1 has no text layer (a scan)"), "{e}");
+    assert!(!s.out().join("scan.docx").exists());
     // a typed page and a scan: the typed page exported, the scan named (in a batch too)
     std::fs::write(s.inp().join("typed.md"), "# Typed page\n\nPoured on Monday.\n").unwrap();
     let mixed = s.ok("convert", json!({"inputs": [s.inp().join("typed.md"), "scan.png"], "path": "mixed.pdf"}));
@@ -763,6 +772,20 @@ fn scanned_pages_are_named_for_the_platforms_ocr_and_ocr_makes_them_searchable()
     let step = &b["results"][0]["result"];
     assert_eq!(step["no_text_pages"], json!([2]), "{b}");
     assert!(step["notes"].to_string().contains("its text is not in the export"), "{b}");
+    // a blank page is no scan: named as holding nothing, never sent to the OCR tool; alone, refused
+    let blank = s.ok("convert", json!({"inputs": [s.inp().join("typed.md")], "path": "blank.pdf"}));
+    s.ok("execute", json!({"document": blank["document"], "command": "insert_blank", "params": {"at": 2}}));
+    let read = s.ok("export_markdown", json!({"document": blank["document"]}));
+    assert_eq!(
+        read["notes"],
+        json!(["page 2 holds no text and no picture (blank, or drawn only as lines and shapes): there is no text on it to read"]),
+        "{read}"
+    );
+    let ex = s.ok("execute", json!({"document": blank["document"], "command": "doc_export_office", "params": {"path": "blank.md"}}));
+    assert_eq!((ex["blank_pages"].clone(), ex.get("no_text_pages").cloned()), (json!([2]), None), "{ex}");
+    let e = s.err("execute", json!({"document": blank["document"], "command": "doc_export_office", "params": {"path": "b2.md", "pages": "2"}}));
+    assert!(e.to_string().contains("page 2 holds no text and no picture (blank, or drawn only as lines and shapes); nothing was written"), "{e}");
+    assert!(!e.to_string().contains("ocr_to_markdown"), "{e}");
     // a wrong argument is refused before anything is written
     for (params, says) in [
         (json!({"path": "x.md", "ocr": "auto"}), "`ocr` is not a parameter (it takes path, pages, sheets, decimal, overwrite, caller)"),
@@ -825,13 +848,12 @@ fn scanned_pages_are_named_for_the_platforms_ocr_and_ocr_makes_them_searchable()
         assert!(md.contains(row), "{row} in {md}");
     }
     // (item 79.6) into a workbook: its figures are OCR's reading, said with the page (not "send decimal")
-    let wb =
-        s.ok("execute", json!({"document": own["document"], "command": "doc_export_office", "params": {"path": "table-scan.xlsx", "sheets": "table"}}));
-    assert_eq!(wb["ocr_pages"], json!([1]), "{wb}");
-    assert!(
-        wb["notes"].to_string().contains("6 figures became numbers; the text of page 1 is a scan's OCR layer, so its figures are numbers as OCR read them"),
-        "{wb}"
+    let wb = s.ok(
+        "execute",
+        json!({"document": own["document"], "command": "doc_export_office", "params": {"path": "table-scan.xlsx", "sheets": "table"}}),
     );
+    assert_eq!(wb["ocr_pages"], json!([1]), "{wb}");
+    assert!(wb["notes"].to_string().contains("6 figures on page 1 became numbers as OCR read them (the text there is a scan's OCR layer"), "{wb}");
     // (item 79.7) the same with the words another OCR engine read (here: where the typed table has them, scaled to the scan's
     // page, one point to a pixel of the picture)
     let given = s.ok("convert", json!({"inputs": ["table.png"], "path": "table-given.pdf"}));
@@ -862,11 +884,19 @@ fn scanned_pages_are_named_for_the_platforms_ocr_and_ocr_makes_them_searchable()
         (json!({"words": [{"page": 1, "text": " ", "box": [0, 0, 1, 1]}]}), "words[0] has no text"),
         (json!({"words": [{"page": 1, "text": "x", "box": [0, 0, 1]}]}), "words[0] has no box of four numbers"),
         (json!({"words": [{"page": 1, "text": "x", "box": [5, 0, 1, 1]}]}), "which is empty"),
+        (json!({"words": [{"page": 1, "text": "x", "box": [0, 0, 5000, 10]}]}), "which reaches outside page 1"),
+        (json!({"words": [{"page": 1, "text": "x", "box": [-5, 0, 10, 10]}]}), "which reaches outside page 1"),
         (json!({"words": [{"page": 1, "text": "x", "box": [0, 0, 1, 1]}], "dpi": 300}), "`dpi` is recognition's"),
     ] {
         let bad = s.err("execute", json!({"document": given["document"], "command": "ocr", "params": params}));
         assert!(bad.to_string().contains(says), "{says}: {bad}");
     }
+    // (item 79.6) the typed table and its searchable scan in one workbook: only the scan's figures are OCR's reading
+    s.ok("save", json!({"document": own["document"], "path": "own-ocr.pdf"}));
+    s.ok("execute", json!({"document": t["document"], "command": "insert_file", "params": {"file": "own-ocr.pdf"}}));
+    let wb = s.ok("execute", json!({"document": t["document"], "command": "doc_export_office", "params": {"path": "both.xlsx", "sheets": "page"}}));
+    assert_eq!(wb["ocr_pages"], json!([2]), "{wb}");
+    assert!(wb["notes"].to_string().contains("6 figures on page 2 became numbers as OCR read them"), "{wb}");
 }
 
 /// The Arabic model too: beside the binary, `PDFCRAFT_MODELS`, or the source tree's models/.

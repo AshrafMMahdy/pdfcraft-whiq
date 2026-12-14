@@ -21,6 +21,9 @@ pub struct Block {
     /// WHIQ (item 79.6): the typeface's family as the PDF names it ("Carlito" for "ABCDEF+Carlito-Bold": the subset prefix and
     /// the style dropped); empty when the PDF names none. The writers that set a typeface set this one.
     pub font: String,
+    /// WHIQ (item 79.6): the paragraph ends here because its writer broke the line on purpose (the reading found the next line's
+    /// first word would have fitted on it): the flowing text never joins the next line to it.
+    pub written_break: bool,
 }
 
 /// An image of a page.
@@ -64,6 +67,8 @@ pub struct Page {
     /// WHIQ (item 79): the document's own headings on this page, from its outline (bookmarks): each title and its level (1 for a
     /// top-level bookmark). `None` when the document has no outline: its headings are then judged from their type sizes.
     pub headings: Option<Vec<(String, u8)>>,
+    /// WHIQ (item 79.6): the page's text is a scan's OCR layer: its figures are OCR's reading.
+    pub ocr_layer: bool,
 }
 
 /// The export's rule for upright text (as a page's turned text is told apart for the layout): within a tenth of a degree of level.
@@ -157,7 +162,6 @@ pub(crate) fn count_lookup_steps(_n: usize) {
     LOOKUP_STEPS.with(|c| c.set(c.get().saturating_add(_n)));
 }
 
-/// The body text size: the size most of the document's characters are set in.
 /// WHIQ (item 79.6): the typeface family most of the pages' text is set in (by characters; the first seen of equals), the body
 /// text's; empty when no block names one.
 pub(crate) fn body_font(pages: &[Page]) -> String {
@@ -172,6 +176,7 @@ pub(crate) fn body_font(pages: &[Page]) -> String {
     by.into_iter().find(|e| e.1 == most).map(|e| e.0.to_string()).unwrap_or_default()
 }
 
+/// The body text size: the size most of the document's characters are set in.
 pub(crate) fn body_size(pages: &[Page]) -> f64 {
     // Sizes in first-seen order (which breaks ties), and where each one is in it.
     let mut by: Vec<(i64, usize)> = Vec::new();
@@ -1288,14 +1293,18 @@ fn items_from<'a>(pages: &'a [Page], mut found: Vec<(Vec<Table>, Vec<bool>)>, ru
                 let mut rows: Vec<Vec<Cell>> = rows.collect();
                 // WHIQ (item 79.6): a row the break cut with text on both pages (a cell's lines go on over the page): this page's
                 // first row has no text in its first column, where every other row of the table has — its text goes on in the
-                // cut row's cells ("10% on-demand guarantee (€3.98M) +" / "2% warranty guarantee")
+                // cut row's cells ("10% on-demand guarantee (€3.98M) +" / "2% warranty guarantee"). A figure is one word, which
+                // a break does not cut: a cell with text on both pages where either is a figure is two rows' cells (a bill's
+                // "Brought forward" row under its last item, each with its amount)
                 let keyed = |r: &[Cell]| r.first().is_some_and(|c| !c.text.trim().is_empty());
+                let filled = |c: &Cell| !c.text.trim().is_empty();
+                let figure = |c: &Cell| crate::as_xlsx::figure_core(&c.text).is_some();
                 let goes_on = |a: &[Cell], b: &[Cell]| {
                     a.len() == b.len()
-                        && a.iter().zip(b).all(|(x, y)| x.span == y.span)
+                        && a.iter().zip(b).all(|(x, y)| x.span == y.span && !(filled(x) && filled(y) && (figure(x) || figure(y))))
                         && keyed(a)
                         && !keyed(b)
-                        && b.iter().any(|y| !y.text.trim().is_empty())
+                        && b.iter().any(filled)
                 };
                 let body_keyed = table.rows.iter().skip(table.header_rows).all(|r| keyed(r)) && rows.iter().skip(1).all(|r| keyed(r));
                 if let Some(last) = table.rows.last_mut()

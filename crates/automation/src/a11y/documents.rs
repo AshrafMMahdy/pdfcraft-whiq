@@ -22,6 +22,10 @@ impl Automation {
         if !export.headings_from.is_empty() {
             out["headings_from"] = json!(export.headings_from);
         }
+        // WHIQ (item 79.6): the pages whose text is a scan's OCR layer, exported as that OCR read them
+        if !export.ocr_pages.is_empty() {
+            out["ocr_pages"] = json!(export.ocr_pages.iter().map(|p| p.saturating_add(1)).collect::<Vec<_>>());
+        }
         let mut notes = running_and_pictures(
             &export.running_lines,
             format == pdfcraft_engine::compare::OfficeFormat::Docx,
@@ -89,20 +93,26 @@ impl Automation {
         if !ocr.is_empty() {
             out["ocr_pages"] = json!(ocr);
         }
-        if !ocr.is_empty() && w.numbers > 0 {
+        if w.ocr_numbers > 0 {
             notes.push(format!(
-                "{} {} became numbers; the text of {ocr_n} {ocr_spec} is a scan's OCR layer, so its figures are numbers as OCR read them (a digit or a separator may be misread): check them against the page (a total against its items catches most)",
-                w.numbers,
-                if w.numbers == 1 { "figure" } else { "figures" },
+                "{} {} on {ocr_n} {ocr_spec} became numbers as OCR read {} (the text there is a scan's OCR layer: a digit or a separator may be misread): check them against the page (a total against its items catches most)",
+                w.ocr_numbers,
+                if w.ocr_numbers == 1 { "figure" } else { "figures" },
+                if w.ocr_numbers == 1 { "it" } else { "them" },
             ));
         }
         if w.ambiguous > 0 {
-            let next = if ocr.is_empty() {
-                "send decimal \".\" or \",\" to read them as numbers".to_string()
-            } else {
-                format!(
+            // the cells of a scan's OCR layer are checked against the page (decimal reads every such figure one way); the others
+            // are read as numbers with decimal
+            let typed = w.ambiguous.saturating_sub(w.ocr_ambiguous);
+            let next = match (typed, w.ocr_ambiguous) {
+                (_, 0) => "send decimal \".\" or \",\" to read them as numbers".to_string(),
+                (0, _) => format!(
                     "the text of {ocr_n} {ocr_spec} is a scan's OCR layer, where a separator may be misread, so check them against the page (decimal reads every such figure one way)"
-                )
+                ),
+                (t, o) => format!(
+                    "{o} of them on {ocr_n} {ocr_spec}, a scan's OCR layer where a separator may be misread: check those against the page; for the other {t}, send decimal \".\" or \",\" to read them as numbers"
+                ),
             };
             notes.push(format!(
                 "{} {} (such as {:?}) stayed text: the document's figures do not show whether \",\" or \".\" is its decimal separator, and {} reads either way; {next}",

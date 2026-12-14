@@ -45,6 +45,8 @@ pub fn read(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
     let mut out_pages: Vec<Value> = Vec::new();
     // WHIQ (item 79.7): a page with no text layer (a scan) is not read here: the platform's OCR tool reads it (one OCR path)
     let mut scanned: Vec<usize> = Vec::new();
+    // and a page with no text and no picture (blank, or drawn only as lines and shapes): nothing to read
+    let mut blank: Vec<usize> = Vec::new();
     // (item 26 blind review: the fields around the pages are counted as they are — a fixed 600 let a 12,000-character Keywords cut
     // every page answer in the middle of its text)
     // AGREED LIMIT (owner, 2026-11-28): 600 characters a read page keeps for its continuation fields (truncated, continue_from,
@@ -97,7 +99,7 @@ pub fn read(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
                     return Ok(false);
                 }
                 if !has_text {
-                    scanned.push(p + 1);
+                    if super::edit::has_picture(e.doc(id)?, p) { scanned.push(p + 1) } else { blank.push(p + 1) }
                 }
                 used += n;
                 out_pages.push(v);
@@ -157,13 +159,9 @@ pub fn read(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
         "format": if markdown { "markdown" } else { "text" },
         "pages": out_pages,
     });
-    if !scanned.is_empty() {
-        let (n, have, their) = if scanned.len() == 1 { ("page", "has", "its") } else { ("pages", "have", "their") };
-        v["notes"] = json!([format!(
-            "{n} {} {have} no text layer (a scan), so {their} text is not here: read {} with ocr_to_markdown, the platform's OCR tool, which gives the text and the tables as Markdown",
-            page_spec(&scanned),
-            if scanned.len() == 1 { "it" } else { "them" }
-        )]);
+    let notes = super::edit::no_text_notes(&scanned, &blank, "here");
+    if !notes.is_empty() {
+        v["notes"] = json!(notes);
     }
     if let Some(r) = released {
         v["evicted"] = r;

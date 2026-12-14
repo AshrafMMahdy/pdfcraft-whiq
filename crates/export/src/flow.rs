@@ -225,7 +225,8 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
     let (a, b) = (last.block, first.block);
     let size = a.size;
     let alike = size.is_finite() && size > 0.0 && (a.size - b.size).abs() <= 0.5 && a.rotation.abs() <= 0.1 && b.rotation.abs() <= 0.1;
-    if !alike || a.rect[3] - a.rect[1] > ONE_LINE * size || list_item(&first.text) || ends_sentence(&last.text) {
+    // (a line its writer broke on purpose, as the reading found it, ends its paragraph)
+    if !alike || a.written_break || a.rect[3] - a.rect[1] > ONE_LINE * size || list_item(&first.text) || ends_sentence(&last.text) {
         return false;
     }
     // The last line: the runs at the end of `prev` that share the last run's line.

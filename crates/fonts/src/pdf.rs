@@ -99,8 +99,6 @@ pub fn embedded_sfnt(doc: &Document, font: &Dict) -> Option<Vec<u8>> {
 // AGREED LIMIT (owner, 2026-11-28): embedded sfnt 16 MiB; CMap entries 1 << 20, ranges 1 << 16, bytes 16 MiB; ToUnicode destination 256 units; program decodes 16; CJK faces 4 MiB / 16 MiB ("left out"); signature 256 chars — fonts past these are not used (text drawn or extracted differently) — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D46]
 const MAX_SFNT: usize = 16 << 20;
 
-/// [`embedded_sfnt`], decoding against `budget`, which an enumeration of a page's fonts shares:
-/// each program decoded is charged whether or not it turns out to be usable.
 /// WHIQ (item 79.6): the typeface family a PDF font sets its text in, as a word processor names it ("Carlito", "Times New Roman"):
 /// the embedded program's own name (its typographic family, else its family), else the font descriptor's `/FontFamily`, else the
 /// font's PostScript name without its subset tag and its style ("ABCDEF+Carlito-Bold" is "Carlito", "ArialMT" is "Arial"). `None`
@@ -109,7 +107,7 @@ pub fn family_within(doc: &Document, font: &Dict, budget: &mut DecodeBudget) -> 
     use skrifa::{MetadataProvider as _, string::StringId};
     let descendant = dict(doc, font.get(b"DescendantFonts").and_then(|o| doc.resolve(o).as_array().and_then(|a| a.first()).cloned()).as_ref());
     let descriptor = dict(doc, descendant.as_ref().unwrap_or(font).get(b"FontDescriptor"));
-    let clean = |s: String| Some(s.trim().to_string()).filter(|s| !s.is_empty() && s.len() <= 128);
+    let clean = |s: String| Some(s.trim().to_string()).filter(|s| !s.is_empty());
     for key in [b"FontFile2".as_slice(), b"FontFile3".as_slice()] {
         let Some(object) = descriptor.as_ref().and_then(|d| d.get(key)) else { continue };
         let object = doc.resolve(object);
@@ -148,6 +146,8 @@ fn postscript_family(base: &str) -> Option<String> {
     Some(family.trim().to_string()).filter(|f| !f.is_empty())
 }
 
+/// [`embedded_sfnt`], decoding against `budget`, which an enumeration of a page's fonts shares:
+/// each program decoded is charged whether or not it turns out to be usable.
 pub fn embedded_sfnt_within(doc: &Document, font: &Dict, budget: &mut DecodeBudget) -> Option<Vec<u8>> {
     use skrifa::{MetadataProvider as _, raw::TableProvider as _};
     let descendant = dict(doc, font.get(b"DescendantFonts").and_then(|o| doc.resolve(o).as_array().and_then(|a| a.first()).cloned()).as_ref());

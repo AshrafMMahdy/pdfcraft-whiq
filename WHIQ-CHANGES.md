@@ -544,6 +544,36 @@ reads a scan.
   refused in words), `arabic_scans_are_made_searchable_in_typed_order` (skips without an Arabic face, as before);
   `a_page_cut_by_the_byte_budget_is_not_ocrd_twice` went with the read's OCR.
 
+## Items 79.6 and 79.7, the blind review (2026-12-14): fixed
+
+- **A table laid askew keeps its row lines** (`scan_lines`): a piece of a line is measured against the tallest word in its rows (a
+  letter's stroke is no longer than its word is tall), not the widest word in its columns; and where no word lies in its rows —
+  between a table's text rows, where its row lines run — there is no letter, and a piece only outgrows the shortest word (an
+  askew line prints as steps shorter than the page's title is tall: the reviewer's 0.8° scan found 3 of its 5 row lines before
+  this item and 0 after the header-band fix; all 5 now). Whole lines keep their bar. Test
+  `a_grid_laid_askew_keeps_its_row_lines_beside_a_wide_word` (fails before).
+- **A bill's "Brought forward" row stays its own row** (`layout.rs`): a row the page break cut joins the row above only when no
+  cell has a figure on both pages — a figure is one word, which a break does not cut ("1,340.00" and "34,595.00" were one cell, the
+  amount text in the workbook). In `a_row_the_break_cut_with_text_on_both_pages_is_one_row`.
+- **A page with no text and no picture is not called a scan**: the read and Export PDF name it apart ("holds no text and no picture
+  (blank, or drawn only as lines and shapes)", Export PDF's `blank_pages`), never pointing to the OCR tool; Export PDF of pages
+  that hold no text at all is refused, nothing written, in a batch too (a batch wrote a 1-byte .md and answered "applied"); the
+  refusal for scans says the file would hold only their pictures.
+- **The widest of a block's written lines ends its paragraph** (`written_paragraphs`): nothing is free on the block's widest row,
+  so it was judged by width alone and always ran on; it ends a paragraph when every other row of the block was broken on purpose
+  and the next row does not go on in lower case ("Prepared for: Contractor's Commercial Manager, Aurora" / "Date: …" / "Contract:
+  …"). The break is carried to the flowing text (`Block::written_break`): its own line joining (`flow::join_wrapped`) joined a
+  full line to the next whatever the reading had found. The test now checks the Markdown written, with a wrapped paragraph that
+  runs on.
+- **`ocr` with `words` refuses a box reaching outside its page**, in words naming the page's size: a box in pixels or as fractions
+  taken for points was added where no reader found it, and counted as added.
+- **A workbook says OCR's figures for the OCR layer's pages only** (`Workbook::ocr_numbers`, `ocr_ambiguous`): a typed table beside a
+  searchable scan counted all twelve figures as OCR's; the typed pages' cells that read either way keep the `decimal` next step.
+- **Every Export PDF answer names the pages read from an OCR layer** (`ocr_pages`), as the workbook's did.
+- **PowerPoint: the theme's body font is the PDF's**, so the table cells (which carry no typeface of their own) are set in it.
+- The family name of a font is kept whatever its length (an unmarked 128-character cap, removed); three doc comments are back on
+  their functions; the server's instructions no longer say export_markdown reads scanned pages by OCR.
+
 ## Item 79.6 (2026-12-14): what the simulator of item 79 found in the exports, fixed
 
 - **A line its writer broke on purpose ends a paragraph** (`compare.rs` `written_paragraphs`): a row the next row's first word
@@ -555,7 +585,7 @@ reads a scan.
   rule for the reading blocks, the export's paragraphs, a table cell's lines and a sentence over a page break.
 - **Banded row fills are read** (`measure::snap`): a box filled as a closed path of four straight sides square to the axes
   (`m l l l h f`, as Word's PDF writer draws a table's banded rows) is a filled box as `re` draws one. The sample report's light-blue
-  bands: 0 fills on its table pages before, 20 on one now; its Word file shades 158 cells.
+  bands: 0 fills on its table pages before, 20 on one now; its Word file shades 153 cells.
 - **The exports are set in the PDF's typefaces** (`fonts::pdf::family_within`, `edit::page_font_families`): each block's family
   — the embedded font's own name, else its descriptor's `/FontFamily`, else its PostScript name without the subset tag and style.
   Word: the document's font is the body text's (`docDefaults`) and each run carries its own; PowerPoint: each run; HTML, RTF and the

@@ -43,6 +43,9 @@ pub struct Workbook {
     pub continued: Vec<(String, Vec<String>)>,
     /// WHIQ (item 79.6): the table cells whose figure became a number.
     pub numbers: usize,
+    /// WHIQ (item 79.6): of `numbers` and `ambiguous`, those on pages whose text is a scan's OCR layer (`Page::ocr_layer`).
+    pub ocr_numbers: usize,
+    pub ocr_ambiguous: usize,
 }
 
 /// Excel's most characters in a cell (its specification's limit): a longer text goes on in the cells below, and the answer says so.
@@ -102,7 +105,7 @@ fn group_only(c: char) -> bool {
 }
 
 /// The digits and separators of a figure — without its sign, brackets or percent sign — when `text` is one.
-fn figure_core(text: &str) -> Option<&str> {
+pub(crate) fn figure_core(text: &str) -> Option<&str> {
     let t = text.trim();
     let t = t.strip_prefix('(').and_then(|t| t.strip_suffix(')')).unwrap_or(t);
     let t = t.strip_suffix('%').unwrap_or(t).trim_end();
@@ -579,6 +582,19 @@ pub fn xlsx(pages: &[Page], sheets: Sheets, decimal: Option<char>, title: &str) 
         }
     }
     let mut report = b.report;
+    // the figures of the pages whose text is a scan's OCR layer, counted on each such page laid out alone (its tables as the
+    // workbook holds them)
+    for p in pages.iter().filter(|p| p.ocr_layer) {
+        for items in &page_items(std::slice::from_ref(p)) {
+            for text in cell_texts(items) {
+                match figure(text, decimal) {
+                    Figure::Number(..) => report.ocr_numbers += 1,
+                    Figure::Either => report.ocr_ambiguous += 1,
+                    _ => {}
+                }
+            }
+        }
+    }
     if b.sheets.is_empty() {
         return report;
     }

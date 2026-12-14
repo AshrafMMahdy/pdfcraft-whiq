@@ -259,10 +259,11 @@ pub fn batch(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
             } else if raw == "doc_export_office" {
                 // in a batch the export takes the document as it stands at that point: the pages with no text layer are named
                 let pages = export_args(e, id, &params)?;
-                let bare = bare_pages(e, id, &pages)?;
+                let (scans, blank) = bare_pages(e, id, &pages)?;
+                nothing_to_export(&scans, &blank, pages.len())?;
                 let mut v = run_op(e, id, &raw, params, ctx)?;
                 // this layer's note, then the export's own (a workbook's cells left as text …)
-                let mut notes: Vec<String> = no_text_note(&mut v, &bare).into_iter().collect();
+                let mut notes = no_text_fields(&mut v, &scans, &blank);
                 notes.extend(notes_of(&v));
                 if !notes.is_empty() {
                     v["notes"] = json!(notes);
@@ -359,11 +360,70 @@ fn export_args(e: &mut Engine, id: u64, params: &Map<String, Value>) -> Res<Vec<
     Ok(pages)
 }
 
-/// The pages of `pages` (0-based) with no text layer: a scan, or a page whose words are drawn as shapes (a blank page is one as
-/// well; OCR finds nothing on it). The read (export_markdown) names them the same way.
-fn bare_pages(e: &mut Engine, id: u64, pages: &[usize]) -> Res<Vec<usize>> {
+/// WHIQ (item 79.7): the pages of `pages` (0-based) with no text layer, in two: the scans (a picture on the page, which the
+/// platform's OCR tool reads) and the rest (no picture: blank, or drawn only as lines and shapes — nothing for an OCR to read).
+/// The read (export_markdown) names them the same way.
+pub(super) fn bare_pages(e: &mut Engine, id: u64, pages: &[usize]) -> Res<(Vec<usize>, Vec<usize>)> {
     let texts = e.auto.page_texts(DocId(id), pages).map_err(|err| classify(&err.to_string(), "doc_export_office"))?;
-    Ok(pages.iter().zip(texts.iter()).filter(|(_, t)| !t.glyphs.iter().any(|g| !g.text.trim().is_empty())).map(|(p, _)| *p).collect())
+    let bare: Vec<usize> =
+        pages.iter().zip(texts.iter()).filter(|(_, t)| !t.glyphs.iter().any(|g| !g.text.trim().is_empty())).map(|(p, _)| *p).collect();
+    let doc = e.doc(id)?;
+    Ok(bare.into_iter().partition(|&p| has_picture(doc, p)))
+}
+
+/// Whether page `p` (0-based) draws a picture (a scan's page is one; a 1 × 1 spacer is not).
+pub(super) fn has_picture(doc: &pdfcraft_engine::Document, p: usize) -> bool {
+    doc.page_images(p).iter().any(|i| i.width > 1 && i.height > 1)
+}
+
+/// WHIQ (item 79.7): the notes on the pages with no text layer (1-based) — `scans` read by the platform's OCR tool, `blank` with
+/// nothing to read — as the read (`here`: "here") and the export ("in the export") say them.
+pub(super) fn no_text_notes(scans: &[usize], blank: &[usize], here: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if !scans.is_empty() {
+        let (n, have, their, them) = if scans.len() == 1 { ("page", "has", "its", "it") } else { ("pages", "have", "their", "them") };
+        out.push(format!(
+            "{n} {} {have} no text layer (a scan), so {their} text is not {here}: read {them} with ocr_to_markdown, the platform's OCR tool, which gives the text and the tables as Markdown",
+            super::contract::page_spec(scans)
+        ));
+    }
+    if !blank.is_empty() {
+        let (n, hold, them) = if blank.len() == 1 { ("page", "holds", "it") } else { ("pages", "hold", "them") };
+        out.push(format!(
+            "{n} {} {hold} no text and no picture (blank, or drawn only as lines and shapes): there is no text on {them} to read",
+            super::contract::page_spec(blank)
+        ));
+    }
+    out
+}
+
+/// WHIQ (item 79.7): Export PDF refused when no page asked for holds text (0-based `scans` and `blank` among `asked` pages): it
+/// writes the text a page holds.
+fn nothing_to_export(scans: &[usize], blank: &[usize], asked: usize) -> Res<()> {
+    if asked == 0 || scans.len() + blank.len() < asked {
+        return Ok(());
+    }
+    let mut why = Vec::new();
+    if !scans.is_empty() {
+        let (n, have, their, s) = if scans.len() == 1 { ("page", "has", "its", "") } else { ("pages", "have", "their", "s") };
+        why.push(format!(
+            "{n} {} {have} no text layer (a scan): Export PDF writes the text a page holds, so the file would hold only {their} picture{s}",
+            super::contract::page_spec(&one_based(scans))
+        ));
+    }
+    if !blank.is_empty() {
+        let (n, hold) = if blank.len() == 1 { ("page", "holds") } else { ("pages", "hold") };
+        why.push(format!(
+            "{n} {} {hold} no text and no picture (blank, or drawn only as lines and shapes)",
+            super::contract::page_spec(&one_based(blank))
+        ));
+    }
+    let next = if scans.is_empty() {
+        "ask for pages that hold text (export_markdown gives each page with its characters)"
+    } else {
+        "read the scanned pages with ocr_to_markdown, the platform's OCR tool: it gives their text and tables as Markdown, to put into a workbook or a Word file"
+    };
+    Err(WhiqError::invalid(format!("{}; nothing was written", why.join("; ")), next))
 }
 
 /// WHIQ (item 79.7): Export PDF (`doc_export_office`) of the pages with a text layer. A page with none (a scan) is read by the
@@ -371,23 +431,14 @@ fn bare_pages(e: &mut Engine, id: u64, pages: &[usize]) -> Res<Vec<usize>> {
 /// words; otherwise the scans are left out and named.
 fn export_office(e: &mut Engine, id: u64, a: &Map<String, Value>, params: Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
     let pages = export_args(e, id, &params)?;
-    let bare = bare_pages(e, id, &pages)?;
-    if !pages.is_empty() && bare.len() == pages.len() {
-        let (n, have) = if bare.len() == 1 { ("page", "has") } else { ("pages", "have") };
-        return Err(WhiqError::invalid(
-            format!(
-                "{n} {} {have} no text layer (a scan), so there is nothing to export: Export PDF writes the text a page holds",
-                super::contract::page_spec(&one_based(&bare))
-            ),
-            "read the scanned pages with ocr_to_markdown, the platform's OCR tool: it gives their text and tables as Markdown, to put into a workbook or a Word file",
-        ));
-    }
+    let (scans, blank) = bare_pages(e, id, &pages)?;
+    nothing_to_export(&scans, &blank, pages.len())?;
     ctx.stage("exporting", 1);
     let mut v = ctx.check().and_then(|()| run_op(e, id, "doc_export_office", params, ctx))?;
     if let Some(o) = v.as_object_mut() {
         o.insert("document".into(), json!(handle(id)));
     }
-    let mut notes: Vec<String> = no_text_note(&mut v, &bare).into_iter().collect();
+    let mut notes = no_text_fields(&mut v, &scans, &blank);
     notes.extend(notes_of(&v));
     if !notes.is_empty() {
         v["notes"] = json!(notes);
@@ -402,17 +453,16 @@ fn export_office(e: &mut Engine, id: u64, a: &Map<String, Value>, params: Map<St
     Ok(v.into())
 }
 
-/// WHIQ (item 79.7): the note on the scanned pages (0-based) an export left out, and `no_text_pages` in the answer.
-fn no_text_note(v: &mut Value, bare: &[usize]) -> Option<String> {
-    if bare.is_empty() {
-        return None;
+/// WHIQ (item 79.7): the pages (0-based) an export left out for want of a text layer, in the answer — the scans in `no_text_pages`
+/// (the platform's OCR tool reads them), the blank ones in `blank_pages` — and their notes.
+fn no_text_fields(v: &mut Value, scans: &[usize], blank: &[usize]) -> Vec<String> {
+    if !scans.is_empty() {
+        v["no_text_pages"] = json!(one_based(scans));
     }
-    v["no_text_pages"] = json!(one_based(bare));
-    let (n, have, their, them) = if bare.len() == 1 { ("page", "has", "its", "it") } else { ("pages", "have", "their", "them") };
-    Some(format!(
-        "{n} {} {have} no text layer (a scan), so {their} text is not in the export: read {them} with ocr_to_markdown, the platform's OCR tool, which gives the text and the tables as Markdown",
-        super::contract::page_spec(&one_based(bare))
-    ))
+    if !blank.is_empty() {
+        v["blank_pages"] = json!(one_based(blank));
+    }
+    no_text_notes(&one_based(scans), &one_based(blank), "in the export")
 }
 
 /// Put the document back as it was before the batch; whether that happened.
@@ -778,7 +828,7 @@ pub fn list_commands(a: &Map<String, Value>) -> Value {
                 let mut description = d.description.to_string();
                 // WHIQ (item 79.7): a scanned page is read by the platform's OCR tool, not by Export PDF
                 if d.name == "doc_export_office" {
-                    description.push_str(" Pages with no text layer (scans) are left out and named in no_text_pages: the platform's OCR tool (ocr_to_markdown) reads them; when every page asked for is a scan, the call is refused.");
+                    description.push_str(" Pages with no text layer are left out: scans named in no_text_pages (the platform's OCR tool, ocr_to_markdown, reads them), pages with no picture either (blank, or drawn only as lines) in blank_pages; when no page asked for holds text, the call is refused, nothing written.");
                 }
                 json!({"command": d.name, "description": description, "params": props(d.name)})
             }),

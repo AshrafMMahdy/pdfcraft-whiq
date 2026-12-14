@@ -1083,6 +1083,18 @@ impl Engine {
             if !(x0 < x1 && y0 < y1) {
                 return Err(bad(i, format!("has the box [{x0}, {y0}, {x1}, {y1}], which is empty")));
             }
+            // a box past the page's edge would be added where no reader finds it (a box in pixels, or as fractions, taken for points)
+            let info = &self.doc(id)?.info.pages[page];
+            let (w, h) = (f64::from(info.width), f64::from(info.height));
+            if x0 < 0.0 || y0 < 0.0 || x1 > w || y1 > h {
+                return Err(bad(
+                    i,
+                    format!(
+                        "has the box [{x0}, {y0}, {x1}, {y1}], which reaches outside page {} ({w} × {h} points; boxes are in points from its top-left, as displayed)",
+                        page + 1
+                    ),
+                ));
+            }
             by_page.entry(page).or_default().push((text.trim().to_string(), [x0 as f32, y0 as f32, x1 as f32, y1 as f32]));
         }
         let doc = self.doc(id)?;

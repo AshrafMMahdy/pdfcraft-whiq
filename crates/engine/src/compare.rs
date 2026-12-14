@@ -187,6 +187,8 @@ pub struct OfficeExport {
     pub running_lines: Vec<String>,
     /// WHIQ (item 79): the pictures on the exported pages that the format leaves out (Markdown and RTF).
     pub pictures_left_out: usize,
+    /// WHIQ (item 79.6): the pages (0-based) whose text is a scan's OCR layer: exported as that OCR read them.
+    pub ocr_pages: Vec<usize>,
 }
 
 /// An image object prepared for Office export: its file extension and encoded bytes, or why it is
@@ -316,8 +318,9 @@ impl crate::Document {
                         // WHIQ (item 79.6): a paragraph ends where its writer broke a line on purpose
                         written_paragraphs(&b, &lines)
                             .into_iter()
-                            .map(|(text, rect, space_around)| pdfcraft_export::Block {
+                            .map(|(text, rect, space_around, written_break)| pdfcraft_export::Block {
                                 space_around,
+                                written_break,
                                 text,
                                 rect: visible_rect(rect),
                                 size,
@@ -440,6 +443,7 @@ impl crate::Document {
                     rules_cut,
                     number: i,
                     headings: headings_on(i),
+                    ocr_layer,
                 }
             })
             .collect();
@@ -486,7 +490,7 @@ impl crate::Document {
         // RTF and Markdown leave pictures out.
         let images = !matches!(format, OfficeFormat::Rtf | OfficeFormat::Markdown);
         let all = self.info.pages.len();
-        let (pages, truncated_pages, lines_unread, _) = match pages {
+        let (pages, truncated_pages, lines_unread, ocr_pages) = match pages {
             None => self.export_pages_read(0..all, images, MAX_EXPORT_IMAGE_BYTES, true),
             Some(list) => self.export_pages_read(list.iter().copied().filter(|&p| p < all), images, MAX_EXPORT_IMAGE_BYTES, true),
         };
@@ -504,7 +508,7 @@ impl crate::Document {
             OfficeFormat::Rtf => pdfcraft_export::rtf(&pages).into_bytes(),
             OfficeFormat::Markdown => pdfcraft_export::markdown(&pages).into_bytes(),
         };
-        OfficeExport { bytes, truncated_pages, lines_unread, headings_from, running_lines, pictures_left_out }
+        OfficeExport { bytes, truncated_pages, lines_unread, headings_from, running_lines, pictures_left_out, ocr_pages }
     }
 
     /// WHIQ (item 79): where an export's headings come from: the document's heading tags, else its bookmarks, else type sizes.
@@ -570,15 +574,14 @@ impl crate::Document {
     }
 }
 
-/// WHIQ (item 75): an angle in degrees as the turn it is, in (-180, 180] (text on a page shown turned by 270° is upright at 0,
-/// not at -360).
-/// WHIQ (item 79.6): a reading block as the paragraphs its writer made — each one's text, its box (user space) and whether the
-/// source had a word space before and after it. A row the next row's first word would have fitted on, with a word space, was broken
+/// WHIQ (item 79.6): a reading block as the paragraphs its writer made — each one's text, its box (user space), whether the
+/// source had a word space before and after it, and whether it ends at a line its writer broke on purpose. A row the next row's first word would have fitted on, with a word space, was broken
 /// on purpose ("Prepared for: …" / "Date: …" / "Contract: …"), so a paragraph ends after it; the rows of a wrapped paragraph run on
 /// (a row that ends in a hyphen always does). The block's own width is the measure: the rows' widest. Upright blocks only: a
 /// turned block keeps its rows together.
-fn written_paragraphs(b: &pdfcraft_edit::TextBlock, lines: &[pdfcraft_edit::TextLine]) -> Vec<(String, [f64; 4], [bool; 2])> {
-    let whole = || vec![(b.text.clone(), b.rect, [b.editor_text.starts_with(char::is_whitespace), b.editor_text.ends_with(char::is_whitespace)])];
+fn written_paragraphs(b: &pdfcraft_edit::TextBlock, lines: &[pdfcraft_edit::TextLine]) -> Vec<(String, [f64; 4], [bool; 2], bool)> {
+    let whole =
+        || vec![(b.text.clone(), b.rect, [b.editor_text.starts_with(char::is_whitespace), b.editor_text.ends_with(char::is_whitespace)], false)];
     let texts: Vec<&str> = b.row_texts.iter().map(String::as_str).collect();
     if b.rows.len() < 2 || texts.len() != b.rows.len() || b.rotation.abs() > 0.1 {
         return whole();
@@ -607,6 +610,22 @@ fn written_paragraphs(b: &pdfcraft_edit::TextBlock, lines: &[pdfcraft_edit::Text
             breaks.push(k);
         }
     }
+    // the widest row is the measure itself, so nothing is free on it: it was broken on purpose too when the block is written lines
+    // — every other row it holds was broken on purpose (one at least) — and its next row does not go on in lower case
+    let widest = |k: usize| {
+        let r = span(&rows[k]);
+        if rtl { r[0] <= left } else { r[1] >= right }
+    };
+    let others: Vec<usize> = (0..rows.len() - 1).filter(|&k| !widest(k)).collect();
+    if !others.is_empty() && others.iter().all(|k| breaks.contains(k)) {
+        for k in (0..rows.len() - 1).filter(|&k| widest(k)) {
+            let goes_on = texts[k + 1].trim_start().starts_with(char::is_lowercase);
+            if !pdfcraft_export::hyphen_runs_on(texts[k].trim_end()) && !goes_on {
+                breaks.push(k);
+            }
+        }
+        breaks.sort_unstable();
+    }
     if breaks.is_empty() {
         return whole();
     }
@@ -626,12 +645,15 @@ fn written_paragraphs(b: &pdfcraft_edit::TextBlock, lines: &[pdfcraft_edit::Text
         // the source's own spaces around it: the editor text's, at the block's ends; none inside it (a row ends a line there)
         let editor = b.editor_text.as_str();
         let around = [start == 0 && editor.starts_with(char::is_whitespace), end == rows.len() - 1 && editor.ends_with(char::is_whitespace)];
-        out.push((text, rect, around));
+        // a paragraph that ends before the block's last row ends where its writer broke the line
+        out.push((text, rect, around, end < rows.len() - 1));
         start = end + 1;
     }
     out
 }
 
+/// WHIQ (item 75): an angle in degrees as the turn it is, in (-180, 180] (text on a page shown turned by 270° is upright at 0,
+/// not at -360).
 fn turned(degrees: f64) -> f64 {
     let r = degrees.rem_euclid(360.0);
     if r > 180.0 { r - 360.0 } else { r }

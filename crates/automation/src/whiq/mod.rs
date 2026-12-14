@@ -97,7 +97,7 @@ const INSTRUCTIONS: &str = "PdfCraft is the platform's PDF engine. The tools: op
 answer its `document` handle — pass it as `document` to act on that document while others are open (default: the active one); save \
 writes it as PDF (in place, or to a path the document is on after); close frees one. inspect gives its properties, or with kind the \
 full list of its comments, fields, bookmarks, images, links, attachments, fonts, layers or pages; export_markdown reads its text \
-(headings, Markdown tables; OCR for scanned pages); render draws pages (SVG with a selectable text layer, or PNG to look at); convert \
+(headings, Markdown tables; a scanned page is named for the platform's OCR tool); render draws pages (SVG with a selectable text layer, or PNG to look at); convert \
 makes one PDF from PDFs, images, HTML, Markdown and text. Every change is a command, run with execute or many in one call with batch \
 (all or nothing unless keepGoing): rotate, delete_pages, move_pages, extract_pages, split, insert_file, crop, fill_form, annotate, \
 redact, watermark, header_footer, add_text, add_image, set_metadata, bookmark, label_pages, flatten, protect, attach, undo, search \

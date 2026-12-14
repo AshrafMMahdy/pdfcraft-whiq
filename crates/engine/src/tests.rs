@@ -5746,6 +5746,28 @@ fn exported_paragraphs_end_at_a_written_break_and_keep_a_line_end_hyphen() {
     );
     // (the reading holds the three written lines as one block: the export ends its paragraphs)
     assert!(d.text_blocks(0).iter().any(|b| b.text.starts_with("Prepared for: Commercial Manager Date:")), "{:?}", d.text_blocks(0));
+    // the first written line the block's widest: nothing is free on it, but the block's other lines were broken on purpose
+    let paragraphs = |lines: &[(i32, &str)]| {
+        let ops: String = lines.iter().map(|(y, t)| format!("BT /F1 10 Tf 72 {y} Td ({t}) Tj ET\n")).collect();
+        let pdf = format!(
+            "%PDF-1.4\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj\n3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>> endobj\n4 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>> endobj\n5 0 obj <</Length {}>> stream\n{ops}endstream endobj\ntrailer <</Root 1 0 R>>\n%%EOF\n",
+            ops.len()
+        );
+        let mut s = Session::new();
+        let id = s.open("breaks.pdf", None, Arc::new(pdf.into_bytes()), None).unwrap();
+        // the paragraphs as the export writes them (the flowing text joins a wrapped line to the next: a written break it keeps)
+        let md = String::from_utf8(s.get(id).unwrap().export_office(compare::OfficeFormat::Markdown)).unwrap();
+        md.split("\n\n").map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        paragraphs(&[(760, "Prepared for: Contractor's Commercial Manager, Aurora"), (746, "Date: 20 August 2026"), (732, "Contract: AT-CON-001")]),
+        ["Prepared for: Contractor's Commercial Manager, Aurora", "Date: 20 August 2026", "Contract: AT-CON-001"]
+    );
+    // a wrapped paragraph's widest row runs on: its next row goes on in lower case
+    assert_eq!(
+        paragraphs(&[(760, "The contractor must fund the mobilisation of the precast"), (746, "factory orders."), (732, "Date: 20 August 2026")]),
+        ["The contractor must fund the mobilisation of the precast factory orders.", "Date: 20 August 2026"]
+    );
 }
 
 /// WHIQ (item 79): the export's headings are the document's own — its heading tags when it is tagged with them, its outline

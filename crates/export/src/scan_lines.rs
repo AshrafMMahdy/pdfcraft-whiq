@@ -11,9 +11,9 @@
 //!   told from their ground by Otsu's split of the top-hat, taken twice (the second, among the lower values, keeps a light grey
 //!   border beside black text).
 //! - A piece of a line is a straight run longer than the tallest word in its rows (no letter's stroke is longer than its word
-//!   is tall; the page's tallest where no word lies there), so a line set a little askew, which prints as steps, is still found
-//!   as its steps. Pieces that touch row to row (column to column) are one line; a level line is longer than the widest word in
-//!   its columns (a plumb one the tallest in its rows) and thinner than the words' middle height.
+//!   is tall; where no word lies in its rows there is no letter, and it outgrows the shortest word), so a line set a little
+//!   askew, which prints as steps, is still found as its steps. Pieces that touch row to row (column to column) are one line; a level line is longer than the widest word in
+//!   its columns, a plumb one than the tallest in its rows (no word is), and both thinner than the words' middle height.
 //! - The page's tilt is the middle slope of its lines; the lines are turned level by it, and [`Straight`] turns the words the
 //!   same way, so words and lines meet as they were printed.
 
@@ -110,16 +110,19 @@ pub fn scan_lines(rgba: &[u8], width: usize, height: usize, scale: f64, page_hei
         words.iter().map(|w| [w[0] * scale, (page_height - w[3]) * scale, w[2] * scale, (page_height - w[1]) * scale]).collect();
     let widest = boxes.iter().map(|b| b[2] - b[0]).fold(0.0, f64::max);
     let tallest = boxes.iter().map(|b| b[3] - b[1]).fold(0.0, f64::max);
-    let narrowest = boxes.iter().map(|b| b[2] - b[0]).fold(f64::INFINITY, f64::min);
     let shortest = boxes.iter().map(|b| b[3] - b[1]).fold(f64::INFINITY, f64::min);
     let mut heights: Vec<f64> = boxes.iter().map(|b| b[3] - b[1]).collect();
     heights.sort_by(f64::total_cmp);
     let middle_height = heights[heights.len() / 2];
-    // what a run must outgrow to be a line: no letter's stroke is longer than its own word is tall (wide), so a plumb run is
-    // measured against the tallest word in its rows, a level one against the widest word in its columns (a header band's
-    // separators are longer than its words but may be shorter than the page's title); where no word lies there, against the
-    // page's tallest (widest) word
-    let plumb_bar = |from: f64, to: f64| boxes.iter().filter(|b| b[1] < to && b[3] > from).map(|b| b[3] - b[1]).reduce(f64::max).unwrap_or(tallest);
+    // what a run must outgrow: a piece, the tallest word in its rows (no letter's stroke is longer than its word is tall); a
+    // line, besides, the widest word in its columns (level) or the tallest in its rows (plumb) — no word is longer — so a header
+    // band's separators, longer than its words but shorter than the page's title, are lines; a line where no word lies there,
+    // the page's tallest (widest) word
+    let tallest_in_rows = |from: f64, to: f64| boxes.iter().filter(|b| b[1] < to && b[3] > from).map(|b| b[3] - b[1]).reduce(f64::max);
+    let plumb_bar = |from: f64, to: f64| tallest_in_rows(from, to).unwrap_or(tallest);
+    // a piece where no word lies in its rows is no letter's stroke: it outgrows the shortest word (a table's row line runs between
+    // its text rows, and laid askew prints as steps shorter than the page's title is tall)
+    let piece_bar = |from: f64, to: f64| tallest_in_rows(from, to).unwrap_or(shortest);
     let level_bar = |from: f64, to: f64| boxes.iter().filter(|b| b[0] < to && b[2] > from).map(|b| b[2] - b[0]).reduce(f64::max).unwrap_or(widest);
     // grey levels (Rec. 601 luma); ink against paper
     let grey: Vec<u8> = rgba
@@ -168,11 +171,13 @@ pub fn scan_lines(rgba: &[u8], width: usize, height: usize, scale: f64, page_hei
         let i = y * width + x;
         dark(i) && ((x + 1 < width && !dark(i + 1)) || (x > 0 && !dark(i - 1)))
     };
-    // the runs no word could outgrow first (the shortest bar there is), then each against its own
-    let mut rows = runs(height, width, narrowest, |y, x| feature[y * width + x] || edge_level(x, y));
-    rows.retain(|p| (p.to - p.from) as f64 > level_bar(p.from as f64, p.to as f64));
+    // the runs no letter's stroke could outgrow first (the shortest word there is), then each against the words in its rows (a
+    // level piece's stroke would be a letter's of a word in its row: a line laid askew prints as steps, each shorter than the
+    // words it runs beside, yet longer than their letters)
+    let mut rows = runs(height, width, shortest, |y, x| feature[y * width + x] || edge_level(x, y));
+    rows.retain(|p| (p.to - p.from) as f64 > piece_bar(p.at as f64, p.at as f64 + 1.0));
     let mut cols = runs(width, height, shortest, |x, y| feature[y * width + x] || edge_plumb(x, y));
-    cols.retain(|p| (p.to - p.from) as f64 > plumb_bar(p.from as f64, p.to as f64));
+    cols.retain(|p| (p.to - p.from) as f64 > piece_bar(p.from as f64, p.to as f64));
     let level: Vec<Found> = lines_of(&rows).into_iter().filter(|f| f.to - f.from > level_bar(f.from, f.to) && f.thick < middle_height).collect();
     let plumb: Vec<Found> = lines_of(&cols).into_iter().filter(|f| f.to - f.from > plumb_bar(f.from, f.to) && f.thick < middle_height).collect();
     if level.is_empty() && plumb.is_empty() {
@@ -483,6 +488,20 @@ mod tests {
         let r = found.straight.rect(word);
         let (mx, my) = ((r[0] + r[2]) / 2.0, 200.0 - (r[1] + r[3]) / 2.0);
         assert!((mx - u).abs() < 1.0 && (my - v).abs() < 1.0, "the word lands at {mx}, {my}");
+    }
+
+    #[test]
+    fn a_grid_laid_askew_keeps_its_row_lines_beside_a_wide_word() {
+        // a description 75 pt wide in the first column: the askew lines' steps (about 70 pt at 0.8°) are shorter than it
+        let px = page(&COLS, &ROWS, 60, 0.8f64.to_radians(), &|_, _| None);
+        let mut ws = words();
+        ws.push([22.0, 112.0, 97.0, 120.0]);
+        let found = scan_lines(&px, 600, 400, 2.0, 200.0, &ws);
+        assert!(near(&level_ys(&found), &ROWS), "{:?}", level_ys(&found));
+        // each row line reaches the first column
+        for r in found.rules.iter().filter(|r| r[1] == r[3] && r[2] - r[0] > 200.0) {
+            assert!(r[0] < 25.0, "a row line starts at {}", r[0]);
+        }
     }
 
     #[test]
