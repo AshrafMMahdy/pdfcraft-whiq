@@ -531,6 +531,14 @@ reads a scan.
   now "The slab on level three was poured on Monday morning", one line at the scan's size (43.8 against the true 44.4). A box as
   tall as the type and a box round the ink give the same line. A line with no word Helvetica draws (Arabic) is sized by its boxes'
   heights. Measured with `even_line`'s unit test (three kinds of box) and the WHIQ test of a scan read back.
+- **A scanned header band's separators are found beside a taller title** (`scan_lines`). A dark header band with light separators
+  and a light bottom border: the border is a step between the band and the paper that neither top-hat sees, so each separator
+  breaks there, and its piece in the band was measured against the page's tallest word (a title taller than the band) and dropped
+  — the header row read as one cell (found on Google Vision's words laid out on a 200 dpi scan; the 100 dpi copy read right). A
+  run is now measured against the tallest word in its own rows (plumb) or the widest in its own columns (level): no letter's
+  stroke is longer than its own word, so strokes are still refused; where no word lies there, the page's tallest (widest), as
+  before. Test `a_dark_header_bands_light_separators_are_lines_beside_a_taller_title` (fails before the change); the scanned
+  samples read the same or better (milestones 61% → 65% of cells).
 - Tests: `scanned_pages_are_named_for_the_platforms_ocr_and_ocr_makes_them_searchable` (the read's note, the refusal, a typed page
   beside a scan, a batch, the arguments, `ocr` by recognition and by given words, a bordered scanned table both ways, given words
   refused in words), `arabic_scans_are_made_searchable_in_typed_order` (skips without an Arabic face, as before);
