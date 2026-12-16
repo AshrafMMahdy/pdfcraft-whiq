@@ -540,7 +540,13 @@ impl PdfCraftApp {
                     self.notify_fmt("{name} is too large for a word list (at most 1 MB).", &[("name", &name)]);
                     return;
                 }
-                self.redact_search.words = pdfcraft_engine::redact_word_list(&pdfcraft_engine::decode_text(&bytes)).join("\n");
+                match pdfcraft_engine::redact_word_list(&pdfcraft_engine::decode_text(&bytes)) {
+                    Ok(list) => self.redact_search.words = list.join("\n"),
+                    Err(why) => {
+                        self.notify_fmt("{name}: {why}", &[("name", &name), ("why", &why)]);
+                        return;
+                    }
+                }
                 self.redact_search.mode = crate::redact_ui::SearchMode::Words;
             }
         }

@@ -267,7 +267,9 @@ pub(super) fn arabic_error(e: GlyphError, text: &str) -> EditError {
                                (to build it in, set CRAFT_FONTS_DIR to a craft-fonts checkout that has an Arab face)"
             .into(),
         GlyphError::Missing => format!("the Arabic font can't show \"{text}\""),
-        GlyphError::TooComplex => format!("the Arabic font's glyphs for \"{text}\" are too complex"),
+        GlyphError::TooComplex => {
+            format!("the Arabic font's glyphs for \"{text}\" have more than 256 outlines or 4,096 points each, so they cannot be drawn")
+        }
     })
 }
 
@@ -277,7 +279,9 @@ pub(super) fn hebrew_error(e: GlyphError, text: &str) -> EditError {
                                (to build it in, set CRAFT_FONTS_DIR to a craft-fonts checkout that has a Hebr face)"
             .into(),
         GlyphError::Missing => format!("the Hebrew font can't show \"{text}\""),
-        GlyphError::TooComplex => format!("the Hebrew font's glyphs for \"{text}\" are too complex"),
+        GlyphError::TooComplex => {
+            format!("the Hebrew font's glyphs for \"{text}\" have more than 256 outlines or 4,096 points each, so they cannot be drawn")
+        }
     })
 }
 
@@ -287,7 +291,7 @@ pub(super) fn thai_error(e: GlyphError, text: &str) -> EditError {
             "Thai text needs a Thai font in this build; rebuild with CRAFT_FONTS_DIR pointing to craft-fonts with a Thai face".into()
         }
         GlyphError::Missing => format!("the Thai font can't show \"{text}\""),
-        GlyphError::TooComplex => "the Thai glyphs are too complex; use a shorter text box".into(),
+        GlyphError::TooComplex => "the Thai glyphs have more than 256 outlines or 4,096 points each, so they cannot be drawn".into(),
     })
 }
 

@@ -497,7 +497,15 @@ impl Automation {
                 } else {
                     pdfcraft_engine::text_fonts::installed_directories()
                 };
-                json!({"fonts": pdfcraft_engine::text_fonts::discover(&roots).into_iter().map(|f| json!({"path":f.path,"family":f.family,"font":f.face})).collect::<Vec<_>>()})
+                {
+                    let (fonts, left) = pdfcraft_engine::text_fonts::discover_said(&roots);
+                    let mut out =
+                        json!({"fonts": fonts.into_iter().map(|f| json!({"path":f.path,"family":f.family,"font":f.face})).collect::<Vec<_>>()});
+                    if !left.is_empty() {
+                        out["left_out"] = json!(left.into_iter().map(|(p, why)| json!({"path": p, "why": why})).collect::<Vec<_>>());
+                    }
+                    out
+                }
             }
             "text_font_import" => {
                 let page = self.page(&a)?;
@@ -505,10 +513,15 @@ impl Automation {
                 let file = std::fs::File::open(&path).map_err(failed)?;
                 use std::io::Read;
                 let mut bytes = Vec::new();
-                file.take((16 << 20) + 1).read_to_end(&mut bytes).map_err(failed)?;
-                if bytes.len() > 16 << 20 {
-                    return Err(ToolError::InvalidArgs("font input exceeds 16 MiB".into()));
-                }
+                // (item 76: within this process's memory budget — it was 16 MiB, which refused real CJK fonts)
+                let most = pdfcraft_cos::memory::budget();
+                file.take(most.saturating_add(1)).read_to_end(&mut bytes).map_err(failed)?;
+                pdfcraft_cos::memory::fits(
+                    bytes.len() as u64,
+                    "the font file",
+                    "use a smaller font file, or start the engine with a larger --max-memory-mb",
+                )
+                .map_err(ToolError::InvalidArgs)?;
                 let before: Vec<_> = self.doc(&a)?.text_editor_fonts(page).into_iter().map(|f| f.resource).collect();
                 let mut out = self.apply(&a, Edit::RegisterTextFont { page, bytes: Arc::new(bytes) })?;
                 let added = self

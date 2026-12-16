@@ -81,11 +81,10 @@ impl Session {
         // scripts were left alone) and a count in the undo step's label.
         let renamed_note = |renamed: &[(String, String)]| {
             (!renamed.is_empty()).then(|| {
-                let shown: Vec<String> = renamed.iter().take(5).map(|(old, new)| format!("{old} → {new}")).collect();
-                let more = renamed.len().saturating_sub(shown.len());
-                let more = if more > 0 { format!(", and {more} more") } else { String::new() };
+                // (every rename: item 76, it named 5 and "N more" with no way to the rest)
+                let shown: Vec<String> = renamed.iter().map(|(old, new)| format!("{old} → {new}")).collect();
                 format!(
-                    "inserted pages renamed {} form field{} to keep their names separate ({}{more}); scripts that refer to the old names were not rewritten",
+                    "inserted pages renamed {} form field{} to keep their names separate ({}); scripts that refer to the old names were not rewritten",
                     renamed.len(),
                     if renamed.len() == 1 { "" } else { "s" },
                     shown.join(", ")

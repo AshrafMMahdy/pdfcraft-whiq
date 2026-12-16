@@ -3014,7 +3014,7 @@ fn partial_appearance_keeps_custom_default_appearance_and_font_resources() {
 #[test]
 fn repeated_partial_appearance_edits_keep_the_default_appearance_one_operator_each() {
     let mut doc = fixture();
-    for size in [9.0, 11.0, 14.0, 250.0, 400.0] {
+    for size in [9.0, 11.0, 14.0, 250.0, 300.0] {
         let props = FieldProps {
             appearance: Some(LookPatch { text: Some([0.0, 0.5, 0.0]), ..Default::default() }),
             font_size: Some(size),
@@ -3027,6 +3027,10 @@ fn repeated_partial_appearance_edits_keep_the_default_appearance_one_operator_ea
     assert_eq!(da.matches(" rg").count() + da.matches(" g").count(), 1, "{da}");
     // Sizes up to the 300 points `parse_da` reads are kept, not cut to 100.
     assert_eq!(appearance::parse_da(&da).size, 300.0, "{da}");
+    // Past 300 points the change is refused, naming the range (item 76: it was held to 300 without a word).
+    let over = FieldProps { font_size: Some(400.0), ..Default::default() };
+    let err = set_props(&mut doc, "name", &over).unwrap_err().to_string();
+    assert!(err.contains("0 (auto) to 300 points"), "{err}");
 }
 
 #[test]

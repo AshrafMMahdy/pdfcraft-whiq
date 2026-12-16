@@ -501,11 +501,13 @@ impl Document {
             _ => Arc::new(self.scan_for(num).map(|(id, o)| self.decrypted(id, o)).ok_or(CosError::MissingObject(num))?),
         };
         let Object::Stream(s) = &*loaded else { return Err(CosError::MissingObject(num)) };
-        let n = s.dict.int(b"N").unwrap_or(0).clamp(0, 1_000_000) as usize;
+        // Every object the stream holds (item 76: `/N` was held to 1,000,000). Each index pair takes at least four bytes ("1 0 "), so
+        // the room set aside is bounded by the data, and the loop below stops where the index does.
+        let n = usize::try_from(s.dict.int(b"N").unwrap_or(0).max(0)).unwrap_or(usize::MAX);
         let first = usize::try_from(s.dict.int(b"First").unwrap_or(0).max(0)).ok();
         let data = s.decoded_within(self.stream_limit)?;
         let mut lx = Lexer::new(&data, 0);
-        let mut index = Vec::with_capacity(n);
+        let mut index = Vec::with_capacity(n.min(data.len() / 4));
         for _ in 0..n {
             let (Some(Object::Int(onum)), Some(Object::Int(off))) = (lx.object().ok(), lx.object().ok()) else { break };
             index.push(objstm_member(onum, off, first, data.len()));

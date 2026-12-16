@@ -19,6 +19,8 @@ pub struct SvgPage {
     /// The displayed page's size in points.
     pub width: f32,
     pub height: f32,
+    /// What the drawing left out or drew otherwise, as the raster render says it (item 76: the SVG path said nothing).
+    pub warnings: Vec<crate::RenderWarning>,
 }
 
 /// Renders pages of one document as SVG, parsing the file once.
@@ -48,7 +50,8 @@ impl SvgRenderer {
         let pdf = self.pdf.as_ref().ok_or_else(|| "the PDF could not be read".to_string())?;
         let pages = pdf.pages();
         let p = pages.get(page).ok_or_else(|| format!("page {} does not exist (the document has {} pages)", page + 1, pages.len()))?;
-        let settings = self.config.settings();
+        let sink = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let settings = crate::raster::warning_settings(&self.config.settings(), sink.clone());
         let drawn = catch_unwind(AssertUnwindSafe(|| {
             let cache = hayro_svg::RenderCache::new();
             let svg = hayro_svg::convert(p, &cache, &settings, &hayro_svg::SvgRenderSettings { bg_color: [255, 255, 255, 255] });
@@ -64,7 +67,7 @@ impl SvgRenderer {
                 None => svg.push_str(&layer),
             }
         }
-        Ok(SvgPage { svg, width, height })
+        Ok(SvgPage { svg, width, height, warnings: crate::raster::take_warnings(&sink) })
     }
 }
 

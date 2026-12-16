@@ -5,10 +5,24 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 use serde::Serialize;
 use std::collections::HashSet;
 
-const MAX_SEGMENTS: usize = 20_000;
+/// What one segment holds while snapping: its two ends (32 bytes) and its two snap targets (32 bytes).
+const BYTES_PER_SEGMENT: usize = 64;
+
+/// The most segments a page's geometry holds: what fits in this process's memory budget (item 76: it was 20,000, which cut snapping
+/// on a dense drawing). Past it, extraction stops and the geometry says `truncated`.
+fn max_segments() -> usize {
+    pdfcraft_cos::memory::budget_bytes() / BYTES_PER_SEGMENT
+}
+
 /// Endpoints and midpoints together, across the whole page.
-const MAX_TARGETS: usize = 2 * MAX_SEGMENTS;
-const MAX_BYTES: usize = 16 * 1024 * 1024;
+fn max_targets() -> usize {
+    max_segments().saturating_mul(2)
+}
+
+/// The most content decoded for one page's geometry, in all: the memory budget (item 76: it was 16 MiB).
+fn max_bytes() -> usize {
+    pdfcraft_cos::memory::budget_bytes()
+}
 /// WHIQ (item 79.6): a subpath of straight lines (its corners in user space, as drawn) that is a box square to the axes — four
 /// corners, or five with the last back on the first, each side level or upright in turn — as `[x0, y0, x1, y1]`, and the way it
 /// turns (as `re`'s box is told apart from a ring's hole).
@@ -109,7 +123,7 @@ fn remember_close(closures: &mut Vec<[Point; 2]>, current: Option<Point>, start:
     if let (Some(a), Some(b)) = (current, start)
         && distance(a, b) > 1e-9
     {
-        if closures.len() >= MAX_SEGMENTS {
+        if closures.len() >= max_segments() {
             return false;
         }
         closures.push([a, b]);
@@ -124,6 +138,9 @@ impl Geometry {
     }
     pub fn snap(&self, at: Point, tolerance: f64, options: SnapOptions) -> Result<Option<Snap>> {
         check_points(&[at])?;
+        // AGREED LIMIT (owner, 2026-11-28): a snap tolerance of 0–10,000 user units — more is refused, naming it (the tool's schema says
+        // so) — why: item 26 rule 4, a figure of ours: a page side is at most 14,400 units, so a wider reach means nothing (classified in
+        // item 76) — arbitrary by agreement.
         if !tolerance.is_finite() || !(0.0..=10_000.0).contains(&tolerance) {
             return Err(invalid("snap tolerance must be between 0 and 10000 user units"));
         }
@@ -169,7 +186,7 @@ impl Geometry {
     }
     /// Whether the segment was accepted (finite, non-degenerate and within the cap).
     fn segment(&mut self, a: Point, b: Point) -> bool {
-        if self.segments.len() >= MAX_SEGMENTS {
+        if self.segments.len() >= max_segments() {
             self.truncated = true;
             return false;
         }
@@ -181,7 +198,7 @@ impl Geometry {
     }
     /// Snap targets are recorded only for accepted geometry, and are capped.
     fn target(&mut self, ends: [Point; 2], mid: Point) {
-        if self.targets() >= MAX_TARGETS {
+        if self.targets() >= max_targets() {
             self.truncated = true;
             return;
         }
@@ -195,7 +212,7 @@ impl Geometry {
     }
     fn curve(&mut self, points: [Point; 4], depth: usize) {
         let [a, b, c, d] = points;
-        if self.segments.len() >= MAX_SEGMENTS {
+        if self.segments.len() >= max_segments() {
             self.truncated = true;
             return;
         }
@@ -238,6 +255,10 @@ enum Space {
 }
 impl Walker<'_> {
     fn walk(&mut self, object: &Object, resources: &Dict, initial: Matrix, depth: usize) -> Result<()> {
+        // AGREED LIMIT (owner, 2026-11-28): 32 levels of Form artwork, 4,096 content streams and 256 nested saves read for a page's
+        // snap geometry, and 256 nearby segments tested for crossings at one point — past them the geometry says `truncated` (or
+        // `intersection_limited`) — why: item 26 rule 5 (classified in item 76) — necessary because each level is a recursion frame, a
+        // Form drawn again is read again, and crossings grow as the square of the segments tested.
         if depth >= 32 || self.streams >= 4096 || self.geometry.truncated {
             self.geometry.truncated = true;
             return Ok(());
@@ -249,7 +270,7 @@ impl Walker<'_> {
             for part in arr {
                 let s = self.doc.resolve(part);
                 if let Object::Stream(s) = s.as_ref() {
-                    let remaining = MAX_BYTES.saturating_sub(self.bytes).saturating_sub(joined.len());
+                    let remaining = max_bytes().saturating_sub(self.bytes).saturating_sub(joined.len());
                     if remaining == 0 {
                         self.geometry.truncated = true;
                         break;
@@ -268,7 +289,7 @@ impl Walker<'_> {
             return self.ops(&joined, resources, initial, depth);
         }
         let Object::Stream(stream) = o.as_ref() else { return Ok(()) };
-        let remaining = MAX_BYTES.saturating_sub(self.bytes);
+        let remaining = max_bytes().saturating_sub(self.bytes);
         if remaining == 0 {
             self.geometry.truncated = true;
             return Ok(());
@@ -312,8 +333,8 @@ impl Walker<'_> {
             [x, y]
         };
         for op in parse(data).ops {
-            if self.geometry.segments.len().saturating_add(path.segments.len()) >= MAX_SEGMENTS
-                || self.geometry.targets().saturating_add(path.targets()) >= MAX_TARGETS
+            if self.geometry.segments.len().saturating_add(path.segments.len()) >= max_segments()
+                || self.geometry.targets().saturating_add(path.targets()) >= max_targets()
             {
                 self.geometry.truncated = true;
                 break;
@@ -474,8 +495,8 @@ impl Walker<'_> {
                         // Filling implicitly closes every open subpath, not just the last one.
                         // Stroke-only S leaves its open subpaths unchanged.
                         for [a, b] in closures.drain(..) {
-                            if self.geometry.segments.len().saturating_add(path.segments.len()) >= MAX_SEGMENTS
-                                || self.geometry.targets().saturating_add(path.targets()) >= MAX_TARGETS
+                            if self.geometry.segments.len().saturating_add(path.segments.len()) >= max_segments()
+                                || self.geometry.targets().saturating_add(path.targets()) >= max_targets()
                             {
                                 path.truncated = true;
                                 break;

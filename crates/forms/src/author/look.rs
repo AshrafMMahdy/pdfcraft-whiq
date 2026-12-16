@@ -31,6 +31,9 @@ impl LookPatch {
                 return invalid("appearance colours must be finite RGB values between 0 and 1");
             }
         }
+        // AGREED LIMIT (owner, 2026-11-28): a field border of 0–12 points — wider is refused, naming it (the tool's description says
+        // so) — why: item 26 rule 4, a figure of ours around Acrobat's own thin, medium and thick (1, 2 and 3 points) (classified in
+        // item 76) — arbitrary by agreement.
         if self.width.is_some_and(|v| !v.is_finite() || !(0.0..=12.0).contains(&v)) {
             return invalid("border width must be between 0 and 12 points");
         }
@@ -51,8 +54,8 @@ pub(super) fn patch_da(da: &str, size: Option<f64>, patch: &LookPatch) -> String
     if patch.font.is_some() || size.is_some() {
         let old = appearance::parse_da(da);
         let font = patch.font.map_or_else(|| old.font.clone(), |f| f.resource().to_string());
-        // `parse_da` reads sizes up to 300 points; keep the same bound when writing.
-        let size = appearance::fmt(size.unwrap_or(old.size).clamp(0.0, 300.0));
+        // Within 0–300 points: `set_props` refuses more, and `parse_da` reads a file's larger size as 300.
+        let size = appearance::fmt(size.unwrap_or(old.size));
         let at = toks.iter().enumerate().rev().find(|(i, t)| t.as_str() == "Tf" && *i >= 2).map(|(i, _)| i);
         match at {
             Some(i) => {
@@ -299,7 +302,8 @@ pub fn look(doc: &Document, f: &Field) -> Look {
 /// A `/DA` string with the given font, size and colour.
 pub(super) fn da_string(font: FieldFont, size: f64, c: [f64; 3]) -> String {
     let f = crate::appearance::fmt;
-    format!("/{} {} Tf {} {} {} rg", font.resource(), f(size.clamp(0.0, 100.0)), f(c[0]), f(c[1]), f(c[2]))
+    // Within 0–300 points, as `set_props` and `parse_da` hold it (item 76: it was held to 100 here without a word).
+    format!("/{} {} Tf {} {} {} rg", font.resource(), f(size), f(c[0]), f(c[1]), f(c[2]))
 }
 
 /// Regenerate every widget appearance of a field from its current value and settings. A value or

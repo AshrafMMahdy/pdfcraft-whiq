@@ -10,9 +10,13 @@ use pdfcraft_model::Page;
 
 use crate::alt::{page_content, standard, tree_root};
 
-const MAX_HEADINGS: usize = 10_000;
-const MAX_VISITS: usize = 1_000_000;
+// AGREED LIMIT (owner, 2026-11-28): 256 levels of structure tags read for headings, 256 characters of a heading's title, 256 nested
+// saves tracked while its text is placed — past them the rest is not read, and the answer says so — why: item 26 rule 5 (classified
+// in item 76) — necessary because each level is a recursion frame, a title that repeats one mark would pile up gigabytes, and each save
+// copies the text state. (Every tag is read, item 76: past 1,000,000 the rest were left out.)
 const MAX_DEPTH: usize = 256;
+/// Agreed in item 26 (D49, `xfdf/src/common.rs`): the headings read, and the answer says when more were left out.
+const MAX_HEADINGS: usize = 10_000;
 /// Characters kept of a heading's title.
 const MAX_TITLE: usize = 256;
 
@@ -34,7 +38,6 @@ struct Walker<'a> {
     pages: &'a [Page],
     page_index: HashMap<ObjRef, usize>,
     seen: HashSet<ObjRef>,
-    visits: usize,
     /// Per page: the text each MCID shows (read once per page).
     texts: HashMap<usize, HashMap<i64, String>>,
     /// The pages whose headings are wanted (WHIQ, item 79: an export of some pages reads only their text).
@@ -60,7 +63,6 @@ pub fn headings_where(doc: &Document, want: &dyn Fn(usize) -> bool) -> (Vec<Head
         pages: &pages,
         page_index: pages.iter().enumerate().map(|(i, p)| (p.obj, i)).collect(),
         seen: HashSet::new(),
-        visits: 0,
         texts: HashMap::new(),
         want,
         any: false,
@@ -75,16 +77,11 @@ pub fn headings_where(doc: &Document, want: &dyn Fn(usize) -> bool) -> (Vec<Head
 impl Walker<'_> {
     /// Whether `k` may be visited (bounded depth and size, each object once).
     fn enter(&mut self, k: &Object, depth: usize) -> bool {
-        self.visits += 1;
         // WHIQ (item 79): each bound says when it stops the reading
         if depth > MAX_DEPTH {
             pdfcraft_geom::limits::hit("a11y.headings_depth", || {
                 format!("structure tags nested deeper than {MAX_DEPTH} levels were not read for headings (a bound against damaged files)")
             });
-            return false;
-        }
-        if self.visits > MAX_VISITS {
-            pdfcraft_geom::limits::left_out("a11y.headings_visits", "structure tree entries read for headings", MAX_VISITS);
             return false;
         }
         if self.out.len() >= MAX_HEADINGS {
@@ -250,7 +247,14 @@ pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
                 stack.pop();
             }
             b"q" if saved.len() < MAX_SAVED => saved.push((gs.clone(), tm, tlm)),
-            b"q" => unsaved += 1,
+            b"q" => {
+                pdfcraft_geom::limits::hit("a11y.heading_saves", || {
+                    "text inside more than 256 nested saves was placed without its saved state when headings were read (a bound against \
+                     damaged files)"
+                        .to_string()
+                });
+                unsaved += 1;
+            }
             b"Q" if unsaved > 0 => unsaved -= 1,
             b"Q" => {
                 if let Some(saved) = saved.pop() {

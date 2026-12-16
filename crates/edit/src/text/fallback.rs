@@ -90,11 +90,9 @@ fn fonts_shown(doc: &Document, page: &Dict, resources: &Dict) -> Option<std::col
     while let Some(res) = pending.pop() {
         for (_, x) in res.get(b"XObject").and_then(|x| doc.dict(x)).unwrap_or_default().iter() {
             let Some(r) = x.as_ref() else { continue };
+            // Every Form, however many (item 76: past 4,096 no fallback font was found); `seen` stops a loop.
             if !seen.insert(r) {
                 continue;
-            }
-            if seen.len() > 4096 {
-                return None;
             }
             let Object::Stream(s) = &*doc.get(r) else { continue };
             if s.dict.name(b"Subtype") != Some(b"Form") {
@@ -215,7 +213,10 @@ fn type3_path(face: &CraftFont, ch: char) -> Result<(Vec<u8>, f64), EditError> {
     let glyph = japanese_glyph_from(face, ch).map_err(|e| match e {
         GlyphError::NoFont => no_japanese_font(),
         GlyphError::Missing => EditError::Invalid(format!("the {} fallback font has no glyph for U+{:04X}", face.family, ch as u32)),
-        GlyphError::TooComplex => EditError::Invalid(format!("the {} fallback glyph U+{:04X} is too complex", face.family, ch as u32)),
+        GlyphError::TooComplex => EditError::Invalid(format!(
+            "the {} fallback glyph U+{:04X} has more than 256 outlines or 4,096 points, so it cannot be drawn",
+            face.family, ch as u32
+        )),
     })?;
     let (dx, width) = proportional(ch, &glyph);
     let scale = 1000.0;

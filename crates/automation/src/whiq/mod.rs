@@ -502,7 +502,7 @@ fn call(shared: &Arc<Shared>, tx: &mpsc::Sender<Work>, id: Value, raw: &str, arg
     let name = if names.iter().any(|n| n == raw) || (shared.settings.test_hooks && raw == "__sleep") {
         raw.to_string()
     } else {
-        let near = closest(raw, names.iter().map(String::as_str), 5);
+        let near = closest(raw, names.iter().map(String::as_str), contract::CLOSEST);
         shared.reply(
             &id,
             WhiqError::new(code::NOT_FOUND, format!("no tool named {raw:?}"), "tools/list names every tool").with("closest", json!(near)).result(&[]),
@@ -756,7 +756,7 @@ fn job_status(shared: &Shared, id: Option<&Value>) -> Value {
     let Some(n) = parse_job(v).filter(|n| st.jobs.contains_key(n)) else {
         let ids: Vec<String> = st.jobs.keys().map(|k| job_name(*k)).collect();
         return WhiqError::new(code::NOT_FOUND, format!("no job {v} (a finished job is forgotten once 500 newer ones have run)"), "job_status without job_id lists the jobs of this process")
-            .with("closest", json!(ids.iter().rev().take(5).collect::<Vec<_>>()))
+            .with("closest", json!(ids.iter().rev().take(contract::CLOSEST).collect::<Vec<_>>()))
             .result(&[]);
     };
     let Some(j) = st.jobs.get(&n) else { return ok_result(&json!({}), &[]) };

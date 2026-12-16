@@ -94,7 +94,8 @@ fn invalid_batch_arguments_and_outside_paths_write_nothing() {
         json!({"out_dir":"."}),
         json!({"quality":0}),
         json!({"quality":"80"}),
-        json!({"ppi":2000}),
+        json!({"ppi":2401}),
+        json!({"ppi":8}),
         json!({"steps":["ocr"],"language":"not-a-language"}),
         json!({"steps":["ocr"],"dpi":1}),
     ] {

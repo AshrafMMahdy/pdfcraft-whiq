@@ -75,7 +75,7 @@ pub enum AuditError {
     Text(usize, String),
     #[error("content walk exceeded the operator bound")]
     TooManyOps,
-    #[error("form XObjects nest deeper than the audit follows")]
+    #[error("Form artwork nests more than 32 levels deep (or draws itself), so the audit could not show the page clean")]
     TooDeep,
     #[error("content walk entered more form XObjects than the audit follows")]
     TooManyForms,

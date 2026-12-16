@@ -187,7 +187,8 @@ impl<'a> Inspector<'a> {
                     }
                     _ => None,
                 })
-                .take(256)
+                // Every custom property (item 76: past 256 the rest were not listed).
+                // Every custom property (item 76: past 256 the rest were not listed).
                 .collect();
         }
         let Ok(catalog) = self.doc.catalog() else { return };

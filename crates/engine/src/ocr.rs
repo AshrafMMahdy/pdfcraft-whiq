@@ -57,6 +57,8 @@ fn covered(word: [f32; 4], text: &[[f32; 4]]) -> f32 {
 }
 
 impl Default for OcrSettings {
+    // AGREED LIMIT (owner, 2026-11-28): 300 dpi — the resolution a page is read at for recognition when none is asked (Acrobat's own
+    // default for Recognize Text) — why: item 26 rule 4, a default (classified in item 76) — arbitrary by agreement.
     fn default() -> Self {
         OcrSettings { dpi: 300.0, language: "en".into(), skip_text_pages: true, native_text_only: false }
     }
@@ -217,9 +219,13 @@ pub(crate) fn native_scale(doc: &crate::Document, p: usize) -> Option<f32> {
 pub(crate) fn read_scale(native: Option<f32>, info: &PageInfo, dpi: f32) -> f32 {
     let wanted = dpi.clamp(72.0, 600.0) / 72.0;
     let Some(native) = native else { return wanted };
-    // A scan whose page is larger than a sheet (often a box given in pixels, one point per
-    // pixel, #1848) is measured as if shrunk to one: otherwise 1 px/pt is already its full
-    // image, and no "Downsample to" choice could ask for less.
+    // A real scan (more than one pixel a point) is read at its own resolution up to `dpi`'s, whatever the page's size: an A1
+    // drawing scanned at 300 dpi is read at 300 (item 76: a page larger than A4 was read as if shrunk to A4, an A1 at about 106 dpi).
+    if native > 1.0 + 1e-3 {
+        return native.clamp(1.0, wanted);
+    }
+    // A page given in pixels (one point a pixel, #1848) and larger than a sheet is measured as if shrunk to one: otherwise 1 px/pt
+    // is already its full image, and no "Downsample to" choice could ask for less.
     let fit = sheet_fit(info);
     native.clamp(fit, wanted * fit)
 }

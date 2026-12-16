@@ -36,7 +36,8 @@ pub(crate) fn refuse(source: &str) -> Option<String> {
     if source.len() > MAX_SCRIPT_BYTES {
         return Some(format!("the script is too long ({} KiB; the limit is {} KiB)", source.len() / 1024, MAX_SCRIPT_BYTES / 1024));
     }
-    let too_deep = || Some("the script is nested too deeply to run safely".to_string());
+    let too_deep =
+        || Some("the script is nested too deeply to run safely (more than 64 brackets, 64 prefix operators or 4,096 conditionals)".to_string());
     let b = source.as_bytes();
     let (mut depth, mut prefix, mut conditionals) = (0usize, 0usize, 0usize);
     let mut i = 0;

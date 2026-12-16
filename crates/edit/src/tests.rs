@@ -1950,29 +1950,22 @@ fn styled_fallback_batches_keep_face_choices_and_range_styles() {
     assert_eq!(text::text_lines(&doc, 0).unwrap().iter().map(|l| l.text.as_str()).collect::<String>(), "見見見ш見шLatin");
 }
 
+/// Item 76: fallback glyphs are not counted (past 64 batches the edit was refused); every one is written, a Type 3 font per batch.
 #[test]
-fn styled_fallback_budget_is_enforced_before_objects_are_written() {
+fn styled_fallback_glyphs_past_64_batches_are_all_written() {
     let glyphs = covered_japanese_chars(65);
     let mut doc = text_page("BT /F1 12 Tf 72 700 Td (Original) Tj ET");
-    let original = write_incremental(&doc, &SaveOptions::default()).unwrap();
-    let snapshot = doc.clone();
     let style = text::BlockStyle { width: Some(14000.0), ..Default::default() };
-    let over_budget = format!("{glyphs}\nLatin");
-    let err = text::rewrite_block_with_limit(&mut doc, 0, 0, Some(&over_budget), &style, 1).unwrap_err().to_string();
-    assert_eq!(write_incremental(&doc, &SaveOptions::default()).unwrap(), original, "refusal must add no objects");
-    assert_eq!(write_incremental(&snapshot, &SaveOptions::default()).unwrap(), original);
-    if without_craft_fonts("styled_fallback_budget_is_enforced_before_objects_are_written") {
-        assert!(err.contains("CRAFT_FONTS_DIR"), "{err}");
+    let many = format!("{glyphs}\nLatin");
+    let done = text::rewrite_block_with_limit(&mut doc, 0, 0, Some(&many), &style, 1);
+    if without_craft_fonts("styled_fallback_glyphs_past_64_batches_are_all_written") {
+        assert!(done.unwrap_err().to_string().contains("CRAFT_FONTS_DIR"));
         return;
     }
-    assert!(err.contains("more than 64 fallback glyphs"), "{err}");
-    // One glyph per font gives a small, real budget of 64 distinct glyphs. At the
-    // boundary a repeated glyph is free: this is not a limit on text length.
-    let at_budget: String = glyphs.chars().take(64).chain(glyphs.chars().take(1)).collect();
-    text::rewrite_block_with_limit(&mut doc, 0, 0, Some(&format!("{at_budget}\nLatin")), &style, 1).unwrap();
+    done.unwrap();
     let doc = reopen(&doc);
-    assert_eq!(fallback_fonts(&doc).len(), 64);
-    assert_eq!(text::text_lines(&doc, 0).unwrap().iter().map(|l| l.text.as_str()).collect::<String>(), format!("{at_budget}Latin"));
+    assert_eq!(fallback_fonts(&doc).len(), 65);
+    assert_eq!(text::text_lines(&doc, 0).unwrap().iter().map(|l| l.text.as_str()).collect::<String>(), format!("{glyphs}Latin"));
 }
 
 #[test]
@@ -5273,16 +5266,14 @@ fn group_moves_handle_added_content_under_inherited_graphics_state() {
 }
 
 #[test]
-fn group_selection_refuses_incomplete_content_and_resource_budget_overruns() {
+fn group_selection_refuses_incomplete_content() {
+    // Item 76: 1,025 nested saves or 100,001 operations are selected (they were refused, though the work is linear in them).
     for data in [
         format!("{} BT /F1 12 Tf 40 400 Td (Target) Tj ET", "q ".repeat(1025)),
         format!("{} BT /F1 12 Tf 40 400 Td (Target) Tj ET", "n ".repeat(100001)),
     ] {
-        let mut doc = text_page(&data);
-        let before = pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap();
-        assert!(editable_objects(&doc, 0).is_err());
-        assert!(move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index: 0 }], [10.0, 10.0]).is_err());
-        assert_eq!(pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap(), before);
+        let doc = text_page(&data);
+        assert_eq!(editable_objects(&doc, 0).unwrap().len(), 1);
     }
     let mut doc = text_page("BT /F1 12 Tf 40 400 Td (Target) Tj ET");
     let page = pdfcraft_model::pages(&doc)[0].obj;
@@ -5295,8 +5286,10 @@ fn group_selection_refuses_incomplete_content_and_resource_budget_overruns() {
     assert!(editable_objects(&doc, 0).is_err(), "an undecodable stream is refused");
 }
 
+/// Item 76: a page of 100,000 operations, or one image under 1,024 nested saves, is moved (both were refused, though the work is
+/// linear in them).
 #[test]
-fn group_move_budget_refusals_keep_the_original_page_selectable() {
+fn group_move_works_on_a_dense_or_deeply_nested_page() {
     let text = text_page(&format!("{} BT /F1 12 Tf 40 400 Td (Target) Tj ET", "n ".repeat(99_995)));
     assert_eq!(pdfcraft_content::parse(&page_content_bytes(&text, 0)).ops.len(), 100_000);
     let mut image = image_page();
@@ -5307,11 +5300,10 @@ fn group_move_budget_refusals_keep_the_original_page_selectable() {
     for mut doc in [text, image] {
         let objects = editable_objects(&doc, 0).unwrap();
         assert_eq!(objects.len(), 1);
-        let before = pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap();
-        let error = move_objects(&mut doc, 0, &[objects[0].target], [10.0, 5.0]).unwrap_err();
-        assert!(error.to_string().contains("too many content operations") || error.to_string().contains("nested too deeply"), "{error}");
-        assert_eq!(pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap(), before);
-        assert_eq!(editable_objects(&doc, 0).unwrap(), objects, "refusal retains a usable inventory");
+        move_objects(&mut doc, 0, &[objects[0].target], [10.0, 5.0]).unwrap();
+        let moved = editable_objects(&doc, 0).unwrap();
+        assert_eq!(moved.len(), 1);
+        assert!((moved[0].rect[0] - objects[0].rect[0] - 10.0).abs() < 0.01, "{:?} → {:?}", objects[0].rect, moved[0].rect);
     }
 }
 
@@ -8413,11 +8405,12 @@ fn a_dash_partway_through_an_outlined_line_starts_a_run_of_its_own() {
 }
 
 /// The dash and cap are compared as the operators set them too: `d` or `J` partway through an
-/// outlined line starts a run, and a malformed one (too long, not numbers, out of range) is ignored.
+/// outlined line starts a run, and a malformed one (not numbers, out of range) is ignored. A dash
+/// of any length counts (item 76: past 32 entries it was ignored).
 #[test]
 fn a_dash_or_cap_operator_partway_through_an_outlined_line_starts_a_run() {
     let long = format!("[{}] 0 d", "1 ".repeat(40));
-    for (change, runs) in [("[6 3] 0 d", 2), ("1 J", 2), (long.as_str(), 1), ("[(a) 3] 0 d", 1), ("[6 3] /x d", 1), ("7 J", 1), ("J", 1)] {
+    for (change, runs) in [("[6 3] 0 d", 2), ("1 J", 2), (long.as_str(), 2), ("[(a) 3] 0 d", 1), ("[6 3] /x d", 1), ("7 J", 1), ("J", 1)] {
         let content = format!("BT /F1 72 Tf 1 Tr 1 0 0 RG 2 w 40 400 Td (FAI) Tj {change} (NT) Tj ET\n");
         let mut doc = faint_page(&content);
         assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].rows[0].len(), runs, "{change}");

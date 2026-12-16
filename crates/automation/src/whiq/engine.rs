@@ -300,7 +300,7 @@ impl Engine {
         match e {
             ToolError::UnknownTool(t) => {
                 let names: Vec<&str> = crate::tools::tools().iter().map(|d| d.name).collect::<Vec<_>>();
-                let near = closest(&t, names.iter().copied(), 5);
+                let near = closest(&t, names.iter().copied(), super::contract::CLOSEST);
                 WhiqError::new(code::NOT_FOUND, format!("no command named {t:?}"), "list_commands names every command").with("closest", json!(near))
             }
             ToolError::InvalidArgs(m) => {
@@ -838,7 +838,7 @@ impl Engine {
                 Ok(json!({"slept_ms": ms}).into())
             }
             other => Err(WhiqError::new(code::NOT_FOUND, format!("no tool named {other:?}"), "tools/list names every tool")
-                .with("closest", json!(closest(other, super::defs::names().iter().map(String::as_str), 5)))),
+                .with("closest", json!(closest(other, super::defs::names().iter().map(String::as_str), super::contract::CLOSEST)))),
         };
         self.after_call();
         r
@@ -1215,7 +1215,7 @@ pub(crate) fn test_hook_panic(at: &str) -> ! {
     panic!("test hook: panic in {at}")
 }
 
-/// Up to five files next to a missing one, for `closest`.
+/// Up to [`super::contract::CLOSEST`] files next to a missing one, for `closest`.
 /// `path` was resolved inside a root by the caller ([`Engine::resolve_input`]).
 pub fn nearby_resolved_files(path: &Path) -> Vec<String> {
     let Some(dir) = path.parent() else { return Vec::new() };
@@ -1224,7 +1224,7 @@ pub fn nearby_resolved_files(path: &Path) -> Vec<String> {
         // AGREED LIMIT (owner, 2026-11-28): 2,000 file names looked at for `closest` suggestions — the suggestions only — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [B39]
         std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).take(2000).collect()).unwrap_or_default();
     let lowered: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
-    closest(&want, lowered.iter().map(String::as_str), 5)
+    closest(&want, lowered.iter().map(String::as_str), super::contract::CLOSEST)
         .into_iter()
         .filter_map(|l| lowered.iter().position(|x| *x == l).and_then(|i| names.get(i)).map(|n| dir.join(n).to_string_lossy().into_owned()))
         .collect()

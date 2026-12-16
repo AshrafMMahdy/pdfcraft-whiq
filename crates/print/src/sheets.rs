@@ -294,9 +294,16 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
                 let nx = (((sw - overlap) / stepx).ceil() as usize).max(1);
                 let ny = (((sh - overlap) / stepy).ceil() as usize).max(1);
                 // The counts saturate at usize::MAX for a huge scale, so their product can overflow.
-                if nx.checked_mul(ny).is_none_or(|n| n > 1024) {
-                    return Err(PrintError::Invalid("the poster would need more than 1024 sheets".into()));
-                }
+                // Any number of sheets within this process's memory budget, about 1 KB each (item 76: past 1,024 it was refused).
+                let Some(n) = nx.checked_mul(ny) else {
+                    return Err(PrintError::Invalid("the poster would need more sheets than can be counted; use a smaller scale".into()));
+                };
+                pdfcraft_cos::memory::fits(
+                    (n as u64).saturating_mul(1024),
+                    &format!("A poster of {n} sheets"),
+                    "use a smaller scale or larger tiles.",
+                )
+                .map_err(PrintError::Invalid)?;
                 // Tiles from the top-left, row by row.
                 for ty in 0..ny {
                     for tx in 0..nx {

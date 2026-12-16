@@ -110,6 +110,10 @@ fn positioned(page: &Page) -> bool {
     for (r, own) in overlays {
         for (i, b) in page.blocks.iter().enumerate() {
             if budget == 0 {
+                crate::note(format!(
+                    "page {} has more overlapping pictures and blocks than are tested (1,000,000 tests a page): it flows as paragraphs instead of keeping its layout",
+                    page.number + 1
+                ));
                 return false;
             }
             budget -= 1;

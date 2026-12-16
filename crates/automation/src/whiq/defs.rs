@@ -236,7 +236,7 @@ pub fn definitions() -> Vec<Value> {
                     "pages": pages("Default: 1."),
                     "format": {"type":"string","enum":["svg","png"]},
                     "text_layer": {"type":"boolean","description":"SVG: add the invisible selectable text layer (default true)."},
-                    "dpi": {"type":"number","minimum":9,"maximum":1200,"description":"PNG resolution (default 110)."},
+                    "dpi": {"type":"number","exclusiveMinimum":0,"description":"PNG resolution (default 110); a page larger than 8,192 pixels a side or 64 million pixels is drawn at less, and its dpi says so."},
                     "out_dir": {"type":"string","description":"Write each page as a file in this folder of the write root instead of answering it inline."},
                     "overwrite": {"type":"boolean","description":"With out_dir: replace page files of the same name (default: an existing one is renamed OLD_ first)."}
                 }),
@@ -258,8 +258,8 @@ pub fn definitions() -> Vec<Value> {
                     "path": out_path("The PDF to write"),
                     "page_size": {"type":["string","array"],"items":{"type":"number"},"description":"A4 (default), Letter, Legal, A3, A5, or [width, height] in points (HTML/Markdown/text)."},
                     "landscape": {"type":"boolean"},
-                    "margin": {"type":"number","minimum":0,"maximum":288,"description":"Page margin in points (default 56; HTML and Markdown)."},
-                    "font_size": {"type":"number","minimum":4,"maximum":72,"description":"Body text size in points (default 10.5; HTML, Markdown and text)."},
+                    "margin": {"type":"number","minimum":0,"description":"Page margin in points (default 56; HTML and Markdown); it must leave room for a line of text between the margins."},
+                    "font_size": {"type":"number","exclusiveMinimum":0,"description":"Body text size in points (default 10.5; HTML, Markdown and text)."},
                     "title": {"type":"string","description":"The PDF's title (default: the first heading or the file name)."},
                     "overwrite": {"type":"boolean"}
                 }),

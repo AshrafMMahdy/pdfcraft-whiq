@@ -9,7 +9,8 @@ use super::{
 impl Layouter<'_> {
     pub(super) fn warn_once(&mut self, msg: impl Into<String>) {
         let m = msg.into();
-        if self.warned.insert(m.clone()) && self.warnings.len() < 100 {
+        // Every distinct warning (item 76: past 100 the rest were dropped without a word).
+        if self.warned.insert(m.clone()) {
             self.warnings.push(m);
         }
     }

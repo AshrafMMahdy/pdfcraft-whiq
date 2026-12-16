@@ -85,6 +85,9 @@ pub struct SpaceUse {
 /// How deep form XObjects nested in each other's resources are sorted by kind. Deeper forms
 /// (and what they use) are still counted, as X Object Forms; the limit keeps a crafted chain
 /// of nested forms from overflowing the stack.
+// AGREED LIMIT (owner, 2026-11-28): 64 levels of nested Form artwork sorted by kind in the space audit — deeper forms and what they use
+// are counted as Form XObjects, and the answer says so — why: item 26 rule 5 (classified in item 76) — necessary because each level is a
+// recursion frame, and a crafted chain must not overflow the stack.
 const MAX_FORM_DEPTH: usize = 64;
 
 struct Audit<'a> {
@@ -130,7 +133,13 @@ impl Audit<'_> {
             let Some(r) = x.as_ref() else { continue };
             match &*self.doc.get(r) {
                 Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image") => self.claim(x, SpaceCategory::Images),
-                Object::Stream(s) if depth < MAX_FORM_DEPTH && !self.owner.contains_key(&r.num) => {
+                Object::Stream(_) if depth >= MAX_FORM_DEPTH && !self.owner.contains_key(&r.num) => {
+                    pdfcraft_geom::limits::hit("optimize.audit_depth", || {
+                        "Form artwork nested more than 64 levels deep was counted as Form XObjects, with what it uses, not sorted by kind".to_string()
+                    });
+                    self.claim(x, SpaceCategory::XObjectForms);
+                }
+                Object::Stream(s) if !self.owner.contains_key(&r.num) => {
                     // A form: its own resources first, by kind, then the rest of it. Owning it
                     // first stops a form that draws itself.
                     self.owner.insert(r.num, SpaceCategory::XObjectForms);

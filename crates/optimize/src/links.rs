@@ -119,7 +119,8 @@ pub(crate) fn remove_invalid(doc: &mut Document, pages: &[ObjRef]) -> Result<(us
     let mut stack: Vec<ObjRef> = first.into_iter().collect();
     let mut seen = HashSet::new();
     while let Some(r) = stack.pop() {
-        if !seen.insert(r) || seen.len() > 100_000 {
+        // Each bookmark once, however many (item 76: past 100,000 the rest were not checked); `seen` stops a loop.
+        if !seen.insert(r) {
             continue;
         }
         let Some(d) = doc.get(r).as_dict().cloned() else { continue };

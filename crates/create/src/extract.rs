@@ -28,7 +28,7 @@ pub struct ImageExport {
     pub skipped: Vec<(usize, ObjRef, String)>,
 }
 
-/// Images larger than this many pixels are skipped (memory).
+/// Images larger than this many pixels are skipped (memory); the answer lists each with why. Agreed in item 26 (D38, `lib.rs`).
 const MAX_PIXELS: u64 = 100_000_000;
 
 /// The images of `pages` (0-based; each image once, on the first page using it), skipping
@@ -125,10 +125,9 @@ fn decode_parms(doc: &Document, s: &Stream) -> Dict {
     p.as_dict().cloned().unwrap_or_default()
 }
 
-/// The most an image's `/JBIG2Globals` decode to: the symbol and pattern dictionaries an encoder
-/// shares between pages, themselves coded, so far less than any stream may decode to
-/// ([`pdfcraft_cos::MAX_DECODED`], 1 GiB). Globals past it refuse the image.
-const MAX_GLOBALS: usize = 32 << 20;
+/// The most an image's `/JBIG2Globals` decode to: any stream's own agreed most ([`pdfcraft_cos::MAX_DECODED`], 1 GiB, the
+/// decompression-bomb guard); globals past it refuse the image (item 76: it was a second figure, 32 MiB).
+const MAX_GLOBALS: usize = pdfcraft_cos::MAX_DECODED;
 
 /// [`decoded`] for a JBIG2 image. Its JBIG2 page has to be the image's width, which the caller
 /// checked against the export's size limit, and within that limit itself: the decoder decodes the
@@ -148,9 +147,7 @@ fn jbig2(doc: &Document, s: &Stream) -> Result<Vec<u8>, String> {
     if s.dict.int(b"Width") != Some(i64::from(image.width())) {
         return Err("the JBIG2 image's width isn't the image's width".into());
     }
-    if u64::from(image.width()).saturating_mul(u64::from(image.height())) > MAX_PIXELS {
-        return Err(format!("the JBIG2 page, {} × {}, is too large to export", image.width(), image.height()));
-    }
+    room(u64::from(image.width()), u64::from(image.height()))?;
     let height = s.dict.int(b"Height").and_then(|h| usize::try_from(h).ok()).unwrap_or(0);
     let mut rows = Rows::new(image.width() as usize, height);
     image.decode(&mut rows).map_err(|e| format!("the JBIG2 image can't be decoded: {e}"))?;
@@ -225,15 +222,18 @@ fn image(doc: &Document, s: &Stream) -> Result<(&'static str, Vec<u8>), String> 
     let as_is = || Ok(("jpg", s.raw.to_vec()));
     let (w, h) = (s.dict.int(b"Width").unwrap_or(0), s.dict.int(b"Height").unwrap_or(0));
     let Some((w, h)) = size(w, h) else {
-        return match () {
-            _ if jpeg => as_is(),
-            _ if w <= 0 || h <= 0 => Err("the image has no size".into()),
-            _ => Err(format!("{w} × {h} is too large to export")),
-        };
+        return if jpeg { as_is() } else { Err("the image has no size".into()) };
     };
+    if let Err(why) = room(w as u64, h as u64) {
+        return if jpeg { as_is() } else { Err(why) };
+    }
     let mask = s.dict.get(b"ImageMask").is_some_and(|m| matches!(&*doc.resolve(m), Object::Bool(true)));
     // A stencil mask (`ImageMask true`) has no /SMask or /Mask of its own (8.9.6.2).
     let mut alpha = if mask { None } else { soft_mask(doc, s, w, h).or_else(|| stencil_mask(doc, s, w, h)) };
+    let has_mask_stream = |key: &[u8]| s.dict.get(key).and_then(|v| v.as_ref()).is_some_and(|r| matches!(&*doc.get(r), Object::Stream(_)));
+    if !mask && alpha.is_none() && (has_mask_stream(b"SMask") || has_mask_stream(b"Mask")) {
+        no_transparency();
+    }
     let key = if mask { None } else { colour_key(doc, s) };
     // Keep the existing JPEG and stencil-mask Decode handling separate from lossless colour images.
     let inverted = (jpeg || mask)
@@ -253,7 +253,12 @@ fn image(doc: &Document, s: &Stream) -> Result<(&'static str, Vec<u8>), String> 
     let (samples, bpc) = if jpeg {
         // Grey, RGB or CMYK samples (YCCK is converted); a JPEG that doesn't decode, or an
         // indexed one (not valid), is written as is, without its transparency.
-        let Some((samples, decoded)) = jpeg_samples(&s.raw, &space, w, h) else { return as_is() };
+        let Some((samples, decoded)) = jpeg_samples(&s.raw, &space, w, h) else {
+            if alpha.is_some() || key.is_some() {
+                no_transparency();
+            }
+            return as_is();
+        };
         space = decoded;
         (samples, 8)
     } else {
@@ -341,11 +346,29 @@ fn decode(doc: &Document, s: &Stream, n: usize) -> Option<Vec<[f64; 2]>> {
     Some(pairs)
 }
 
-/// Width and height as sizes, when both are positive and the image is at most `MAX_PIXELS`.
+/// Says that an image was exported without its transparency (a mask that could not be read, or a JPEG written as it is).
+fn no_transparency() {
+    pdfcraft_geom::limits::hit("create.extract_transparency", || {
+        "an image's transparency (its mask) could not be read or decoded, so that image was exported without it".to_string()
+    });
+}
+
+/// Width and height as sizes, when both are positive.
 fn size(w: i64, h: i64) -> Option<(usize, usize)> {
     let (w, h) = (usize::try_from(w).ok()?, usize::try_from(h).ok()?);
-    let pixels = (w as u64).checked_mul(h as u64)?;
-    (w > 0 && h > 0 && pixels <= MAX_PIXELS).then_some((w, h))
+    (w as u64).checked_mul(h as u64)?;
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// `Err` in words when a `w` × `h` px image is past [`MAX_PIXELS`].
+fn room(w: u64, h: u64) -> Result<(), String> {
+    if w.saturating_mul(h) > MAX_PIXELS {
+        return Err(format!(
+            "{w} × {h} px is past the {} pixels an exported image may have (a memory bound)",
+            pdfcraft_geom::limits::thousands(MAX_PIXELS as usize)
+        ));
+    }
+    Ok(())
 }
 
 /// A JPEG's samples (8 bits): grey for a grey image, CMYK as stored for a CMYK one, else RGB,
@@ -580,6 +603,7 @@ fn stencil_mask(doc: &Document, s: &Stream, w: usize, h: usize) -> Option<Vec<u8
 /// `w` × `h`. `None` when it can't be decoded (JPEG 2000 masks).
 fn gray_plane(doc: &Document, m: &Stream, w: usize, h: usize) -> Option<Vec<u8>> {
     let (mw, mh) = size(m.dict.int(b"Width")?, m.dict.int(b"Height")?)?;
+    room(mw as u64, mh as u64).ok()?;
     let stencil = m.dict.get(b"ImageMask").is_some_and(|v| matches!(&*doc.resolve(v), Object::Bool(true)));
     let f = filters(m);
     let mut px = match f.last().map(Vec::as_slice) {

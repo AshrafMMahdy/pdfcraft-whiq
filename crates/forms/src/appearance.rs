@@ -265,6 +265,12 @@ pub(crate) fn set_form_box(d: &mut Dict, place: Placement) {
     }
 }
 
+/// The largest font size a field's text is set or drawn at.
+// AGREED LIMIT (owner, 2026-11-28): 300 pt — the largest font size of a form field's text: setting more is refused, naming it, and a
+// file's larger size is drawn at 300 pt and said — why: item 26 rule 5 (classified in item 76) — necessary because a damaged size must not
+// overflow the field's appearance (it was 300 when read or set plainly, 100 with a look, a second figure for one fact).
+pub const MAX_FONT_PT: f64 = 300.0;
+
 /// A parsed default appearance string: font resource name, size (0 = auto) and colour operator.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Da {
@@ -281,7 +287,13 @@ pub fn parse_da(da: &str) -> Da {
         match *t {
             "Tf" if i >= 2 => {
                 out.font = toks[i - 2].trim_start_matches('/').to_string();
-                out.size = toks[i - 1].parse::<f64>().ok().filter(|s| s.is_finite() && *s >= 0.0).unwrap_or(0.0).min(300.0);
+                out.size = toks[i - 1].parse::<f64>().ok().filter(|s| s.is_finite() && *s >= 0.0).unwrap_or(0.0);
+                if out.size > MAX_FONT_PT {
+                    pdfcraft_geom::limits::hit("forms.da_size", || {
+                        format!("a form field's font size of {} pt is past the 300 pt a field is drawn at most; it was drawn at 300 pt", out.size)
+                    });
+                    out.size = MAX_FONT_PT;
+                }
             }
             "g" if i >= 1 && toks[i - 1].parse::<f64>().is_ok() => out.color = format!("{} g", toks[i - 1]),
             "rg" if i >= 3 && toks[i - 3..i].iter().all(|x| x.parse::<f64>().is_ok()) => out.color = format!("{} rg", toks[i - 3..i].join(" ")),

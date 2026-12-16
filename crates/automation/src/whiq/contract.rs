@@ -201,6 +201,12 @@ pub fn distance(a: &str, b: &str) -> usize {
     row.last().copied().unwrap_or(0)
 }
 
+// AGREED LIMIT (owner, 2026-12-15): 5 names — the closest to a name that is not known, ranked (a prefix or substring first, then edit
+// distance); the list of all is named beside it (tools/list, list_commands, the tool's arguments, the folder, job_status) — why: item 84
+// F2, "a ranked suggestion keeps its default and says the rest" (classified in item 76; it was 2 for arguments, 5 elsewhere) — arbitrary
+// by agreement.
+pub const CLOSEST: usize = 5;
+
 /// Up to `n` candidates nearest to `wanted` (a prefix or substring counts as near).
 pub fn closest<'a>(wanted: &str, candidates: impl IntoIterator<Item = &'a str>, n: usize) -> Vec<String> {
     let w = squash(wanted);
@@ -240,7 +246,7 @@ pub fn normalize_args(schema: &Value, args: &Map<String, Value>) -> Result<(Map<
         } else {
             let mut names: Vec<&str> = props.keys().map(String::as_str).collect();
             names.sort_unstable();
-            let near = closest(k, names.iter().copied(), 2);
+            let near = closest(k, names.iter().copied(), CLOSEST);
             let next = if k == "overwrite" {
                 "leave it out: this tool writes no file".to_string()
             } else if near.is_empty() {

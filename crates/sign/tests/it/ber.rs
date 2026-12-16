@@ -53,7 +53,7 @@ fn deeply_nested_segmented_content_is_an_error_not_a_stack_overflow() {
     let deep = cms_with_econtent(&nested_octet_strings(100_000));
     assert!(deep.len() < 1 << 20, "a plausible /Contents");
     let why = error_of(&deep);
-    assert!(why.contains("nested too deeply"), "{why}");
+    assert!(why.contains("nested more than"), "{why}");
     // A few segments, as a BER signer writes them, are read: the error is the missing SignerInfo.
     let shallow = error_of(&cms_with_econtent(&nested_octet_strings(2)));
     assert!(shallow.contains("signerInfos"), "{shallow}");

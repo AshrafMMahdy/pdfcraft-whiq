@@ -134,8 +134,15 @@ impl ImageState {
         {
             return Err(EditError::Invalid("the image path contains invalid coordinates".into()));
         }
+        // AGREED LIMIT (owner, 2026-11-28): 16,384 path elements, 4,096 nested saves and 256 clips around an image being edited — past
+        // them the edit is refused, naming them — why: item 26 rule 5 (classified in item 76) — necessary because every save copies the
+        // clips and the path, so a hostile stream would grow memory as their product.
         if self.path.elements().len() > 16384 || self.stack.len() > 4096 || self.placement.clips.len() > 256 {
-            return Err(EditError::Invalid("the image clip or graphics state exceeds its complexity budget".into()));
+            return Err(EditError::Invalid(
+                "the image is drawn inside more than 16,384 path elements, 4,096 nested saves or 256 clips (a damaged page), so it cannot be \
+                 edited"
+                    .into(),
+            ));
         }
         match op.op.as_slice() {
             b"q" => self.stack.push(self.placement.clone()),
@@ -563,8 +570,13 @@ fn image_transform_scope(ops: &[Op], target: usize) -> Result<Option<(usize, usi
     for (index, op) in ops.iter().enumerate() {
         match op.op.as_slice() {
             b"q" => {
+                // AGREED LIMIT (owner, 2026-11-28): 256 nested saves around an image being moved or turned — deeper is refused, naming
+                // it — why: item 26 rule 5 (classified in item 76) — necessary because each level copies the clip and path in force;
+                // PDF's own nesting limit is 28 (ISO 32000-1 Annex C).
                 if stack.len() >= 256 {
-                    return Err(EditError::Invalid("the image graphics state is too deeply nested to transform".into()));
+                    return Err(EditError::Invalid(
+                        "the image is drawn inside more than 256 nested saves (a damaged page), so it cannot be transformed".into(),
+                    ));
                 }
                 stack.push(Scope { start: index, matrix, inherited_clip: clipped, inherited_path: path, selected: false, other_paint: false });
             }

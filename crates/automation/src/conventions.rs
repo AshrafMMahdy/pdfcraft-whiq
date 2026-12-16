@@ -136,6 +136,6 @@ impl Automation {
         if let Some(error) = out.error {
             return Err(failed(error));
         }
-        rendered_content(&out, page)
+        rendered_content(&out, page, None)
     }
 }

@@ -12,7 +12,6 @@ pub struct Candidate {
     pub kind: &'static str,
     pub reason: &'static str,
     pub text: String,
-    pub text_truncated: bool,
     pub rect: [f64; 4],
     pub size: f64,
     pub bold: bool,
@@ -30,8 +29,8 @@ pub struct Preview {
     pub existing_structure: bool,
 }
 
-const MAX_BLOCKS: usize = 2_048;
-const MAX_TEXT_CHARS: usize = 512;
+// (every text block of the page, each whole: item 76, past 2,048 blocks the preview was refused, and each block's text was cut at 512
+// characters)
 
 impl Document {
     /// Propose text tags for one 0-based page. This reads the current working PDF and does not
@@ -44,9 +43,6 @@ impl Document {
         let editor = self.editor.as_ref().ok_or("the document can't be read")?;
         let existing_structure = editor.cos.root().is_some_and(|r| editor.cos.get(r).as_dict().is_some_and(|d| d.contains(b"StructTreeRoot")));
         let blocks = pdfcraft_edit::text_blocks(&editor.cos, page).map_err(|e| e.to_string())?;
-        if blocks.len() > MAX_BLOCKS {
-            return Err(format!("page {} has too many text blocks to preview (maximum {MAX_BLOCKS})", page.saturating_add(1)));
-        }
         let mut sizes: Vec<f64> = blocks.iter().map(|b| b.size).filter(|s| s.is_finite() && *s > 0.0).collect();
         sizes.sort_by(f64::total_cmp);
         let body_size = sizes.get(sizes.len().saturating_sub(1) / 2).copied().unwrap_or(12.0);
@@ -61,9 +57,7 @@ impl Document {
                 valid
             })
             .map(|b| {
-                let mut chars = b.text.chars();
-                let text: String = chars.by_ref().take(MAX_TEXT_CHARS).collect();
-                let text_truncated = chars.next().is_some();
+                let text = b.text.clone();
                 let short_line = b.rows.len() == 1 && b.text.chars().count() <= 120;
                 let heading = short_line && b.size.is_finite() && b.size > body_size * 1.35;
                 Candidate {
@@ -74,7 +68,6 @@ impl Document {
                         "visible text block; semantic role needs review"
                     },
                     text,
-                    text_truncated,
                     rect: b.rect,
                     size: b.size,
                     bold: b.bold,

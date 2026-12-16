@@ -33,6 +33,10 @@ const EVENT_BUDGET_MS: u64 = 5_000;
 
 /// Engine limits for one script: initialize, calculate and validate scripts run without the
 /// user asking (on open, on every change), so they get fewer loop iterations than a click.
+// AGREED LIMIT (owner, 2026-11-28): a form script run without a click stops at 100,000 loop turns or 64 nested calls, and one script runs at
+// most 3 s for a click and 1 s otherwise — the script is abandoned, the form's scripts are turned off and that is said (XFA_SCRIPTS_OFF,
+// naming these) — why: item 26 rule 6, the runaway-scripts family above (classified in item 76) — necessary because runaway scripts must
+// stop.
 fn limits_for(activity: &str) -> pdfcraft_js::Limits {
     match activity {
         "click" | "change" | "exit" | "enter" => pdfcraft_js::Limits::default(),

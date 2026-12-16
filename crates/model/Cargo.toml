@@ -10,3 +10,5 @@ workspace = true
 
 [dependencies]
 pdfcraft-cos = { workspace = true }
+# WHIQ (item 26 rule 5): a page tree cut at the memory budget is said in the answer.
+pdfcraft-geom = { workspace = true }

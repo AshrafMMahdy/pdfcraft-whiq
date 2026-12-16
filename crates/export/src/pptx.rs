@@ -16,31 +16,61 @@ enum SlideBodyItem<'a> {
 /// Clamps to PowerPoint's allowed slide dimensions: 1 inch (914,400 EMU = 72 pt)
 /// to 56 inches (51,206,400 EMU = 4032 pt).
 fn emu(pt: f64, default_pt: f64) -> i64 {
-    if pt.is_finite() && pt > 0.0 { (pt * 12700.0).round().clamp(914400.0, 51206400.0) as i64 } else { (default_pt * 12700.0).round() as i64 }
+    if !(pt.is_finite() && pt > 0.0) {
+        crate::note(format!("a page with no usable size was exported as a slide of PowerPoint's default {default_pt} pt"));
+        return (default_pt * 12700.0).round() as i64;
+    }
+    let v = (pt * 12700.0).round();
+    let kept = v.clamp(914400.0, 51206400.0);
+    if kept != v {
+        crate::note(format!(
+            "a page side of {pt:.0} pt is outside PowerPoint's slide sizes (1 to 56 inches, 72 to 4,032 pt), so the slide side is {:.0} pt",
+            kept / 12700.0
+        ));
+    }
+    kept as i64
 }
 
 /// The largest height one item may take on a slide (about 1,100 inches). Text sizes and image
 /// rectangles come from the PDF, so a hostile size (say 1e300 pt) must not push the running
 /// vertical position past what an `i64` (or a DrawingML coordinate) holds.
+// AGREED LIMIT (owner, 2026-11-28): 1,000,000,000 EMU (about 1,094 inches) for one item's height on an exported slide — a taller one is
+// made that tall, and the answer says so — why: item 26 rule 5 (classified in item 76) — necessary because a damaged or hostile size
+// must not overflow the slide's running position (a PDF page is at most 200 inches, so no real item comes near it).
 const MAX_ITEM_EMU: i64 = 1_000_000_000;
 
-/// Points to EMU for a height or gap, clamped to `0..=MAX_ITEM_EMU` (NaN reads as 0).
+/// Points to EMU for a height or gap, clamped to `0..=MAX_ITEM_EMU` (NaN reads as 0); a clamp is said.
 fn height_emu(pt: f64) -> i64 {
     let v = pt * 12700.0;
     // Clamped to 0..=MAX_ITEM_EMU before the cast, so it cannot truncate or wrap.
-    if v.is_finite() {
-        v.round().clamp(0.0, MAX_ITEM_EMU as f64) as i64
+    if v.is_finite() && v <= MAX_ITEM_EMU as f64 {
+        v.round().max(0.0) as i64
     } else if v > 0.0 {
+        too_tall();
         MAX_ITEM_EMU
     } else {
         0
     }
 }
 
+fn too_tall() {
+    crate::note("an item taller than about 1,094 inches (a damaged size in the PDF) was made that tall on its slide".to_string());
+}
+
 /// A formatted DrawingML text run (`<a:r>`); `font` its typeface family, set when there is one (WHIQ item 79.6).
 fn run_drawingml(text: &str, size: f64, bold: bool, italic: bool, color: [f64; 3], font: &str) -> String {
     let mut rpr = String::new();
-    let sz = if size.is_finite() { (size * 100.0).round().clamp(100.0, 400000.0) as i64 } else { 1200 };
+    let sz = if size.is_finite() {
+        let v = (size * 100.0).round();
+        let kept = v.clamp(100.0, 400000.0);
+        if kept != v {
+            crate::note(format!("a text size of {size} pt is outside PowerPoint's 1 to 4,000 pt, so it was written as {} pt", kept / 100.0));
+        }
+        kept as i64
+    } else {
+        crate::note("a text run with no usable size was written at 12 pt".to_string());
+        1200
+    };
     rpr.push_str(&format!(" sz=\"{sz}\""));
     if bold {
         rpr.push_str(" b=\"1\"");
@@ -63,7 +93,11 @@ fn pptx_table(shape_id: usize, t: &Table, x: i64, y: i64, content_w: i64) -> (St
     let widths: Vec<i64> = widths_pt.iter().map(|w| (w * scale * 12700.0).round().max(127000.0) as i64).collect();
     let table_w: i64 = widths.iter().fold(0i64, |sum, w| sum.saturating_add(*w));
     let row_h: i64 = height_emu(24.0);
-    let table_h: i64 = i64::try_from(t.rows.len()).unwrap_or(i64::MAX).saturating_mul(row_h).min(MAX_ITEM_EMU);
+    let rows_h = i64::try_from(t.rows.len()).unwrap_or(i64::MAX).saturating_mul(row_h);
+    if rows_h > MAX_ITEM_EMU {
+        too_tall();
+    }
+    let table_h: i64 = rows_h.min(MAX_ITEM_EMU);
 
     let mut grid_cols = String::new();
     for w in &widths {

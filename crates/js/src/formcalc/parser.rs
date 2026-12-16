@@ -68,7 +68,7 @@ impl Parser {
     fn enter(&mut self) -> Result<(), String> {
         self.depth += 1;
         if self.depth > MAX_PARSE_DEPTH {
-            return Err("the script is nested too deeply".into());
+            return Err("the script is nested too deeply (more than 64 levels)".into());
         }
         Ok(())
     }

@@ -11,6 +11,8 @@ use pdfcraft_engine::DocId;
 use pdfcraft_render::{RenderConfig, RenderRequest, SvgRenderer};
 
 /// PNG resolution when none is asked for.
+// AGREED LIMIT (owner, 2026-11-28): 110 dpi — `render`'s PNG resolution when none is asked; the answer gives each page's `dpi` — why:
+// item 26 rule 4, a default said in the answer (classified in item 76) — arbitrary by agreement.
 const DEFAULT_DPI: f64 = 110.0;
 
 pub fn render_preview(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
@@ -36,7 +38,12 @@ pub fn render_preview(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<
     }
     let png = matches!(a.get("format").and_then(Value::as_str), Some("png"));
     let text_layer = a.get("text_layer").and_then(Value::as_bool).unwrap_or(true);
-    let dpi = a.get("dpi").and_then(Value::as_f64).unwrap_or(DEFAULT_DPI).clamp(9.0, 1200.0);
+    // (item 76: any resolution above 0 — it was 9 to 1,200; the renderer's own agreed bound of 8,192 pixels a side and 64 million a
+    // page draws a page asked larger at less, and the answer says the dpi drawn)
+    let dpi = a.get("dpi").and_then(Value::as_f64).unwrap_or(DEFAULT_DPI);
+    if !dpi.is_finite() || dpi <= 0.0 {
+        return Err(WhiqError::new(code::INVALID_ARGUMENT, format!("dpi {dpi} is not a resolution"), "send a dpi above 0 (110 when left out)"));
+    }
     // (item 26, rule 2: pages while they fit the answer rule — a PNG counted as sent, in base64 — 4,096 characters left for the rest)
     let budget = super::answer_cap::MAX_ANSWER_CHARS - super::answer_cap::PAGE_RESERVE;
     let out_dir = match a.get("out_dir").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
@@ -71,6 +78,10 @@ pub fn render_preview(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<
             }
             let data = crate::encode_png(shot.width, shot.height, &shot.rgba).map_err(|err| classify(&err.to_string(), "render"))?;
             entry["pixels"] = json!([shot.width, shot.height]);
+            // (item 76, fault: the renderer's warnings were dropped here, while page_render says them)
+            if !shot.warnings.is_empty() {
+                entry["warnings"] = json!(shot.warnings.iter().map(|&w| crate::pages::render_warning_text(w)).collect::<Vec<_>>());
+            }
             // (item 26, fault I2: the dpi drawn is said — the renderer holds a page to 8,192 px a side and 64 MP, so a large page is drawn
             // at less than asked; the asked dpi was reported)
             // (width and height are the page as displayed, its rotation applied: no swap — item 26 blind review, a page rotated 90°
@@ -92,7 +103,12 @@ pub fn render_preview(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<
                 *renderer = SvgRenderer::new(display.clone(), config.clone());
             }
             match renderer.page(p, text.as_deref()) {
-                Ok(svg) => (svg.svg.into_bytes(), "svg"),
+                Ok(svg) => {
+                    if !svg.warnings.is_empty() {
+                        entry["warnings"] = json!(svg.warnings.iter().map(|&w| crate::pages::render_warning_text(w)).collect::<Vec<_>>());
+                    }
+                    (svg.svg.into_bytes(), "svg")
+                }
                 Err(err) => {
                     entry["error"] = json!(err);
                     pages.push(entry);

@@ -10,9 +10,6 @@ impl Automation {
     fn measurement_points(&self, a: &Args) -> Result<(usize, Vec<measure::Point>)> {
         let page = self.page(a)?;
         let arr = a.get("points").and_then(Value::as_array).ok_or_else(|| ToolError::InvalidArgs("points must be arrays of [x,y]".into()))?;
-        if arr.len() > measure::MAX_POINTS {
-            return Err(ToolError::InvalidArgs("at most 2048 measurement vertices are allowed".into()));
-        }
         let mut points = Vec::new();
         for p in arr {
             let pair = p.as_array().filter(|p| p.len() == 2).ok_or_else(|| failed("each measurement point needs two coordinates"))?;

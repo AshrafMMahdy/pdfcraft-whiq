@@ -36,7 +36,7 @@ mod tools;
 #[cfg(feature = "mcp")]
 pub mod whiq;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -66,7 +66,7 @@ pub use json::view_rect;
 use json::{Args, info, summary};
 use pages::{DEFAULT_DPI, MAX_DPI, encode_png, rendered_content};
 #[cfg(test)]
-use pages::{FIND_FIRST_BATCH, FIND_MAX_WARNING_BYTES, FIND_MAX_WARNINGS, extract_parallel};
+use pages::{FIND_FIRST_BATCH, extract_parallel};
 #[cfg(test)]
 pub(crate) use paths::MAX_INPUT;
 use paths::{child, lexical, unused, write_atomic};
@@ -87,9 +87,6 @@ pub struct Automation {
     /// The paragraphs of the last `text_paragraphs` listing of each page, so a paragraph number
     /// keeps naming that paragraph after edits regroup the page (#2516).
     listed: HashMap<(DocId, usize), Vec<BlockKey>>,
-    /// Documents that lost a listing to the cap. A page of one with no listing is refused rather
-    /// than read as "a number is a position", which the page may no longer match.
-    evicted: HashSet<DocId>,
     /// Off ([`Automation::without_scripts`]): no tool runs or writes a PDF's JavaScript ([`scripts`]).
     scripts: bool,
 }
@@ -109,7 +106,6 @@ impl Automation {
             renderers: HashMap::new(),
             texts: TextCache::default(),
             listed: HashMap::new(),
-            evicted: HashSet::new(),
             scripts: true,
         }
     }

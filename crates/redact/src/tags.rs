@@ -33,6 +33,9 @@ impl Marked {
 /// Most bytes [`touched`] compares for one stream. Nested sequences share their operators, so the
 /// comparisons can add up to the content's size times its nesting depth; past this, the MCIDs
 /// left are taken as changed (their descriptions go) rather than compared.
+// AGREED LIMIT (owner, 2026-11-28): 256 MiB of tagged content compared per stream to find what a redaction touched — past it the rest is
+// taken as touched (its descriptions are removed, the safe side for a redaction), and the answer says so — why: item 26 rule 5
+// (classified in item 76) — necessary because nested tags make the comparison grow as the content times its nesting.
 const MAX_COMPARED: usize = 1 << 28;
 
 fn by_mcid(doc: &Document, resources: &Dict, data: &[u8]) -> Marked {
@@ -112,6 +115,13 @@ pub(crate) fn touched(doc: &Document, resources: &Dict, before: &[u8], after: &[
         match a.ids.get(id) {
             Some((new, draws)) => {
                 let n = len(old);
+                if n == len(new) && n > budget {
+                    pdfcraft_geom::limits::hit("redact.tags_compared", || {
+                        "past 256 MB of tagged content compared, the rest of the page's tagged content was taken as touched by the \
+                         redaction, so its descriptions (alternate text) were removed"
+                            .to_string()
+                    });
+                }
                 let same = n == len(new) && n <= budget && {
                     budget -= n;
                     b.bytes(old).eq(a.bytes(new))
@@ -377,18 +387,19 @@ fn clear_ancestors(doc: &mut Document, elements: &[ObjRef], parents: &Parents, l
 }
 
 /// The page an element inherits (§14.7.4.4): the nearest `/Pg` among its ancestors, following
-/// `/P`. `Ok(None)` when none has one; [`RedactError::Tags`] when the lookup gives up (more than
-/// [`MAX_PARENTS`] ancestors, or a loop), which isn't the same as having no page. `pages` keeps
-/// each ancestor's answer, so siblings don't climb the same chain again.
+/// `/P`. `Ok(None)` when none has one; [`RedactError::Tags`] when the lookup meets a loop, which
+/// isn't the same as having no page. Every ancestor is followed (item 76: past 256 the lookup gave
+/// up). `pages` keeps each ancestor's answer, so siblings don't climb the same chain again.
 fn inherited_page(doc: &Document, d: &Dict, pages: &mut HashMap<ObjRef, Option<ObjRef>>) -> Result<Option<ObjRef>, RedactError> {
     let mut chain: Vec<ObjRef> = Vec::new();
+    let mut on_chain = HashSet::new();
     let mut parent = d.get(b"P").and_then(Object::as_ref);
     let found = loop {
         let Some(r) = parent else { break None };
         if let Some(known) = pages.get(&r) {
             break *known;
         }
-        if chain.len() >= MAX_PARENTS || chain.contains(&r) {
+        if !on_chain.insert(r) {
             return Err(RedactError::Tags);
         }
         chain.push(r);
@@ -415,9 +426,6 @@ fn kids_of(doc: &Document, d: &Dict) -> Vec<Object> {
         None => Vec::new(),
     }
 }
-
-/// The most ancestors [`inherited_page`] looks through; deeper trees, and cycles, go unanswered.
-const MAX_PARENTS: usize = 256;
 
 /// Whether `o` is an object reference (`/Type /OBJR`, direct or indirect) to one of `gone`.
 fn refers_to(doc: &Document, o: &Object, gone: &HashSet<ObjRef>) -> bool {

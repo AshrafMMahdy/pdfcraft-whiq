@@ -6,10 +6,8 @@ use super::{
     splice, type3_faces, type3_glyph, write_type3_glyphs,
 };
 
-// The draft is capped at 4 MiB; also bound the outline data prepared across all fallback faces.
-// A glyph budget worth 64 full batches (15,360 glyphs with the production batch size).
-// Lowering the internal batch size for tests lowers the budget by the same ratio.
-const MAX_STYLED_FALLBACK_BATCHES: usize = 64;
+// WHIQ (item 76): the outline data prepared across all fallback faces shares this process's memory budget (it was 64 batches,
+// 15,360 glyphs, a count of no one's), and the draft is any length.
 
 struct FallbackGroup {
     face: &'static CraftFont,
@@ -23,7 +21,8 @@ struct FallbackBuilder {
     names: std::collections::BTreeMap<(String, bool, char), usize>,
     glyphs: usize,
     per_font: usize,
-    budget: usize,
+    /// Bytes of outline prepared so far, against the memory budget.
+    bytes: u64,
 }
 
 struct FontResolver<'a> {
@@ -179,13 +178,7 @@ impl CharacterPreparation<'_> {
 impl FallbackBuilder {
     fn new(max_glyphs: usize) -> Self {
         let per_font = max_glyphs.clamp(1, MAX_TYPE3_GLYPHS);
-        Self {
-            groups: Vec::new(),
-            names: std::collections::BTreeMap::new(),
-            glyphs: 0,
-            per_font,
-            budget: per_font.saturating_mul(MAX_STYLED_FALLBACK_BATCHES),
-        }
+        Self { groups: Vec::new(), names: std::collections::BTreeMap::new(), glyphs: 0, per_font, bytes: 0 }
     }
 
     fn prepare(&mut self, source: &TextLine, ch: char, text: &str, position: usize) -> Result<String, EditError> {
@@ -205,13 +198,14 @@ impl FallbackBuilder {
         };
         let group = self.groups.get_mut(group_index).ok_or_else(|| EditError::Invalid("the fallback face is missing".into()))?;
         if group.seen.insert(ch) {
-            if self.glyphs >= self.budget {
-                return Err(EditError::Invalid(format!(
-                    "the replacement needs more than {} fallback glyphs; edit a smaller paragraph or load a complete font",
-                    self.budget
-                )));
-            }
             let (path, width) = type3_glyph(group.face, ch)?.ok_or_else(|| no_glyph_for(group.face, ch))?;
+            self.bytes = self.bytes.saturating_add(path.len() as u64);
+            pdfcraft_cos::memory::fits(
+                self.bytes,
+                "The outlines of the replacement's fallback glyphs",
+                "edit a smaller paragraph, or use a font that has these characters.",
+            )
+            .map_err(EditError::Invalid)?;
             let code = u8::try_from((group.glyphs.len() % self.per_font).saturating_add(1))
                 .map_err(|_| EditError::Invalid("replacement text has too many unique characters".into()))?;
             group.glyphs.push(Type3Glyph { code, ch, path, width });
@@ -341,9 +335,7 @@ fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>) -> Result<&
         Some(text) if text != block.text => text,
         _ => &block.editor_text,
     };
-    if draft.len() > 4_000_000 {
-        return Err(EditError::Invalid("the replacement text is too large".into()));
-    }
+    // Any length (item 76: past 4,000,000 bytes it was refused as "too large", the number unnamed).
     Ok(draft)
 }
 
@@ -367,7 +359,8 @@ fn page_font_metrics(
         fonts.set(line.font.as_bytes().to_vec(), Object::Dict(font));
     }
     let mut metrics = std::collections::BTreeMap::new();
-    for (name, object) in fonts.iter().take(256) {
+    // Every font of the resources (item 76: past 256 the rest were not measured).
+    for (name, object) in fonts.iter() {
         if let Some(font) = doc.resolve(object).as_dict() {
             metrics.insert(String::from_utf8_lossy(name).into_owned(), Metrics::from_dict(doc, font));
         }

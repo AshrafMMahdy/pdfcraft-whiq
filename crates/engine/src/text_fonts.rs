@@ -35,34 +35,37 @@ pub fn installed_directories() -> Vec<PathBuf> {
 /// Bounded, symlink-free scan. Only standalone, openly licensed, embeddable faces are listed.
 /// The caller controls roots (automation resolves confinement before calling this).
 pub fn discover(roots: &[PathBuf]) -> Vec<FontFile> {
+    discover_said(roots).0
+}
+
+/// [`discover`], with the font files that were left out and why (WHIQ item 76: every root, entry and depth is walked and every font
+/// file read, one at a time — it stopped at 16 roots, 4,096 entries, 4 folders deep, 64 MiB read and 16 MiB a file, without a word).
+/// A file larger than this process's memory budget, or one that is not a usable font, is left out and named.
+pub fn discover_said(roots: &[PathBuf]) -> (Vec<FontFile>, Vec<(PathBuf, String)>) {
     use std::io::Read;
-    let mut pending: Vec<_> = roots.iter().take(16).map(|r| (r.clone(), 0usize)).collect();
+    let mut pending: Vec<PathBuf> = roots.to_vec();
     let mut files = Vec::new();
-    let mut entries = 0usize;
-    let mut budget = 64u64 << 20;
+    let mut left = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    while let Some((path, depth)) = pending.pop() {
-        if entries >= 4096 || budget == 0 {
-            break;
-        }
-        entries += 1;
+    let most = pdfcraft_cos::memory::budget();
+    while let Some(path) = pending.pop() {
         let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
         if meta.file_type().is_symlink() || !seen.insert(path.clone()) {
             continue;
         }
-        if meta.is_dir() && depth < 4 {
+        if meta.is_dir() {
             if let Ok(children) = std::fs::read_dir(&path) {
-                let remaining = 4096usize.saturating_sub(entries.saturating_add(pending.len()));
-                pending.extend(children.take(remaining).filter_map(Result::ok).map(|p| (p.path(), depth + 1)));
+                pending.extend(children.filter_map(Result::ok).map(|p| p.path()));
             }
-        } else if meta.is_file() && meta.len() <= (16 << 20) && font_extension(&path) {
-            if meta.len() > budget {
+        } else if meta.is_file() && font_extension(&path) {
+            if meta.len() > most {
+                left.push((path, format!("larger than this process's {} memory budget", pdfcraft_cos::memory::mb(most))));
                 continue;
             }
-            budget = budget.saturating_sub(meta.len());
             let mut bytes = Vec::new();
-            let read = std::fs::File::open(&path).and_then(|f| f.take((16 << 20) + 1).read_to_end(&mut bytes));
+            let read = std::fs::File::open(&path).and_then(|f| f.take(most.saturating_add(1)).read_to_end(&mut bytes));
             if read.is_err() || pdfcraft_fonts::embedding::validate_document_input(&bytes).is_err() {
+                left.push((path, "not a font PdfCraft can use (unreadable or damaged)".into()));
                 continue;
             }
             if let Ok((family, face)) = pdfcraft_fonts::embedding::names(&bytes) {
@@ -71,7 +74,7 @@ pub fn discover(roots: &[PathBuf]) -> Vec<FontFile> {
         }
     }
     files.sort_by(|a, b| a.face.cmp(&b.face).then(a.path.cmp(&b.path)));
-    files
+    (files, left)
 }
 fn font_extension(path: &Path) -> bool {
     path.extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"))

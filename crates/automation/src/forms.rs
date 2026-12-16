@@ -480,8 +480,8 @@ impl Automation {
         }
         let names: Vec<String> = if bulk {
             let count = a.get("fields").and_then(Value::as_array).ok_or_else(|| bad("fields must be an array of field names"))?.len();
-            if count == 0 || count > 1_000 {
-                return Err(bad("fields must contain between 1 and 1000 names"));
+            if count == 0 {
+                return Err(bad("fields must name one field or more"));
             }
             let names = a.strs("fields")?;
             let mut seen = std::collections::HashSet::new();

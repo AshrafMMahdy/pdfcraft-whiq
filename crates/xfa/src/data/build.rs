@@ -113,16 +113,12 @@ impl Build {
     }
 }
 
-/// Note that a value could not be written (once per kind of reason, naming a few fields).
+/// Note that a value could not be written (once per kind of reason, naming every field: item 76, it named five, then "…", and
+/// dropped kinds past twenty).
 pub(super) fn skipped(warnings: &mut Vec<String>, reason: &str, som: &str) {
-    const MAX_WARNINGS: usize = 20;
     if let Some(w) = warnings.iter_mut().find(|w| w.starts_with(reason)) {
-        if w.matches(", ").count() < 4 {
-            w.push_str(&format!(", {som}"));
-        } else if !w.ends_with('…') {
-            w.push_str(", …");
-        }
-    } else if warnings.len() < MAX_WARNINGS {
+        w.push_str(&format!(", {som}"));
+    } else {
         warnings.push(format!("{reason}: {som}"));
     }
 }

@@ -187,6 +187,9 @@ const ISOLATION_MAX_BYTES: usize = 128 * 1024 * 1024;
 
 const ISOLATION_MAX_OPS: usize = 1_000_000;
 
+// AGREED LIMIT (owner, 2026-11-28): 10,000 levels of marked content (and of saves) followed under content placed on top of a page —
+// deeper, the placement is refused, naming the number — why: item 26 rule 5 (classified in item 76) — necessary because a mark on top
+// must close every open sequence, and a hostile stream must not make it write millions of closings.
 pub(crate) const ISOLATION_MAX_DEPTH: usize = 10_000;
 
 pub(crate) fn isolation(doc: &Document, list: &[Object]) -> Isolation {
@@ -347,7 +350,10 @@ pub(crate) fn place_tagged(doc: &mut Document, page: &pdfcraft_model::Page, tag:
 }
 
 fn too_deep_on_top() -> EditError {
-    EditError::Invalid("the page's marked content is nested too deeply to add anything on top of it".into())
+    EditError::Invalid(format!(
+        "the page's marked content is nested more than {} levels deep (a damaged page), so nothing can be added on top of it",
+        pdfcraft_geom::limits::thousands(ISOLATION_MAX_DEPTH)
+    ))
 }
 
 /// The refusal [`place_tagged`] gives for a mark on top of `page`, checked before an edit changes

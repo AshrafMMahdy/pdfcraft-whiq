@@ -3688,7 +3688,8 @@ fn fill_sign_text_font_size_is_saved_and_validated() {
     let annotation = pdf.resolve(annotations.as_array().unwrap().first().unwrap());
     let da = annotation.as_dict().unwrap().get(b"DA").unwrap().as_string().unwrap();
     assert!(da.bytes.windows(b"/Helv 24 Tf".len()).any(|w| w == b"/Helv 24 Tf"), "saved annotation uses the requested font size");
-    for size in [0, 3, 301] {
+    // Any size above 0 (item 76: below 4 or past 300 it was refused).
+    for size in [0, -3] {
         assert!(matches!(
             a.call("fill_sign_add", &json!({ "doc": doc, "page": 1, "type": "text", "at": [20, 80], "text": "No", "font_size": size })),
             Err(ToolError::InvalidArgs(_))
@@ -4057,7 +4058,8 @@ fn creating_images_with_dpi_through_tools() {
         let Content::Png { width: w, height: h, .. } = &render[0] else { panic!("expected PNG") };
         assert!((*w as f64 - width).abs() <= 1.0 && (*h as f64 - height).abs() <= 1.0);
     }
-    for dpi in [0.0, -72.0, 1201.0] {
+    // Any positive resolution (item 76: past 1,200 dpi it was refused).
+    for dpi in [0.0, -72.0] {
         assert!(a.call("doc_create", &json!({ "from": "images", "paths": ["scan.png"], "dpi": dpi })).is_err());
     }
 }
@@ -6090,7 +6092,8 @@ fn text_box_font_size_through_the_tool() {
     ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [20, 40, 200, 80], "contents": "Hello" }));
     ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": "rectangle", "rect": [20, 120, 80, 160] }));
     ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": 1, "font_size": 30 }));
-    for bad in [0, 401] {
+    // Any size above 0 (item 76: past 400 it was refused).
+    for bad in [0, -1] {
         assert!(matches!(a.call("comment_edit", &json!({ "doc": doc, "page": 1, "index": 1, "font_size": bad })), Err(ToolError::InvalidArgs(_))));
     }
     assert!(a.call("comment_edit", &json!({ "doc": doc, "page": 1, "index": 2, "font_size": 12 })).is_err());
@@ -9481,7 +9484,8 @@ fn doc_print_as_image() {
     let pictures =
         out.scan_objects().filter(|(_, o)| matches!(&**o, pdfcraft_cos::Object::Stream(st) if st.dict.name(b"Subtype") == Some(b"Image"))).count();
     assert_eq!(pictures, 1);
-    match a.call("doc_print", &json!({ "doc": doc, "as_image": true, "dpi": 20, "path": "x.pdf" })) {
+    // Any positive resolution (item 76: below 72 dpi it was refused).
+    match a.call("doc_print", &json!({ "doc": doc, "as_image": true, "dpi": 0, "path": "x.pdf" })) {
         Err(ToolError::InvalidArgs(m)) => assert!(m.contains("dpi"), "{m}"),
         other => panic!("{other:?}"),
     }
@@ -9766,32 +9770,20 @@ fn page_render_hide_text_block_refuses_a_paragraph_number_an_earlier_edit_regrou
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The listings kept for paragraph numbers are capped. A page whose listing was dropped must not
-/// fall back to reading its numbers as positions, which an edit may have regrouped: it is refused
-/// until the page is listed again (#2516).
+/// Item 76: the listings kept for paragraph numbers are never dropped (past 256 pages every earlier one was): a page listed before
+/// 256 others keeps its numbers.
 #[test]
-fn text_edit_refuses_a_paragraph_number_whose_listing_was_dropped_at_the_cap() {
-    let dir = workdir("text-edit-evicted-listing");
+fn text_edit_keeps_a_paragraph_number_however_many_pages_are_listed_after() {
+    let dir = workdir("text-edit-many-listings");
     std::fs::write(dir.join("p.pdf"), three_paragraph_pdf()).unwrap();
     let mut a = auto(&dir);
     let open = |a: &mut Automation| ok(a, "doc_open", json!({"path":"p.pdf"}))["doc"].as_u64().unwrap();
     let doc = open(&mut a);
     ok(&mut a, "text_paragraphs", json!({"doc":doc,"page":1}));
-    // 256 more pages fill the cap, so the next new page drops every earlier listing.
-    let others: Vec<u64> = (0..256).map(|_| open(&mut a)).collect();
-    for &other in &others {
+    for _ in 0..257 {
+        let other = open(&mut a);
         ok(&mut a, "text_paragraphs", json!({"doc":other,"page":1}));
     }
-
-    let dropped = a.call("text_edit", &json!({"doc":doc,"page":1,"paragraph":2,"text":"Bravo paragraph, edited."}));
-    assert!(matches!(&dropped, Err(ToolError::InvalidArgs(m)) if m.contains("text_paragraphs")), "{dropped:?}");
-    assert!(!page_text(&mut a, doc).join(" ").contains("Bravo paragraph, edited."), "nothing was rewritten");
-    let hidden = a.call("page_render", &json!({"doc":doc,"page":1,"dpi":72,"hide_text_block":2}));
-    assert!(matches!(&hidden, Err(ToolError::InvalidArgs(m)) if m.contains("text_paragraphs")), "{:?}", hidden.map(|_| ()));
-
-    // A page listed after the drop keeps its numbers, and so does the page once it is listed again.
-    ok(&mut a, "text_edit", json!({"doc":others[255],"page":1,"paragraph":2,"text":"Bravo paragraph, edited."}));
-    ok(&mut a, "text_paragraphs", json!({"doc":doc,"page":1}));
     ok(&mut a, "text_edit", json!({"doc":doc,"page":1,"paragraph":2,"text":"Bravo paragraph, edited."}));
     assert!(page_text(&mut a, doc).join(" ").contains("Bravo paragraph, edited."));
     std::fs::remove_dir_all(dir).unwrap();

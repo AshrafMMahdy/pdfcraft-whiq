@@ -45,6 +45,10 @@ const BULLET_GAP: f64 = 3.0;
 
 /// How many blocks [`bullet_items`] may look at on one page, so that a page of many bullets stays
 /// quick; past it, the bullets left are not taken for bullets.
+// AGREED LIMIT (owner, 2026-11-28): 1,000,000 block tests a page when bullets are matched to their text, and 1,000,000 overlay tests when a
+// Word export decides whether a page keeps its layout — past them the bullets left read as text, or the page flows, and the answer says
+// so — why: item 26 rule 5 (classified in item 76) — necessary because each test pairs blocks, so a damaged page of many blocks costs
+// their square.
 const BULLET_BUDGET: usize = 1_000_000;
 
 /// Takes a step from `budget`: whether there was one left.
@@ -114,7 +118,15 @@ pub(crate) fn bullet_items(blocks: &[Block]) -> Vec<(usize, usize)> {
             .unwrap_or_default()
             .iter()
             .take_while(|(x, _)| *x <= a.rect[2] + BULLET_GAP * a.size)
-            .take_while(|_| step(&mut budget))
+            .take_while(|_| {
+                let left = step(&mut budget);
+                if !left {
+                    crate::note(format!(
+                        "a page has more bullets and text blocks than are matched ({BULLET_BUDGET} tests a page): the bullets left read as text"
+                    ));
+                }
+                left
+            })
             .filter(|(_, bi)| *bi != ai)
             .filter_map(|(_, bi)| blocks.get(*bi).map(|b| (*bi, b)))
             .find(|(_, b)| beside(b));

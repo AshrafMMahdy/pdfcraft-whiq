@@ -10,7 +10,7 @@ use super::engine::{Ctx, Engine, Reply, Res, handle};
 use pdfcraft_engine::DocId;
 
 /// Pages laid out together: the body size that tells headings from text is measured over them.
-// AGREED LIMIT (owner, 2026-11-28): headings are told from body text by the body size measured over windows of 8 pages (said in read's description) — why: item 26
+// AGREED LIMIT (owner, 2026-11-28): headings are told from body text by the body size measured over windows of 8 pages (said in export_markdown's description) — why: item 26
 // rule 7, "agreed as long as it is visible" — arbitrary by agreement.
 const WINDOW: usize = 8;
 
@@ -94,7 +94,8 @@ pub fn read(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
                 }
                 entry.insert("text".into(), json!(text));
                 let v = Value::Object(entry);
-                let n = v.to_string().len() + 1;
+                // In the rule's own unit, UTF-16 characters (item 76: UTF-8 bytes filled an answer of Arabic at about half the rule).
+                let n = v.to_string().encode_utf16().count() + 1;
                 if !out_pages.is_empty() && used + n > budget {
                     return Ok(false);
                 }

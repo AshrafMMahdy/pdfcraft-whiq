@@ -1053,7 +1053,7 @@ mod formcalc {
         assert!(o.notes.iter().any(|n| n.contains("left out")), "{:?}", o.notes);
         // 1300 copies of a 1 MiB value are more work than a script may do.
         let o = run("var s = \"x\"\nwhile (Len(s) < 1048576) do s = Concat(s, s) endwhile\npage1.f = s");
-        assert_eq!(o.error.as_deref(), Some("the script ran too long"), "{:?}", o.notes);
+        assert_eq!(o.error.as_deref(), Some("the script ran too long (past 5,000,000 steps)"), "{:?}", o.notes);
         let o = run("var r = \"a,\"\nwhile (Len(r) < 262144) do r = Concat(r, r) endwhile\n$host.resetData(r)\n$host.resetData(r)");
         assert_eq!(o.error, None, "{o:?}");
         let names: usize = o.effects.iter().map(|e| if let XfaEffect::ResetData(n) = e { n.len() } else { 0 }).sum();

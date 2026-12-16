@@ -30,6 +30,16 @@ use pdfcraft_cos::Document;
 /// clear of the cliff while leaving far more room than the walks below, which cut off at 64 - and
 /// more than the five hundred levels `hostile_templates_fail_without_panicking` keeps parsing.
 /// `pdfcraft-xfdf` carries the same check for form data files.
+// AGREED LIMIT (owner, 2026-11-28): the XFA form family (D48 names the script budgets, FormCalc steps, script size, field values and
+// layout pages, items and instances) — also: XML nesting 1,024 and 64 MiB of packets; template nesting 64, 2,000,000 nodes, a 32 MiB
+// image, 1,000 choice items, 1 MiB of text, colSpan 64, 64 events, occurrences 0–1,000, 256 column widths; layout 2,000,000
+// measurements, a 32 MiB data picture, 256 MiB of pictures; data 1,000 text children, index 100,000, 1,000,000 nodes, nesting 64, an
+// 8 MiB picture, a 16 MiB import, 256 parts, 64-character content types, 200,000 instance nodes, a 48 MiB packet; made into ordinary PDF
+// 10,000 pages, 1,000 pictures, 20,000 fields, nesting 32, MaxLen 100,000, 2,048-character links; stripped 1,000,000 field
+// dictionaries and XML nodes, 32 packets; the live form 20,000 events, 64 MiB of scripts, 200,000 nodes, 10,000 overrides; 1 MiB of
+// embedded field values a text block — why: item 26 rule 5 (classified in item 76) — necessary because an XFA form is the file's own
+// XML and scripts, and a hostile one must not exhaust the memory or time of the engine. Where one of them leaves something out without
+// a word, item 76.11 makes it say so.
 pub(crate) const MAX_XML_DEPTH: usize = 1_024;
 
 /// Element nesting depth of `text`, skipping comments, CDATA, processing instructions, the DOCTYPE

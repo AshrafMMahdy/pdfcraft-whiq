@@ -20,19 +20,19 @@
 use pdfcraft_content::{Matrix, Op, parse, serialize_ops};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object, Stream};
 
-use crate::images::{components, content_bytes, decodable, page_resources, pixels, resample};
+use crate::images::{components, content_bytes, decodable, fits, page_resources, pixels, resample};
 use crate::{OptimizeError, Report, Stage};
 
 /// Fewest stacked images treated as fragments of one picture.
 pub const MIN_FRAGMENTS: usize = 4;
 
-/// Most pixels a merged image may have (memory).
-const MAX_PIXELS: u64 = 80_000_000;
-
 /// Fragment groups a page's search for runs may read per content operator, and at least. A run
 /// that is not one picture is searched again from each of its groups, so without a limit images
 /// drawn over one another take time quadratic in their number; past it, the rest of the page is
-/// left as it is.
+/// left as it is, and the answer says so.
+// AGREED LIMIT (owner, 2026-11-28): 16 fragment groups read per content operator, and at least 65,536, when the optimiser looks for a
+// picture drawn as stacked fragments — past it the rest of the page's fragments are left as they are, and the answer says so — why: item
+// 26 rule 5 (classified in item 76) — necessary because a damaged or hostile page must not make the search take quadratic time.
 const SCAN_PER_OP: usize = 16;
 const MIN_SCAN: usize = 1 << 16;
 
@@ -163,7 +163,8 @@ fn merge(doc: &Document, run: &[Fragment], n: usize) -> Option<(Vec<u8>, u32, u3
     }
     // In range and whole, so the cast is exact.
     let height = height as u32;
-    if u64::from(width) * u64::from(height) > MAX_PIXELS {
+    // A merged image past the memory budget is not made; the answer says so.
+    if !fits(u64::from(width), u64::from(height)) {
         return None;
     }
     let row = (width as usize).checked_mul(n)?;
@@ -247,6 +248,11 @@ fn merge_page(doc: &mut Document, page: ObjRef, report: &mut Report, progress: &
     let mut scanned = 0usize;
     while i < ops.len() {
         if scanned > budget {
+            pdfcraft_geom::limits::hit("optimize.fragment_scan", || {
+                "a page drew so many overlapping image fragments that the search for pictures drawn in pieces stopped part-way (16 groups \
+                 read per content operator, at least 65,536); the rest of that page's fragments were left as they are"
+                    .to_string()
+            });
             out.extend(ops.get(i..).unwrap_or_default().iter().cloned());
             break;
         }

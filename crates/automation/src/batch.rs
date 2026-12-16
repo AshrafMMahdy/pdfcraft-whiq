@@ -42,8 +42,9 @@ impl<'a> Recipe<'a> {
         let mut images = optimize::ImageSettings::REDUCE;
         let mut mono = optimize::MonoSettings::REDUCE;
         if let Some(ppi) = args.opt_num("ppi")? {
-            if !(9.0..=1600.0).contains(&ppi) {
-                return Err(Args::wrong("ppi", "9 to 1600"));
+            // The agreed optimise range (D32, documents.rs), the same as doc_optimize's (item 76, fault: this step had 9–1,600, then any).
+            if !ppi.is_finite() || !(9.0..=2400.0).contains(&ppi) {
+                return Err(Args::wrong("ppi", "a resolution from 9 to 2,400"));
             }
             images.target_ppi = ppi;
             images.above_ppi = ppi * 1.5;
@@ -187,8 +188,8 @@ impl Automation {
         let recursive = args.opt_bool("recursive")?.unwrap_or(false);
         let stop = args.opt_bool("stop_on_error")?.unwrap_or(false);
         let paths = args.strs("paths")?;
-        if paths.is_empty() || paths.len() > 1000 {
-            return Err(Args::wrong("paths", "1 to 1000 files or folders"));
+        if paths.is_empty() {
+            return Err(Args::wrong("paths", "one or more files or folders"));
         }
         let out = absolute(&self.resolve(args.str("out_dir")?, true)?)?;
         let mut roots = Vec::new();
@@ -258,7 +259,7 @@ fn publish(target: &Path, bytes: &[u8]) -> Result<PathBuf> {
     temp.write_all(bytes).map_err(failed)?;
     temp.as_file().sync_all().map_err(failed)?;
     let stem = target.file_stem().ok_or_else(|| failed("output has no stem"))?.to_string_lossy();
-    for n in 1..=10_000 {
+    for n in 1u64.. {
         let candidate = if n == 1 { target.to_path_buf() } else { dir.join(format!("{stem} ({n}).pdf")) };
         match temp.persist_noclobber(&candidate) {
             Ok(_) => return Ok(candidate),

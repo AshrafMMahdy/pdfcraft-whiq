@@ -93,9 +93,6 @@ pub(crate) fn elements(doc: &Document) -> Vec<Element> {
     let mut stack: Vec<(Object, Option<ObjRef>, Option<ObjRef>, usize)> =
         root.get(b"K").map(|k| vec![(k.clone(), None, None, 0)]).unwrap_or_default();
     while let Some((k, pg, parent, depth)) = stack.pop() {
-        if out.len() > 1_000_000 {
-            break;
-        }
         match k {
             Object::Array(a) => stack.extend(a.into_iter().rev().map(|x| (x, pg, parent, depth))),
             Object::Ref(r) => {

@@ -44,6 +44,12 @@ impl Automation {
                 "forms nested more than {MAX_FORM_DEPTH} deep, or past the first {MAX_FORM_VISITS} forms of a page (forms the page draws itself count too), were left out on the pages in truncated_pages: their text and images are missing from the export, although the viewer may still show them"
             )]);
         }
+        // WHIQ (item 76): what the export left simpler than a damaged page (its work guards), said
+        if !export.notes.is_empty() {
+            let mut w = out.get("warnings").and_then(Value::as_array).cloned().unwrap_or_default();
+            w.extend(export.notes.iter().map(|n| json!(n)));
+            out["warnings"] = json!(w);
+        }
         // WHIQ (item 75): a searchable scan whose picture could not be rendered: its tables come from the text layout, said
         if !export.lines_unread.is_empty() {
             let pages: Vec<usize> = export.lines_unread.iter().map(|p| p.saturating_add(1)).collect();
@@ -157,6 +163,11 @@ impl Automation {
             out["warnings"] = json!([format!(
                 "forms nested more than {MAX_FORM_DEPTH} deep, or past the first {MAX_FORM_VISITS} forms of a page (forms the page draws itself count too), were left out on the pages in truncated_pages: their text is missing from the export, although the viewer may still show them"
             )]);
+        }
+        if !export.notes.is_empty() {
+            let mut w = out.get("warnings").and_then(Value::as_array).cloned().unwrap_or_default();
+            w.extend(export.notes.iter().map(|n| json!(n)));
+            out["warnings"] = json!(w);
         }
         if !export.lines_unread.is_empty() {
             let pages: Vec<usize> = export.lines_unread.iter().map(|p| p.saturating_add(1)).collect();

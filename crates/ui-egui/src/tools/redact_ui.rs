@@ -293,16 +293,22 @@ impl PdfCraftApp {
     /// Mark every match of the search draft on every page; returns how many were marked.
     pub fn redact_search(&mut self) -> usize {
         let Some((_, id)) = self.active_ids() else { return 0 };
-        let Some(doc) = self.session.get(id) else { return 0 };
         let d = self.redact_search.clone();
         let needles = match d.mode {
             SearchMode::Phrase if !d.text.trim().is_empty() => vec![d.text.clone()],
-            SearchMode::Words => pdfcraft_engine::redact_word_list(&d.words),
+            SearchMode::Words => match pdfcraft_engine::redact_word_list(&d.words) {
+                Ok(list) => list,
+                Err(why) => {
+                    self.notify(why);
+                    return 0;
+                }
+            },
             SearchMode::Phrase | SearchMode::Patterns => Vec::new(),
         };
         if d.mode != SearchMode::Patterns && needles.is_empty() {
             return 0;
         }
+        let Some(doc) = self.session.get(id) else { return 0 };
         let config = pdfcraft_render::RenderConfig { password: doc.password.as_deref().map(std::sync::Arc::from), ..Default::default() };
         let mut r = pdfcraft_render::PageRenderer::new(doc.bytes.clone(), config);
         let mut edits = Vec::new();
@@ -393,8 +399,17 @@ pub(crate) fn search_body(ui: &mut egui::Ui, d: &mut SearchDraft, t: &Tokens) ->
         });
         ui.horizontal(|ui| {
             import = ui.button(tl!("Import list…")).clicked();
-            let n = pdfcraft_engine::redact_word_list(&d.words).len();
-            ui.label(egui::RichText::new(crate::i18n::fmt(tl!("{n} word(s) or phrase(s)"), &[("n", &n.to_string())])).small().color(t.text_faint));
+            match pdfcraft_engine::redact_word_list(&d.words) {
+                Ok(list) => {
+                    let n = list.len();
+                    ui.label(
+                        egui::RichText::new(crate::i18n::fmt(tl!("{n} word(s) or phrase(s)"), &[("n", &n.to_string())])).small().color(t.text_faint),
+                    );
+                }
+                Err(why) => {
+                    ui.label(egui::RichText::new(why).small().color(t.text_faint));
+                }
+            }
         });
     });
     ui.add_enabled_ui(d.mode != SearchMode::Patterns, |ui| {

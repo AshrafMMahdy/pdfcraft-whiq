@@ -3,8 +3,6 @@
 
 use pdfcraft_cos::Document;
 
-/// The largest XMP packet read; a larger one is treated as missing.
-pub(crate) const MAX_XMP_BYTES: usize = 8 * 1024 * 1024;
 /// Namespace URIs of the PDF/A and PDF/UA identification schemas.
 pub(crate) const PDFA_ID: &str = "http://www.aiim.org/pdfa/ns/id/";
 pub(crate) const PDFUA_ID: &str = "http://www.aiim.org/pdfua/ns/id/";
@@ -13,9 +11,7 @@ pub(crate) const PDFUA_ID: &str = "http://www.aiim.org/pdfua/ns/id/";
 /// that is not well-formed XML (an undeclared prefix, an illegal character) or is too deep or wide
 /// to parse safely is read by the conventional prefix (`pdfaid:`, `pdfuaid:`) instead, as before.
 pub(crate) fn identifier(xmp: &str, namespace: &str, local: &str) -> Option<String> {
-    if xmp.len() > MAX_XMP_BYTES {
-        return None;
-    }
+    // Any size (item 76: past 8 MiB the packet counted as missing); it is already in memory.
     match parsed_identifier(xmp, namespace, local) {
         Ok(found) => found,
         Err(()) => {

@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 /// How many staging names [`create_staging`] tries. A random 64-bit name is only taken if someone
 /// put a file there on purpose, so running out means refusing, not trying harder.
+// AGREED LIMIT (owner, 2026-11-28): 16 random names tried for a staging file — past them the save is refused, naming it — why: item 26
+// rule 5 (classified in item 76) — necessary because a random 64-bit name is taken only on purpose, so trying further cannot help.
 pub const STAGING_ATTEMPTS: usize = 16;
 
 /// Where the suffix goes in a staging name. Each caller keeps the form it has always used.
@@ -88,7 +90,10 @@ fn create_staging_as(
     }
     #[cfg(not(any(unix, windows)))]
     let _ = keep;
-    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "every temporary file name tried is taken"))
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "all 16 random temporary file names tried beside the file are taken (someone created them on purpose); nothing was saved",
+    ))
 }
 
 /// The Windows attributes a replaced file passes on to its staging file (#4593):

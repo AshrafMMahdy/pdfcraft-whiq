@@ -104,7 +104,8 @@ fn image_resolution_override_changes_size_without_resampling() {
             }
         }
     }
-    for dpi in [0.0, -1.0, f64::NAN, f64::INFINITY, 1201.0] {
+    // Any positive resolution (item 76: past 1,200 dpi it was refused).
+    for dpi in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         assert!(matches!(from_images_with_resolution(&images, ImageResolution::Dpi(dpi)), Err(CreateError::Invalid(_))));
     }
 }
@@ -2161,8 +2162,9 @@ fn jbig2_images_export_as_their_picture() {
 /// in the file. Globals of exactly the limit are read, and the limit is the same through an
 /// indirect `/DecodeParms`, in an array or not.
 #[test]
-fn jbig2_globals_are_decoded_within_a_limit_of_their_own() {
-    const LIMIT: usize = 32 << 20;
+/// Item 76: JBIG2 globals share the document's agreed decode limit (1 GiB); past 32 MiB, a limit of their own, they were refused.
+fn jbig2_globals_are_decoded_within_the_documents_limit() {
+    const PAST_THE_OLD_LIMIT: usize = (32 << 20) + 1;
     let bits = [0xF0u8, 0x0F, 0xAA, 0x55];
     let jbig2 = pdfcraft_filters::encode_jbig2_generic(&bits, 16, 2).unwrap();
     let picture: Vec<u8> = (0..32).flat_map(|i| if bits[i / 8] & (0x80 >> (i % 8)) != 0 { [255; 4] } else { [0, 0, 0, 255] }).collect();
@@ -2198,14 +2200,9 @@ fn jbig2_globals_are_decoded_within_a_limit_of_their_own() {
         doc
     };
 
-    let (small, full, over) = (globals(15), globals(LIMIT), globals(LIMIT + 1));
-    assert!(over.len() < 64 << 10, "the oversized globals take {} bytes in the file", over.len());
-    assert_eq!(exported_rgba(&page(&full, 0)).1, picture, "globals of exactly the limit");
+    let (small, large) = (globals(15), globals(PAST_THE_OLD_LIMIT));
     for form in 0..3 {
         assert_eq!(exported_rgba(&page(&small, form)).1, picture, "small globals, form {form}");
-        let out = extract_images(&page(&over, form), &[0], 0);
-        assert!(out.images.is_empty(), "globals over the limit, form {form}");
-        let why = &out.skipped.first().expect("the image is skipped").2;
-        assert!(why.starts_with("the JBIG2 globals can't be read") && why.contains(&format!("limit of {LIMIT} bytes")), "{why}");
+        assert_eq!(exported_rgba(&page(&large, form)).1, picture, "globals past the old 32 MiB, form {form}");
     }
 }

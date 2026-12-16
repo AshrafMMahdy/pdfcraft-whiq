@@ -75,7 +75,8 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
     let mut seen = HashSet::new();
     let mut stack: Vec<(ObjRef, Option<usize>)> = vec![(top, None)];
     while let Some((node, mut holder)) = stack.pop() {
-        if !seen.insert(node) || seen.len() > 1_000_000 {
+        // Every node, however many (item 76: past 1,000,000 the rest were skipped); `seen` stops a loop.
+        if !seen.insert(node) {
             continue;
         }
         let obj = doc.get(node);
@@ -195,9 +196,6 @@ fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<Ob
             if !seen.insert(reference) {
                 continue;
             }
-            if seen.len() > 1_000_000 {
-                return Err(CosError::Syntax { offset: 0, detail: "redaction could not fully inspect shared form resources".into() });
-            }
             let object = doc.get(reference);
             let Object::Stream(form) = &*object else { continue };
             if crate::subtype(doc, &form.dict).as_deref() != Some(b"Form") {
@@ -263,10 +261,25 @@ pub(super) fn clip_out(rects: &[[f64; 4]], ctm: &Matrix, around: [f64; 4]) -> Op
     Some(ops)
 }
 
+// AGREED LIMIT (owner, 2026-11-28): 2,000,000 content operations gathered from a page and the Forms that inherit its resources, when a
+// redaction checks which resources are still used — past it the redaction is refused, naming it — why: item 26 rule 5 (classified in item
+// 76) — necessary because every operation is held at once, and a redaction must never pass content it could not inspect.
+const MAX_RESOURCE_OPS: usize = 2_000_000;
+
+fn too_many_ops() -> CosError {
+    CosError::Syntax {
+        offset: 0,
+        detail: "the page and the Forms that share its resources hold more than 2,000,000 operations, so the redaction could not inspect them".into(),
+    }
+}
+
 pub(crate) fn resource_ops(doc: &Document, res: &Dict, content: &[Vec<u8>]) -> Result<Vec<Op>, CosError> {
     let parsed = Pieces::join(content).parse();
-    if parsed.skipped > 0 || parsed.ops.len() > 2_000_000 {
+    if parsed.skipped > 0 {
         return Err(CosError::Syntax { offset: 0, detail: "redaction could not fully inspect property resources".into() });
+    }
+    if parsed.ops.len() > MAX_RESOURCE_OPS {
+        return Err(too_many_ops());
     }
     let mut ops = parsed.ops;
     let xobjects = res_dict(doc, res, b"XObject");
@@ -282,8 +295,11 @@ pub(crate) fn resource_ops(doc: &Document, res: &Dict, content: &[Vec<u8>]) -> R
             && s.dict.get(b"Resources").is_none_or(|r| doc.resolve(r).as_dict().is_none())
         {
             let parsed = pdfcraft_content::parse(&s.decoded()?);
-            if seen.len() > 2_000_000 || ops.len().saturating_add(parsed.ops.len()) > 2_000_000 || parsed.skipped > 0 {
+            if parsed.skipped > 0 {
                 return Err(CosError::Syntax { offset: 0, detail: "redaction could not fully inspect inherited form resources".into() });
+            }
+            if ops.len().saturating_add(parsed.ops.len()) > MAX_RESOURCE_OPS {
+                return Err(too_many_ops());
             }
             ops.extend(parsed.ops);
         }

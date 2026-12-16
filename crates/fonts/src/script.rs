@@ -68,6 +68,9 @@ struct Flatten {
 
 impl Flatten {
     fn new(scale: f64) -> Self {
+        // AGREED LIMIT (owner, 2026-11-28): 4,096 points and 256 outlines in one glyph drawn as a path (a document's or a fallback
+        // font's glyph), 262,144 points in a typed signature line — more is refused, naming them — why: item 26 rule 5 (classified in item
+        // 76) — necessary because a damaged glyph program must not make one glyph's path grow without end.
         Self { contours: Vec::new(), cur: Vec::new(), scale, slant: 0.0, dx: 0.0, points: 0, too_complex: false, max_points: 4096 }
     }
 

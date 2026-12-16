@@ -456,7 +456,8 @@ fn parse_items(n: XmlNode, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Stri
     let saved = lists.iter().find(|i| is_saved(i) && shown.is_none_or(|s| s != *i));
     let shown: Vec<String> = shown.map(&mut texts).unwrap_or_default();
     let mut saved: Vec<String> = saved.map(&mut texts).unwrap_or_default();
-    if over && warnings.len() < 100 {
+    // Every list's warning (item 76: past 100 warnings the rest were dropped).
+    if over {
         warnings.push(format!(
             "{} has more than {MAX_ITEMS} items; the rest are left out",
             n.attribute("name").map_or_else(|| "a choice list".to_string(), |name| format!("the choice list {name}"))

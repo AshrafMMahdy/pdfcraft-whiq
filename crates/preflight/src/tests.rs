@@ -394,13 +394,13 @@ fn standards_identification_uses_namespace_not_prefix() {
     assert_eq!(declared(&with_xmp(&nested)).pdfa, None);
 }
 
+/// Item 76: a packet past the old 8 MiB is read (it counted as missing), plain or compressed.
 #[test]
-fn oversized_xmp_is_refused_while_decoding() {
-    let xmp = " ".repeat(xmp::MAX_XMP_BYTES + 1);
+fn large_xmp_is_read_plain_or_compressed() {
+    let xmp = " ".repeat((8 << 20) + 1);
     let stream = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream", xmp.len());
     let doc = build(&["<< /Type /Catalog /Pages 2 0 R /Metadata 3 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", &stream], "");
-    assert!(metadata(&doc).is_none());
-    assert_eq!(declared(&doc).pdfa, None);
+    assert_eq!(metadata(&doc).map(|m| m.len()), Some((8 << 20) + 1));
 
     use std::io::Write as _;
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
@@ -414,8 +414,8 @@ fn oversized_xmp_is_refused_while_decoding() {
     let cat = catalog(&doc);
     let raw = doc.resolve(cat.get(b"Metadata").unwrap());
     let Object::Stream(stream) = &*raw else { panic!("fixture has no metadata stream") };
-    assert_eq!(stream.decoded().unwrap().len(), xmp::MAX_XMP_BYTES + 1, "fixture must actually decompress");
-    assert!(metadata(&doc).is_none(), "compressed metadata must be limited during decoding");
+    assert_eq!(stream.decoded().unwrap().len(), (8 << 20) + 1, "fixture must actually decompress");
+    assert_eq!(metadata(&doc).map(|m| m.len()), Some((8 << 20) + 1), "compressed metadata is read whole");
 }
 
 /// Content is read one operator at a time and no further than it needs: once gray, RGB and CMYK

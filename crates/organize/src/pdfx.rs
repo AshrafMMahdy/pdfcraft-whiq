@@ -14,8 +14,9 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
 
 use crate::OrganizeError;
 
-/// Decoding limit for an output profile or an XMP packet (ICC profiles are a few MB at most).
-const MAX_DECODED: usize = 64 << 20;
+/// Decoding limit for an output profile or an XMP packet: a stream's own agreed most ([`pdfcraft_cos::MAX_DECODED`], 1 GiB, the
+/// decompression-bomb guard) — item 76: it was a second figure, 64 MiB, past which the raw bytes were used without a word.
+const MAX_DECODED: usize = pdfcraft_cos::MAX_DECODED;
 
 /// What a document declares about the print standard it meets.
 #[derive(Debug, Default)]

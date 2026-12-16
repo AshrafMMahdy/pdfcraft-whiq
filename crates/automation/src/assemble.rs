@@ -404,7 +404,9 @@ impl Automation {
                 Some((_, t)) => format!("{stem}-{}", safe(t)),
                 None => format!("{stem}-part{}", i + 1),
             };
-            // A file name is at most 255 bytes: keep the base to 200, cut between characters, which leaves room for ".pdf" and a -N suffix.
+            // AGREED LIMIT (owner, 2026-11-28): 200 bytes of a bookmark title in a part's file name — the answer names each file written —
+            // why: item 26 rule 6 (classified in item 76) — necessary because a file name is at most 255 bytes on the file systems the
+            // engine writes to; 200 leaves room for ".pdf" and a -N suffix. Cut between characters.
             if let Some((end, _)) = base.char_indices().find(|(at, c)| at + c.len_utf8() > 200) {
                 base.truncate(end);
             }

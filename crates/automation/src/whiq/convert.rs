@@ -38,8 +38,9 @@ pub fn page_size(v: Option<&Value>, landscape: bool) -> Res<(f64, f64)> {
             }
         },
         Some(Value::Array(a)) => match (a.first().and_then(Value::as_f64), a.get(1).and_then(Value::as_f64)) {
-            (Some(w), Some(h)) if w.is_finite() && h.is_finite() && w >= 36.0 && h >= 36.0 && w <= 14_400.0 && h <= 14_400.0 => (w, h),
-            _ => return Err(WhiqError::invalid("a page size is [width, height] in points, 36 to 14400", "e.g. [595, 842]")),
+            // (item 76: PDF's own page sides, 3 to 14,400 units — ISO 32000-1 Annex C; the smallest was 36, which no rule asked for)
+            (Some(w), Some(h)) if w.is_finite() && h.is_finite() && w >= 3.0 && h >= 3.0 && w <= 14_400.0 && h <= 14_400.0 => (w, h),
+            _ => return Err(WhiqError::invalid("a page size is [width, height] in points, 3 to 14400 (PDF's own page sides)", "e.g. [595, 842]")),
         },
         Some(other) => return Err(WhiqError::invalid(format!("page size {other} is not a name or [width, height]"), "use A4 or [595, 842]")),
     };
@@ -693,12 +694,14 @@ impl Typeset {
         t
     }
 
+    // (the margins leave room for a line: `convert` refuses one that does not, so no floor of our own here — it was 36 points, drawn
+    // past the margins without a word)
     fn content_w(&self) -> f64 {
-        (self.l.width - 2.0 * self.l.margin).max(36.0)
+        self.l.width - 2.0 * self.l.margin
     }
 
     fn content_h(&self) -> f64 {
-        (self.l.height - 2.0 * self.l.margin).max(36.0)
+        self.l.height - 2.0 * self.l.margin
     }
 
     fn new_page(&mut self) {
@@ -1263,7 +1266,7 @@ fn typeset(e: &mut Engine, blocks: &[Block], l: Layout, title: &str, dir: Option
             args["align"] = json!("right");
         }
         if let Err(err) = e.auto.call("page_add_text", &args) {
-            notes.push(format!("text \"{}\" could not be drawn: {err}", fo.text.chars().take(40).collect::<String>()));
+            notes.push(format!("text \"{}\" on page {} could not be drawn: {err}", fo.text, fo.page + 1));
         }
     }
     let out = e.auto.session.save_full_bytes(id).map_err(|err| classify(&err.to_string(), "convert"));
@@ -1273,19 +1276,22 @@ fn typeset(e: &mut Engine, blocks: &[Block], l: Layout, title: &str, dir: Option
 
 pub fn convert(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
     let (w, h) = page_size(a.get("page_size"), a.get("landscape").and_then(Value::as_bool).unwrap_or(false))?;
-    // (item 26 rule 1, the blind review's 8: a margin that leaves less than 72 points of page between the margins is refused in words;
-    // it was held to the most that fits, without a word)
-    let most = (w.min(h) / 2.0 - 36.0).max(0.0);
-    let margin = a.get("margin").and_then(Value::as_f64).unwrap_or(56.0);
-    if margin > most {
-        return Err(WhiqError::invalid(
-            format!("a margin of {margin} points leaves too little of this page: at most {most} points fits (half the page's shorter side, less 36)"),
-            "give a smaller margin, or a larger page_size",
-        ));
-    }
+    // (item 76: any font size above 0 — it was 4 to 72 points, which no rule asked for)
     let size = a.get("font_size").and_then(Value::as_f64).unwrap_or(10.5);
-    if !(4.0..=72.0).contains(&size) {
-        return Err(WhiqError::invalid(format!("font_size must be from 4 to 72 points, not {size}"), "give a font_size from 4 to 72"));
+    if !size.is_finite() || size <= 0.0 {
+        return Err(WhiqError::invalid(format!("font_size {size} is not a size"), "give a font_size above 0 points (10.5 when left out)"));
+    }
+    // (item 26 rule 1, the blind review's 8, and item 76: a margin that leaves less room between the margins than one line of the font
+    // size asked — 1.2 times it — is refused in words; it was held to the most that fits without a word, and then needed 72 points)
+    let most = ((w.min(h) - size * 1.2) / 2.0).max(0.0);
+    let margin = a.get("margin").and_then(Value::as_f64).unwrap_or(56.0);
+    if !margin.is_finite() || margin < 0.0 || margin > most {
+        return Err(WhiqError::invalid(
+            format!(
+                "a margin of {margin} points leaves no room for a line of {size}-point text on this page: at most {most} points fits (half of what the page's shorter side leaves after one line)"
+            ),
+            "give a smaller margin or font_size, or a larger page_size",
+        ));
     }
     let l = Layout { width: w, height: h, margin, size };
     let mut sources: Vec<(String, Source)> = Vec::new();

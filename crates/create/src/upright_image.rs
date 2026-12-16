@@ -10,8 +10,9 @@ use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 
 /// Quality of a re-encoded JPEG (the camera's own is rarely higher).
+/// Agreed in item 26 (D38, `lib.rs`).
 const QUALITY: u8 = 92;
-/// Larger photos are embedded as they are: turning them would take hundreds of MB.
+/// Larger photos are embedded as they are: turning them would take hundreds of MB. Agreed in item 26 (D38, `lib.rs`).
 const MAX_PIXELS: u64 = 64 << 20;
 
 #[cfg(test)]
@@ -30,7 +31,16 @@ pub(crate) fn upright(bytes: &[u8]) -> Cow<'_, [u8]> {
 }
 
 fn turned(bytes: &[u8]) -> Option<Vec<u8>> {
-    if !bytes.starts_with(&[0xFF, 0xD8]) || extended_xmp_chunks(bytes) > MAX_EXTENDED_XMP_CHUNKS {
+    if !bytes.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    if extended_xmp_chunks(bytes) > MAX_EXTENDED_XMP_CHUNKS {
+        pdfcraft_geom::limits::hit("create.upright_xmp_chunks", || {
+            format!(
+                "a photo with more than {} Extended XMP chunks was placed as it was taken, not turned upright from its camera orientation (a bound against damaged files)",
+                pdfcraft_geom::limits::thousands(MAX_EXTENDED_XMP_CHUNKS)
+            )
+        });
         return None;
     }
     #[cfg(test)]
@@ -38,7 +48,16 @@ fn turned(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut decoder = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Jpeg).into_decoder().ok()?;
     let orientation = decoder.orientation().ok()?;
     let (w, h) = decoder.dimensions();
-    if orientation == Orientation::NoTransforms || u64::from(w) * u64::from(h) > MAX_PIXELS {
+    if orientation == Orientation::NoTransforms {
+        return None;
+    }
+    if u64::from(w) * u64::from(h) > MAX_PIXELS {
+        pdfcraft_geom::limits::hit("create.upright_pixels", || {
+            format!(
+                "a {w} × {h} px photo was placed as it was taken, not turned upright from its camera orientation: photos over {} pixels are not turned (a memory bound)",
+                pdfcraft_geom::limits::thousands(MAX_PIXELS as usize)
+            )
+        });
         return None;
     }
     let mut image = DynamicImage::from_decoder(decoder).ok()?;
@@ -63,6 +82,9 @@ fn turned(bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// Most Extended XMP chunks a JPEG handed to the decoder may carry (64 MB of metadata). The
 /// decoder re-sorts and rescans every chunk so far after each marker, quadratic in their number.
+// AGREED LIMIT (owner, 2026-11-28): 1,024 Extended XMP chunks in a photo turned upright from its camera orientation — a photo with more is
+// placed as it was taken (log) — why: item 26 rule 5 (classified in item 76) — necessary because the JPEG decoder's work grows with the
+// square of the chunks; a camera writes a handful.
 const MAX_EXTENDED_XMP_CHUNKS: usize = 1024;
 
 /// How many Extended XMP chunks (APP1 segments) come before the image data.

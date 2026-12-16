@@ -130,8 +130,9 @@ fn validate(c: &Content) -> Result<(), EditError> {
             if t.text.trim().is_empty() {
                 return Err(EditError::Invalid("type some text first".into()));
             }
-            if !(t.size.is_finite() && (1.0..=500.0).contains(&t.size)) {
-                return Err(EditError::Invalid("the font size must be between 1 and 500 points".into()));
+            // (item 76: any size above 0 — it was 1 to 500 points, which no rule asked for)
+            if !(t.size.is_finite() && t.size > 0.0) {
+                return Err(EditError::Invalid(format!("the font size {} is not a size: send one above 0 points", t.size)));
             }
             if !(t.char_spacing.is_finite() && (-CHAR_SPACING_LIMIT..=CHAR_SPACING_LIMIT).contains(&t.char_spacing)) {
                 return Err(EditError::Invalid(format!(

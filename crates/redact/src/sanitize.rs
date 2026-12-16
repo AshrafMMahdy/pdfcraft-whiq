@@ -200,9 +200,6 @@ const NAME_MAPS: [&[u8]; 14] = [
     b"PieceInfo",
 ];
 
-/// How deep the owner sweep follows dictionaries and arrays written in place.
-const MAX_DIRECT_DEPTH: usize = 64;
-
 /// What a dictionary is to the owner sweep.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Held {
@@ -241,7 +238,7 @@ fn owners(doc: &Document, keys: &[&[u8]]) -> Result<(Vec<usize>, Holders), Redac
         if !seen.insert((r, role)) {
             continue;
         }
-        if find_owned(&doc.get(r), role, keys, &mut held, &mut next, 0)? {
+        if find_owned(&doc.get(r), role, keys, &mut held, &mut next)? {
             holders.push((r, role));
         }
     }
@@ -249,11 +246,10 @@ fn owners(doc: &Document, keys: &[&[u8]]) -> Result<(Vec<usize>, Holders), Redac
 }
 
 /// Counts the dictionaries in `o` (and what it holds in place) that hold one of `keys`, and
-/// queues the indirect objects it names. Returns whether any key was found.
-fn find_owned(o: &Object, role: Held, keys: &[&[u8]], held: &mut [usize], next: &mut Vec<(ObjRef, Held)>, depth: usize) -> Result<bool, RedactError> {
-    if depth > MAX_DIRECT_DEPTH {
-        return Err(RedactError::TooDeep);
-    }
+/// queues the indirect objects it names. Returns whether any key was found. Every level is followed
+/// (item 76: past 64 the removal was refused); objects written in place nest at most the parser's
+/// agreed 128 levels.
+fn find_owned(o: &Object, role: Held, keys: &[&[u8]], held: &mut [usize], next: &mut Vec<(ObjRef, Held)>) -> Result<bool, RedactError> {
     let (d, role) = match o {
         Object::Ref(r) => {
             next.push((*r, role));
@@ -262,7 +258,7 @@ fn find_owned(o: &Object, role: Held, keys: &[&[u8]], held: &mut [usize], next: 
         Object::Array(a) => {
             let mut found = false;
             for v in a {
-                found |= find_owned(v, Held::Owner, keys, held, next, depth + 1)?;
+                found |= find_owned(v, Held::Owner, keys, held, next)?;
             }
             return Ok(found);
         }
@@ -283,21 +279,17 @@ fn find_owned(o: &Object, role: Held, keys: &[&[u8]], held: &mut [usize], next: 
         }
     }
     for (k, v) in d.iter() {
-        found |= find_owned(v, role.child(k), keys, held, next, depth + 1)?;
+        found |= find_owned(v, role.child(k), keys, held, next)?;
     }
     Ok(found)
 }
 
-/// Removes `keys` from `o` and from what it holds in place, outside name maps. [`owners`] has
-/// already refused anything nested past the depth limit.
-fn strip_owned(o: &mut Object, role: Held, keys: &[&[u8]], depth: usize) {
-    if depth > MAX_DIRECT_DEPTH {
-        return;
-    }
+/// Removes `keys` from `o` and from what it holds in place, outside name maps, at every level.
+fn strip_owned(o: &mut Object, role: Held, keys: &[&[u8]]) {
     let (d, role) = match o {
         Object::Array(a) => {
             for v in a {
-                strip_owned(v, Held::Owner, keys, depth + 1);
+                strip_owned(v, Held::Owner, keys);
             }
             return;
         }
@@ -313,7 +305,7 @@ fn strip_owned(o: &mut Object, role: Held, keys: &[&[u8]], depth: usize) {
     let names: Vec<Vec<u8>> = d.iter().filter(|(_, v)| matches!(v, Object::Array(_) | Object::Dict(_))).map(|(k, _)| k.clone()).collect();
     for k in names {
         if let Some(v) = d.get_mut(&k) {
-            strip_owned(v, role.child(&k), keys, depth + 1);
+            strip_owned(v, role.child(&k), keys);
         }
     }
 }
@@ -679,7 +671,7 @@ pub fn remove_hidden(doc: &mut Document, which: &[Hidden]) -> Result<Vec<(Hidden
     if !keys.is_empty() {
         for (r, role) in owners(doc, &keys)?.1 {
             let mut o = (*doc.get(r)).clone();
-            strip_owned(&mut o, role, &keys, 0);
+            strip_owned(&mut o, role, &keys);
             doc.set(r, o);
         }
     }

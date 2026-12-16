@@ -50,3 +50,23 @@ pub use scan_lines::{ScanLines, Straight, scan_lines};
 
 #[cfg(test)]
 mod tests;
+
+thread_local! {
+    /// WHIQ (item 76): what an export left simpler than the page on this thread (said by the caller, then cleared).
+    static NOTES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Note `what` once for the export in progress.
+pub(crate) fn note(what: String) {
+    NOTES.with(|n| {
+        let mut n = n.borrow_mut();
+        if !n.contains(&what) {
+            n.push(what);
+        }
+    });
+}
+
+/// What the last exports on this thread left simpler than the page (each once), cleared.
+pub fn take_notes() -> Vec<String> {
+    NOTES.with(|n| std::mem::take(&mut *n.borrow_mut()))
+}

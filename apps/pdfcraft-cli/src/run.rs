@@ -204,7 +204,11 @@ fn whiq_settings(args: &[String]) -> Result<pdfcraft_automation::whiq::Settings,
                 s.open_job_bytes = (mb * 1024.0 * 1024.0) as u64;
             }
             "--idle-evict-secs" | "--evict-idle-secs" => s.idle_evict_secs = Some(num(value()?)?).filter(|n| *n > 0),
-            "--max-memory-mb" => s.max_memory_mb = Some(num(value()?)?).filter(|n| *n > 0),
+            "--max-memory-mb" => {
+                s.max_memory_mb = Some(num(value()?)?).filter(|n| *n > 0);
+                // WHIQ (item 76): every in-memory limit of the engine is a share of this budget
+                pdfcraft_cos::memory::set_budget(s.max_memory_mb.unwrap_or(0).saturating_mul(1 << 20));
+            }
             "--checkpoint-edits" => s.checkpoint_edits = u32::try_from(num(value()?)?).unwrap_or(u32::MAX),
             "--checkpoint-secs" => s.checkpoint_secs = num(value()?)?,
             _ => {

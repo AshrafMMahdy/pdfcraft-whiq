@@ -1326,7 +1326,16 @@ fn links_read_bounded_local_remote_go_to_actions() {
             (9, LinkTarget::Other("GoToR".into())),
             (10, huge_page_target),
             (11, LinkTarget::Other("GoToR".into())),
-            (12, LinkTarget::Other("GoToR".into())),
+            // A destination name of any length is read (item 76: past 1,024 bytes the link was not listed).
+            (
+                12,
+                LinkTarget::RemoteGoTo {
+                    launch: false,
+                    file: "chapter.pdf".into(),
+                    destination: RemoteDestination::Named("\u{4E00}".repeat(342)),
+                    new_window: None,
+                }
+            ),
         ]
     );
 }

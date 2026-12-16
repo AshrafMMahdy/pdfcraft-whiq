@@ -274,7 +274,7 @@ pub(crate) fn page_input(
             let closes =
                 tool == Tool::Area && state.points.len() >= 3 && state.points.first().is_some_and(|first| screen(*first).distance(pos) <= 6.0);
             let repeats = state.points.last().is_some_and(|last| measure::distance(*last, point) < 1e-6);
-            if !closes && !repeats && state.points.len() < measure::MAX_POINTS {
+            if !closes && !repeats {
                 state.points.push(point);
             }
             let finishes = closes || matches!(tool, Tool::Distance | Tool::Calibrate) && state.points.len() == 2;

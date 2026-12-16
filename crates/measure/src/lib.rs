@@ -9,7 +9,6 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
 use serde::Serialize;
 
 pub type Point = [f64; 2];
-pub const MAX_POINTS: usize = 2048;
 const MAX_COORD: f64 = 1e9;
 
 #[derive(Debug, thiserror::Error, PartialEq)]
@@ -134,13 +133,14 @@ impl Scale {
         }
         // Units are text strings, so non-ASCII labels such as "m²" are allowed.
         for s in [&self.unit, &self.area_unit] {
-            let n = s.chars().count();
-            if s.trim().is_empty() || n > 24 || s.chars().any(char::is_control) {
-                return Err(invalid("unit labels must be 1 to 24 printable characters"));
+            // Any length (item 76: past 24 characters it was refused).
+            if s.trim().is_empty() || s.chars().any(char::is_control) {
+                return Err(invalid("unit labels must be printable text, not empty"));
             }
         }
-        if self.ratio.len() > 256 || self.ratio.chars().any(char::is_control) {
-            return Err(invalid("invalid scale ratio"));
+        // Any length (item 76: past 256 bytes it was refused as "invalid").
+        if self.ratio.chars().any(char::is_control) {
+            return Err(invalid("the scale ratio text must be printable (no control characters)"));
         }
         Ok(())
     }
@@ -254,8 +254,8 @@ fn ratio_number(v: f64) -> String {
     if short == "0" || short.len() > 24 { format!("{v:e}") } else { short.into() }
 }
 pub(crate) fn check_points(points: &[Point]) -> Result<()> {
-    if points.len() > MAX_POINTS || points.iter().flatten().any(|v| !v.is_finite() || v.abs() > MAX_COORD) {
-        return Err(invalid("measurement geometry must be finite, within 1e9 user units, and have at most 2048 vertices"));
+    if points.iter().flatten().any(|v| !v.is_finite() || v.abs() > MAX_COORD) {
+        return Err(invalid("measurement geometry must be finite and within 1e9 user units"));
     }
     Ok(())
 }
@@ -380,9 +380,7 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
     if info.value <= 0.0 {
         return Err(invalid("measurement must have a positive length or area"));
     }
-    if new.label.len() > 512 || new.author.len() > 512 {
-        return Err(invalid("measurement label and author must be at most 512 bytes"));
-    }
+    // A label and author of any length (item 76: past 512 bytes they were refused).
     let shape = match new.kind {
         Kind::Distance => Shape::Line {
             from: new.points.first().copied().ok_or_else(|| invalid("missing start"))?,
@@ -452,8 +450,7 @@ pub struct Listing {
     pub truncated: bool,
 }
 const MAX_ANNOTATIONS: usize = 100_000;
-/// Points and text one listing keeps, as counted by [`retained`]: about a thousand
-/// measurements of [`MAX_POINTS`] points each.
+/// Points and text one listing keeps, as counted by [`retained`].
 const MAX_LISTED_BYTES: usize = 32 << 20;
 /// The bytes a listed measurement keeps in points and text.
 fn retained(m: &Measurement) -> usize {
@@ -467,7 +464,7 @@ fn read_measurement(doc: &Document, d: &Dict, kind: Kind, page: usize, index: us
     let key = if kind == Kind::Distance { &b"L"[..] } else { b"Vertices" };
     let o = doc.resolve(d.get(key).ok_or_else(|| invalid("measurement has no vertices"))?);
     let a = o.as_array().ok_or_else(|| invalid("invalid measurement vertices"))?;
-    if a.len() % 2 != 0 || a.len() > MAX_POINTS * 2 {
+    if a.len() % 2 != 0 {
         return Err(invalid("invalid measurement vertex count"));
     }
     let v: Vec<f64> = a.iter().map(|n| doc.resolve(n).as_f64().ok_or_else(|| invalid("invalid vertex"))).collect::<Result<_>>()?;
@@ -522,8 +519,6 @@ pub fn list(doc: &Document) -> Listing {
     }
     out
 }
-/// Most viewports [`set_scale`] gives a page, and most [`scale_at`] reads.
-const MAX_VIEWPORTS: usize = 1024;
 
 #[cfg(test)]
 thread_local! {
@@ -544,8 +539,8 @@ pub fn scale_at_or(doc: &Document, page_index: usize, at: Point, per_point: f64,
     if let Some(o) = p.dict.get(b"VP") {
         let o = doc.resolve(o);
         let arr = o.as_array().ok_or_else(|| invalid("invalid page viewports"))?;
-        // The last viewports win; a page holds at most MAX_VIEWPORTS of its own.
-        for viewport in arr.iter().rev().take(MAX_VIEWPORTS) {
+        // The last viewports win; every one is read (item 76: past 1,024 the rest were not).
+        for viewport in arr.iter().rev() {
             let o = doc.resolve(viewport);
             let Some(d) = o.as_dict() else { continue };
             if let Some(bbox) = d.get(b"BBox") {
@@ -571,8 +566,9 @@ pub fn scale_at_or(doc: &Document, page_index: usize, at: Point, per_point: f64,
 /// Add a named rectangular viewport. Existing viewports are preserved in drawing order.
 pub fn set_scale(doc: &mut Document, page_index: usize, bbox: [f64; 4], name: &str, scale: &Scale) -> Result<()> {
     check_points(&[[bbox[0], bbox[1]], [bbox[2], bbox[3]]])?;
-    if bbox[2] <= bbox[0] || bbox[3] <= bbox[1] || name.len() > 256 {
-        return Err(invalid("viewport needs a positive rectangle and a name of at most 256 bytes"));
+    // A name of any length (item 76: past 256 bytes it was refused).
+    if bbox[2] <= bbox[0] || bbox[3] <= bbox[1] {
+        return Err(invalid("viewport needs a positive rectangle"));
     }
     let p = page(doc, page_index)?;
     let vp = p.dict.get(b"VP");
@@ -580,9 +576,6 @@ pub fn set_scale(doc: &mut Document, page_index: usize, bbox: [f64; 4], name: &s
         Some(o) => doc.resolve(o).as_array().cloned().ok_or_else(|| invalid("invalid page viewports"))?,
         None => Vec::new(),
     };
-    if list.len() >= MAX_VIEWPORTS {
-        return Err(invalid("page has too many measurement viewports"));
-    }
     let mut d = Dict::new();
     d.set(b"Type".to_vec(), Object::name("Viewport"));
     d.set(b"BBox".to_vec(), nums(bbox));

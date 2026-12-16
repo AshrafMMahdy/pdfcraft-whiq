@@ -82,8 +82,9 @@ fn button_export_options(f: &Field, index: usize, value: &str) -> Result<Vec<Obj
     if !matches!(f.kind, FieldKind::CheckBox | FieldKind::Radio) {
         return invalid("only check boxes and radio buttons have an export value");
     }
-    if value.is_empty() || value == "Off" || value.len() > 4096 {
-        return invalid("export value must be non-empty, at most 4096 bytes, and not Off");
+    // Any length (item 76: past 4,096 bytes it was refused); it is kept in `/Opt` as text.
+    if value.is_empty() || value == "Off" {
+        return invalid("export value must be non-empty and not Off");
     }
     let widget = f.widgets.get(index).ok_or_else(|| FormError::Invalid("button widget index is out of range".into()))?;
     let state = widget.on_state.as_deref().ok_or_else(|| FormError::Invalid("button has no on appearance state".into()))?;
@@ -108,8 +109,8 @@ fn button_export_options(f: &Field, index: usize, value: &str) -> Result<Vec<Obj
 
 /// Change a field's properties (General and Options tabs) and redraw it.
 pub fn set_props(doc: &mut Document, name: &str, props: &FieldProps) -> Result<String, FormError> {
-    if props.font_size.is_some_and(|size| !size.is_finite() || size < 0.0) {
-        return invalid("font size must be a finite, non-negative number");
+    if props.font_size.is_some_and(|size| !(0.0..=crate::appearance::MAX_FONT_PT).contains(&size)) {
+        return invalid("font_size must be from 0 (auto) to 300 points");
     }
     if let Some(patch) = &props.appearance {
         if props.look.is_some() {

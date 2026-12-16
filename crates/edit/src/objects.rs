@@ -56,7 +56,9 @@ pub fn editable_objects(doc: &Document, page: usize) -> Result<Vec<EditableObjec
     checked_streams(doc, page)?;
     let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
     if added.len() > MAX_PAGE_OBJECTS {
-        return Err(EditError::Invalid("this page has too many objects to select together".into()));
+        return Err(EditError::Invalid(
+            "this page has more than 10,000 objects (a bound against damaged files), so they cannot be selected together".into(),
+        ));
     }
     let geometry = added_geometry(doc, page)?.1;
     let excluded = added.iter().map(|a| a.obj).collect();
@@ -91,7 +93,9 @@ pub fn editable_objects(doc: &Document, page: usize) -> Result<Vec<EditableObjec
         });
     }
     if objects.len() > MAX_PAGE_OBJECTS {
-        return Err(EditError::Invalid("this page has too many objects to select together".into()));
+        return Err(EditError::Invalid(
+            "this page has more than 10,000 objects (a bound against damaged files), so they cannot be selected together".into(),
+        ));
     }
     if objects.iter().any(|o| !valid_rect(o.rect)) {
         return Err(EditError::Invalid("an object has invalid geometry".into()));
@@ -210,12 +214,8 @@ fn added_geometry(doc: &Document, page: usize) -> Result<(Pieces, Vec<AddedGeome
             }
         }
         match op.op.as_slice() {
-            b"q" => {
-                if stack.len() >= 1024 {
-                    return Err(EditError::Invalid("the page graphics state is nested too deeply".into()));
-                }
-                stack.push(matrix);
-            }
+            // Any nesting (item 76: past 1,024 the page was refused); the stack holds one matrix a level.
+            b"q" => stack.push(matrix),
             b"Q" => matrix = stack.pop().unwrap_or(matrix),
             b"cm" => {
                 if let Some(m) = op.nums::<6>() {
@@ -292,22 +292,24 @@ fn translate_added(doc: &mut Document, page: usize, indexes: &[usize], offset: [
 /// A missing or undecodable preceding stream can hide graphics state that affects every
 /// later item. Refuse group editing rather than inventing an inventory from partial data.
 fn checked_streams(doc: &Document, page: usize) -> Result<Vec<(Object, Vec<u8>)>, EditError> {
+    let too_large =
+        || "the page's content decodes to more than 128 MB (a bound against damaged files), so its objects cannot be selected together".to_string();
     let p = pdfcraft_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))?;
     let contents = match p.dict.get(b"Contents") {
         None => Vec::new(),
-        Some(c) => match &*doc.resolve(c) {
-            Object::Array(a) => {
-                if a.len() > MAX_PAGE_OBJECTS {
-                    return Err(EditError::Invalid("this page has too many content streams to select objects together".into()));
+        Some(c) => {
+            match &*doc.resolve(c) {
+                Object::Array(a) => {
+                    if a.len() > MAX_PAGE_OBJECTS {
+                        return Err(EditError::Invalid("this page has more than 10,000 content streams (a bound against damaged files), so its objects cannot be selected together".into()));
+                    }
+                    a.clone()
                 }
-                a.clone()
+                _ => vec![c.clone()],
             }
-            _ => vec![c.clone()],
-        },
+        }
     };
     let mut remaining = MAX_CONTENT_BYTES;
-    let mut depth = 0usize;
-    let mut operations = 0usize;
     let mut streams = Vec::with_capacity(contents.len());
     for object in contents {
         let resolved = doc.resolve(&object);
@@ -315,25 +317,11 @@ fn checked_streams(doc: &Document, page: usize) -> Result<Vec<(Object, Vec<u8>)>
             return Err(EditError::Invalid("a page content stream is missing".into()));
         };
         let bytes = stream
-            .decoded_within(remaining.min(64 * 1024 * 1024))
-            .map_err(|_| EditError::Invalid("the page content cannot be decoded within its size limit".into()))?;
-        remaining =
-            remaining.checked_sub(bytes.len()).ok_or_else(|| EditError::Invalid("the page content is too large for group selection".into()))?;
-        let parsed = pdfcraft_content::parse(&bytes);
-        operations = operations.saturating_add(parsed.ops.len());
-        if operations > 100_000 {
-            return Err(EditError::Invalid("this page has too many content operations for group selection".into()));
-        }
-        for op in parsed.ops {
-            if op.is("q") {
-                depth = depth.saturating_add(1);
-            } else if op.is("Q") {
-                depth = depth.saturating_sub(1);
-            }
-            if depth > 1024 {
-                return Err(EditError::Invalid("the page graphics state is nested too deeply".into()));
-            }
-        }
+            // The page's content within the agreed 128 MiB in all (item 76: one stream was also held to 64 MiB, a second figure;
+            // and pages past 100,000 operations or 1,024 nested saves were refused, though the work is linear in them).
+            .decoded_within(remaining)
+            .map_err(|_| EditError::Invalid(too_large()))?;
+        remaining = remaining.checked_sub(bytes.len()).ok_or_else(|| EditError::Invalid(too_large()))?;
         streams.push((object, bytes));
     }
     Ok(streams)

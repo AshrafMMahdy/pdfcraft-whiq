@@ -24,9 +24,6 @@ use crate::{OptimizeError, Stage};
 /// Image codecs: a stream encoded with one holds picture data.
 const IMAGE_CODECS: [&[u8]; 6] = [b"DCTDecode", b"DCT", b"JPXDecode", b"JBIG2Decode", b"CCITTFaxDecode", b"CCF"];
 
-/// Most data decoded while looking for names, in all; past it nothing is removed.
-const DECODE_BUDGET: usize = 1 << 31;
-
 /// How much data is decoded between two checks for a cancel.
 const CANCEL_CHECK: usize = 64 << 20;
 
@@ -257,10 +254,9 @@ pub(crate) fn remove_unused(doc: &mut Document, pages: &[ObjRef], progress: &mut
         match data(s, *num, &g, encrypted, plain_metadata) {
             Data::Picture => {}
             Data::Decoded(bytes) => {
+                // WHIQ (item 76): every stream is read, however much in all (past 2 GiB nothing was removed). Each is decoded on its
+                // own and dropped, so memory holds one at a time; the cancel check below keeps a long run stoppable.
                 decoded = decoded.saturating_add(bytes.len());
-                if decoded > DECODE_BUDGET {
-                    return Ok(0);
-                }
                 if decoded >= next_check {
                     next_check = decoded.saturating_add(CANCEL_CHECK);
                     if !progress(Stage::CleanUp) {
@@ -269,7 +265,14 @@ pub(crate) fn remove_unused(doc: &mut Document, pages: &[ObjRef], progress: &mut
                 }
                 find_names(&bytes, &wanted, longest, &mut written);
             }
-            Data::Unknown => return Ok(0),
+            Data::Unknown => {
+                pdfcraft_geom::limits::hit("optimize.unused_unknown", || {
+                    "unused image and Form names were not removed from page resources: a content stream could not be decoded, so their \
+                     use could not be ruled out"
+                        .to_string()
+                });
+                return Ok(0);
+            }
         }
     }
     let mut removed = 0;

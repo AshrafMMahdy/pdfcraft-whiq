@@ -138,6 +138,9 @@ pub fn sign_with_timestamp(
 
 /// Extra `/Contents` headroom for an attached RFC 3161 token (a TSA response with its
 /// certificate chain is typically 4–8 KiB; the token is also size-capped on parsing).
+// AGREED LIMIT (owner, 2026-11-28): 16 KiB of room for a timestamp token in a signature — a larger token is refused, naming the sizes —
+// why: item 26 rule 5 (classified in item 76) — necessary because the room is set aside in the file before the timestamp authority
+// answers, and the signed bytes cannot move after.
 const TOKEN_RESERVE: usize = 16 * 1024;
 
 fn sign_inner(
@@ -330,7 +333,11 @@ fn sign_inner(
         }
     };
     if cms.len() > reserve {
-        return Err(SignError::Pdf("the signature does not fit its placeholder".into()));
+        return Err(SignError::Pdf(format!(
+            "the signature came to {} KB, past the {} KB of room set aside for it in the file; nothing was signed",
+            cms.len().div_ceil(1024),
+            reserve.div_ceil(1024)
+        )));
     }
     let hex: Vec<u8> = cms.iter().flat_map(|b| format!("{b:02X}").into_bytes()).collect();
     out[start + 1..start + 1 + hex.len()].copy_from_slice(&hex);
@@ -386,7 +393,11 @@ pub fn timestamp_document(doc: &Document, tsa: &dyn crate::timestamp::TimestampA
     let token = crate::timestamp::parse_response(&resp, &q)?;
     let hex: Vec<u8> = token.raw.iter().flat_map(|b| format!("{b:02X}").into_bytes()).collect();
     if hex.len() > TOKEN_RESERVE * 2 {
-        return Err(SignError::Pdf("the timestamp token does not fit its placeholder".into()));
+        return Err(SignError::Pdf(format!(
+            "the timestamp authority's token is {} KB, past the 16 KB of room a signature sets aside for it; nothing was signed (use another \
+             timestamp authority, or sign without a timestamp)",
+            token.raw.len().div_ceil(1024)
+        )));
     }
     out[start + 1..start + 1 + hex.len()].copy_from_slice(&hex);
     Ok(out)

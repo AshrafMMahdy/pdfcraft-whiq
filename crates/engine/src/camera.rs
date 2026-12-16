@@ -9,13 +9,16 @@ use pdfcraft_render::{RenderConfig, RenderRequest};
 
 use crate::{DocId, Edit, EditError, ImageResolution, Session};
 
-/// The densest the page is read at: 600 dpi, as for OCR.
+/// The densest the page is read at: 600 dpi, OCR's own agreed most (automation's a11y/ocr.rs), as the page is straightened to be read.
 const MAX_SCALE: f32 = 600.0 / 72.0;
 /// The resolution a page without a picture is read at.
 const DEFAULT_SCALE: f32 = 300.0 / 72.0;
-/// The most pixels the page is rendered with, and the straightened picture has.
-const MAX_PIXELS: f64 = 40_000_000.0;
+/// The most pixels the page is rendered with, and the straightened picture has: the renderer's own agreed most (64 million pixels a
+/// page; it was 40 million here, a second figure for one fact).
+const MAX_PIXELS: f64 = pdfcraft_render::MAX_PIXELS as f64;
 /// JPEG quality of the straightened picture.
+// AGREED LIMIT (owner, 2026-11-28): JPEG quality 90 for a straightened photographed page — why: item 26 rule 4, a default (classified in
+// item 76) — arbitrary by agreement.
 const QUALITY: u8 = 90;
 
 /// A straightened picture: RGB8, row-major.

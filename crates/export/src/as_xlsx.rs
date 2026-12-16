@@ -374,11 +374,21 @@ struct Builder {
     report: Workbook,
 }
 
+/// The sheet being written: the last one opened, or a first "Sheet1" when none is (the builder always opens one before writing;
+/// this keeps that true without a panic, which the crate's lints forbid).
+fn open_sheet(sheets: &mut Vec<Sheet>) -> &mut Sheet {
+    if sheets.is_empty() {
+        sheets.push(Sheet::new("Sheet1".into()));
+    }
+    let last = sheets.len() - 1;
+    &mut sheets[last]
+}
+
 impl Builder {
     /// A text: a row of its own in the first column; a text longer than a cell goes on in the rows below.
     fn text_rows(&mut self, text: &str, look: Look) {
         let style = self.looks.of(look);
-        let sheet = self.sheets.last_mut().expect("a sheet is open");
+        let sheet = open_sheet(&mut self.sheets);
         let chars: Vec<char> = text.chars().collect();
         if chars.len() > CELL_CHARS {
             self.report.long_cells += 1;
@@ -391,7 +401,7 @@ impl Builder {
     /// A table: a row of cells for each of its rows, a cell spanning columns merged across them.
     fn table(&mut self, t: &Table) {
         let widths: Vec<f64> = (0..t.cols.len()).map(|i| t.cols.get(i + 1).copied().unwrap_or(t.rect[2]) - t.cols[i]).collect();
-        let sheet = self.sheets.last_mut().expect("a sheet is open");
+        let sheet = open_sheet(&mut self.sheets);
         for (i, w) in widths.iter().enumerate() {
             match sheet.widths.get_mut(i) {
                 Some(have) => *have = have.max(*w),
@@ -445,7 +455,7 @@ impl Builder {
             if longest > 1 {
                 self.report.long_cells += cells.iter().filter(|c| matches!(&c.1, Value::Text(s) if s.chars().count() > CELL_CHARS)).count();
             }
-            let sheet = self.sheets.last_mut().expect("a sheet is open");
+            let sheet = open_sheet(&mut self.sheets);
             let first = sheet.rows.len();
             for k in 0..longest {
                 let mut out = Vec::new();

@@ -427,14 +427,26 @@ pub const MAX_WORDS: usize = 1000;
 pub const MAX_WORD_CHARS: usize = 256;
 
 /// A word list from text with one word or phrase per line: trimmed, without empty lines or
-/// repeats, in order, at most [`MAX_WORDS`] entries of at most [`MAX_WORD_CHARS`] characters.
-pub fn word_list(text: &str) -> Vec<String> {
+/// repeats, in order. Past [`MAX_WORDS`] entries, or an entry past [`MAX_WORD_CHARS`] characters, it
+/// is refused in words, as the mark says (item 76: it was cut without a word on the desktop's path).
+pub fn word_list(text: &str) -> Result<Vec<String>, String> {
     let mut seen = std::collections::HashSet::new();
-    text.lines()
-        .map(|l| l.trim().chars().take(MAX_WORD_CHARS).collect::<String>())
-        .filter(|w| !w.is_empty() && seen.insert(w.clone()))
-        .take(MAX_WORDS)
-        .collect()
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let w = line.trim();
+        if w.is_empty() || !seen.insert(w.to_string()) {
+            continue;
+        }
+        let n = w.chars().count();
+        if n > MAX_WORD_CHARS {
+            return Err(format!("a word or phrase is {n} characters long; at most {MAX_WORD_CHARS} are allowed"));
+        }
+        out.push(w.to_string());
+        if out.len() > MAX_WORDS {
+            return Err(format!("the list has more than {MAX_WORDS} words or phrases; at most {MAX_WORDS} are allowed"));
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -442,14 +454,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn word_lists_are_trimmed_unique_and_bounded() {
-        assert_eq!(word_list("  John Smith \n\n\tACME\r\nJohn Smith\n  \nő ű"), ["John Smith", "ACME", "ő ű"]);
+    fn word_lists_are_trimmed_unique_and_refused_past_their_bounds() {
+        assert_eq!(word_list("  John Smith \n\n\tACME\r\nJohn Smith\n  \nő ű").unwrap(), ["John Smith", "ACME", "ő ű"]);
         let long = "é".repeat(MAX_WORD_CHARS + 10);
-        assert_eq!(word_list(&long)[0].chars().count(), MAX_WORD_CHARS);
+        assert!(word_list(&long).unwrap_err().contains("at most 256"));
+        assert_eq!(word_list(&"é".repeat(MAX_WORD_CHARS)).unwrap()[0].chars().count(), MAX_WORD_CHARS);
         let many: String = (0..MAX_WORDS + 50).map(|i| format!("w{i}\n")).collect();
-        let list = word_list(&many);
-        assert_eq!((list.len(), list.last().map(String::as_str)), (MAX_WORDS, Some("w999")));
-        assert!(word_list("").is_empty());
+        assert!(word_list(&many).unwrap_err().contains("at most 1000"));
+        let full: String = (0..MAX_WORDS).map(|i| format!("w{i}\n")).collect();
+        assert_eq!(word_list(&full).unwrap().len(), MAX_WORDS);
+        assert!(word_list("").unwrap().is_empty());
     }
 
     fn found(p: Pattern, s: &str) -> Vec<String> {

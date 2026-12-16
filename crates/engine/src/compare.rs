@@ -172,6 +172,8 @@ impl OfficeFormat {
 pub struct OfficeExport {
     /// The exported file.
     pub bytes: Vec<u8>,
+    /// WHIQ (item 76): what the export left simpler than the page (a damaged page's work guards), each said once.
+    pub notes: Vec<String>,
     /// Pages (0-based) that draw forms nested deeper than [`MAX_FORM_DEPTH`] or more of them
     /// than [`MAX_FORM_VISITS`], or pictures past [`MAX_EXPORT_IMAGE_BYTES`]: export stops
     /// reading there to stay bounded on hostile files, so the text and images of those forms, or
@@ -501,6 +503,7 @@ impl crate::Document {
         let headings_from =
             if matches!(format, OfficeFormat::Docx | OfficeFormat::Html | OfficeFormat::Markdown) { self.headings_from() } else { "" };
         let pictures_left_out = if images { 0 } else { self.pictures_on(&pages) };
+        let _ = pdfcraft_export::take_notes();
         let bytes = match format {
             OfficeFormat::Docx => pdfcraft_export::docx(&pages, &title),
             OfficeFormat::Pptx => pdfcraft_export::pptx(&pages, &title),
@@ -508,7 +511,8 @@ impl crate::Document {
             OfficeFormat::Rtf => pdfcraft_export::rtf(&pages).into_bytes(),
             OfficeFormat::Markdown => pdfcraft_export::markdown(&pages).into_bytes(),
         };
-        OfficeExport { bytes, truncated_pages, lines_unread, headings_from, running_lines, pictures_left_out, ocr_pages }
+        let notes = pdfcraft_export::take_notes();
+        OfficeExport { bytes, truncated_pages, lines_unread, headings_from, running_lines, pictures_left_out, ocr_pages, notes }
     }
 
     /// WHIQ (item 79): where an export's headings come from: the document's heading tags, else its bookmarks, else type sizes.
@@ -548,6 +552,8 @@ pub struct WorkbookExport {
     pub pictures_left_out: usize,
     /// WHIQ (item 79.6): the exported pages (0-based) whose text is a scan's OCR layer: their figures are OCR's reading.
     pub ocr_pages: Vec<usize>,
+    /// WHIQ (item 76): as [`OfficeExport::notes`].
+    pub notes: Vec<String>,
 }
 
 impl crate::Document {
@@ -563,14 +569,9 @@ impl crate::Document {
         let title = self.info.title.clone().unwrap_or_else(|| self.name.trim_end_matches(".pdf").to_string());
         let running_lines = if sheets == Sheets::Page { Vec::new() } else { pdfcraft_export::running_lines(&pages) };
         let pictures_left_out = self.pictures_on(&pages);
-        WorkbookExport {
-            workbook: pdfcraft_export::xlsx(&pages, sheets, decimal, &title),
-            truncated_pages,
-            lines_unread,
-            running_lines,
-            pictures_left_out,
-            ocr_pages,
-        }
+        let _ = pdfcraft_export::take_notes();
+        let workbook = pdfcraft_export::xlsx(&pages, sheets, decimal, &title);
+        WorkbookExport { workbook, truncated_pages, lines_unread, running_lines, pictures_left_out, ocr_pages, notes: pdfcraft_export::take_notes() }
     }
 }
 

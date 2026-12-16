@@ -36,6 +36,10 @@ use crate::signature_image::{SignatureImage, SignatureImageError};
 
 /// Largest photo file accepted: the image signature limit (decoding shares its limits too).
 pub const MAX_PHOTO_BYTES: usize = crate::signature_image::MAX_SIGNATURE_IMAGE_BYTES;
+// AGREED LIMIT (owner, 2026-11-28): a signature photo is scanned on a copy of at most 4,096 px a side (4 megapixels), the framed area
+// cleaned at 2,400, previewed at 900 and searched at 1,024, and the signature made is at most 4 megapixels (the saved signature's own
+// bound) — why: item 26 rule 5, the D52 family at links.rs ("signature scan thresholds") (classified in item 76) — necessary because a
+// phone photo is scanned while the person drags the frame.
 /// Longest side of the copy that is kept and scanned (it also holds at most 4 megapixels).
 pub const WORKING_MAX_SIDE: u32 = 4096;
 /// Longest side of the framed area that is cleaned for the final signature.

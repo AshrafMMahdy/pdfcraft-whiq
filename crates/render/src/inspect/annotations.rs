@@ -9,9 +9,7 @@ const MAX_LAYER_STATE: usize = 1024;
 /// File specifications retained from a remote-Go-To action are deliberately small.
 pub(super) const MAX_REMOTE_FILE_SPEC_BYTES: usize = 4096;
 
-const MAX_REMOTE_DESTINATION_NAME_BYTES: usize = 1024;
-
-// AGREED LIMIT (owner, 2026-11-28): annotations kept 64 << 20 bytes ("Past it the rest are not listed"); link/attachment text 16 << 20; layer state 1024; remote file spec 4096; XFA config 16 << 20; layer groups 4096 — document_info / list_content comments stop listing past 64 MiB of comment data — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D17]
+// AGREED LIMIT (owner, 2026-11-28): annotations kept 64 << 20 bytes ("Past it the rest are not listed"); link/attachment text 16 << 20; layer state 1024; remote file spec 4096; XFA config 16 << 20; layer groups 4096 — inspect comments stop listing past 64 MiB of comment data — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D17]
 /// Text and geometry `DocInfo::annotations` keeps, as counted by [`retained`]. Past it the rest
 /// are not listed: real comments stay far below, many small ones sharing one long string do not.
 pub(super) const MAX_ANNOTATION_BYTES: usize = 64 << 20;
@@ -235,16 +233,17 @@ impl<'a> Inspector<'a> {
                     let operands: [Option<f32>; 4] = std::array::from_fn(|i| items.get(i + 2).and_then(|o| self.resolve(o).as_float().ok()));
                     RemoteDestination::Page { page, view: DestView::from_operands(kind, &operands) }
                 }
-                Object::Name(name) if name.len() <= MAX_REMOTE_DESTINATION_NAME_BYTES => {
+                // A destination name of any length (item 76: past 1,024 bytes the link's destination was not listed).
+                Object::Name(name) => {
                     let name = String::from_utf8_lossy(name).into_owned();
-                    if name.is_empty() || name.len() > MAX_REMOTE_DESTINATION_NAME_BYTES {
+                    if name.is_empty() {
                         return None;
                     }
                     RemoteDestination::Named(name)
                 }
-                Object::String(bytes, _) if bytes.len() <= MAX_REMOTE_DESTINATION_NAME_BYTES => {
+                Object::String(bytes, _) => {
                     let name = text_string(bytes);
-                    if name.is_empty() || name.len() > MAX_REMOTE_DESTINATION_NAME_BYTES {
+                    if name.is_empty() {
                         return None;
                     }
                     RemoteDestination::Named(name)

@@ -17,10 +17,6 @@ const FIND_MAX_BATCH: usize = 128;
 
 type PageTexts = Vec<(usize, std::result::Result<Arc<PageText>, String>)>;
 
-pub(crate) const FIND_MAX_WARNINGS: usize = 100;
-
-pub(crate) const FIND_MAX_WARNING_BYTES: usize = 1024;
-
 impl Automation {
     // ---- pages and text ----------------------------------------------------------------------
 
@@ -101,7 +97,8 @@ impl Automation {
         if let Some(e) = out.error {
             return Err(failed(format!("page {} could not be rendered: {e}", page + 1)));
         }
-        rendered_content(&out, page)
+        let width = self.doc(a).ok().and_then(|d| d.info.pages.get(page).map(|p| p.width));
+        rendered_content(&out, page, width)
     }
 
     /// A page as RGBA pixels, without encoding a PNG. `page` is 1-based and `scale` is pixels
@@ -235,7 +232,12 @@ impl Automation {
         let doc = self.doc(a)?;
         let (id, n) = (doc.id, doc.info.pages.len());
         let query = a.str("query")?;
-        let limit = usize::try_from(a.opt_int("limit")?.unwrap_or(500).max(1)).unwrap_or(usize::MAX);
+        // WHIQ (item 76): every match unless `limit` asks for fewer (it was 500 by default); the matches gathered stop, with `next`
+        // and a note, only past half this process's memory budget
+        let limit = usize::try_from(a.opt_int("limit")?.unwrap_or(i64::MAX).max(1)).unwrap_or(usize::MAX);
+        let room = pdfcraft_cos::memory::budget_bytes() / 2;
+        let mut held = 0usize;
+        let mut memory_stop = false;
         let start = match a.opt_int("start_page")? {
             None => 0,
             Some(p) if p >= 1 && usize::try_from(p).is_ok_and(|p| p <= n) => usize::try_from(p - 1).unwrap_or(0),
@@ -254,14 +256,10 @@ impl Automation {
             for (p, text) in texts {
                 let text = match text {
                     Ok(text) => text,
-                    Err(mut error) => {
+                    Err(error) => {
+                        // every failed page, its error whole (it was the first 100, 1,024 bytes each)
                         warning_count += 1;
-                        if warnings.len() < FIND_MAX_WARNINGS {
-                            let end = error.floor_char_boundary(FIND_MAX_WARNING_BYTES.min(error.len()));
-                            let truncated = end < error.len();
-                            error.truncate(end);
-                            warnings.push(json!({ "page": p + 1, "error": error, "error_truncated": truncated }));
-                        }
+                        warnings.push(json!({ "page": p + 1, "error": error }));
                         continue;
                     }
                 };
@@ -270,20 +268,34 @@ impl Automation {
                 // matches on the starting page when bounding the temporary per-page result.
                 let needed = limit.saturating_sub(matches.len()).saturating_add(skip_here).saturating_add(1);
                 for (k, r) in text.find_opts_limited(query, false, false, needed).into_iter().enumerate().skip(skip_here) {
-                    if matches.len() == limit {
+                    if matches.len() == limit || held > room {
+                        memory_stop = held > room;
                         next = Some(json!({ "start_page": p + 1, "skip": k }));
                         break 'search;
                     }
-                    matches.push(json!({ "page": p + 1, "text": text.text_of(r.clone()), "rects": text.line_rects(r) }));
+                    let m = json!({ "page": p + 1, "text": text.text_of(r.clone()), "rects": text.line_rects(r) });
+                    held = held.saturating_add(m.to_string().len());
+                    matches.push(m);
                 }
             }
             first = end;
             batch = batch.saturating_mul(2).min(FIND_MAX_BATCH);
         }
         let mut out = json!({ "query": query, "count": matches.len(), "complete": next.is_none() && warning_count == 0, "matches": matches,
-            "warnings_truncated": warning_count > warnings.len(), "warning_count": warning_count, "warnings": warnings });
+            "warning_count": warning_count, "warnings": warnings });
         if let (Some(next), Some(o)) = (next, out.as_object_mut()) {
             o.insert("next".into(), next);
+            if memory_stop {
+                o.insert(
+                    "note".into(),
+                    json!(format!(
+                        "stopped after {} matches: they hold half of this process's {} memory budget ({}); pass next back for the rest",
+                        o.get("count").and_then(Value::as_u64).unwrap_or(0),
+                        pdfcraft_cos::memory::mb(pdfcraft_cos::memory::budget()),
+                        pdfcraft_cos::memory::budget_source()
+                    )),
+                );
+            }
         }
         Ok(out)
     }
@@ -329,19 +341,30 @@ pub(crate) fn encode_png(width: u32, height: u32, premultiplied: &[u8]) -> Resul
 /// The output of a page-rendering tool: the PNG of the 0-based `page`, followed by a JSON part
 /// listing its render warnings when there are any. Without warnings it is the PNG alone, as it
 /// always was.
-pub(crate) fn rendered_content(out: &pdfcraft_render::RenderedPage, page: usize) -> Result<Vec<Content>> {
+/// `page_width`: the displayed page's width in points, when the caller asked for a resolution, so a page drawn smaller than asked
+/// (the renderer holds a page to 8,192 px a side and 64 million pixels) says the resolution drawn (item 76: `page_render` said nothing).
+pub(crate) fn rendered_content(out: &pdfcraft_render::RenderedPage, page: usize, page_width: Option<f32>) -> Result<Vec<Content>> {
     let data = encode_png(out.width, out.height, &out.rgba)?;
     let mut content = vec![Content::Png { data, width: out.width, height: out.height }];
-    if !out.warnings.is_empty() {
+    let mut warnings: Vec<String> = out.warnings.iter().map(|&w| render_warning_text(w).to_string()).collect();
+    if let Some(w) = page_width.filter(|w| w.is_finite() && *w > 0.0) {
+        let (asked, drawn) = (f64::from(out.request.scale) * 72.0, f64::from(out.width) * 72.0 / f64::from(w));
+        if drawn < asked - 0.5 {
+            warnings.push(format!(
+                "drawn at {:.1} dpi, less than the {asked:.0} asked: the renderer draws a page at most 8,192 pixels a side and 64 million pixels",
+                drawn
+            ));
+        }
+    }
+    if !warnings.is_empty() {
         // Sentences, like the other tools' `warnings`, so command_run can add its own to the list.
-        let warnings: Vec<&str> = out.warnings.iter().map(|&w| render_warning_text(w)).collect();
         content.push(Content::Json(json!({ "page": page.saturating_add(1), "warnings": warnings })));
     }
     Ok(content)
 }
 
 /// What a render warning means, in the words `pdfcraft-cli render` prints for it.
-fn render_warning_text(warning: pdfcraft_render::RenderWarning) -> &'static str {
+pub(crate) fn render_warning_text(warning: pdfcraft_render::RenderWarning) -> &'static str {
     use pdfcraft_render::RenderWarning;
     match warning {
         RenderWarning::ContentTruncated => "content past the page's safety budget was skipped",

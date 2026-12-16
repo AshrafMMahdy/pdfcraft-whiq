@@ -20,7 +20,7 @@ pub(crate) struct PageWalk<'a> {
     doc: &'a Document,
     seen: std::collections::HashSet<ObjRef>,
     pub(crate) pending: Vec<(std::sync::Arc<Object>, usize)>,
-    /// `/Kids` entries read so far.
+    /// `/Kids` entries read so far (the tests check the walk reads only what it needs).
     pub(crate) examined: usize,
 }
 
@@ -42,12 +42,9 @@ impl Iterator for PageWalk<'_> {
             };
             let node = kid.as_ref();
             *next += 1;
-            self.examined += 1;
             let Some(node) = node else { continue };
-            if self.seen.len() >= 1_000_000 || self.examined > 4_000_000 {
-                self.pending.clear();
-                return None;
-            }
+            // (every node: item 76, the walk stopped at 1,000,000 — a node is walked once, so it ends with the file's own objects)
+            self.examined += 1;
             if !self.seen.insert(node) {
                 continue;
             }

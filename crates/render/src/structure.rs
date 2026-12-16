@@ -16,17 +16,22 @@ pub(crate) trait Structure {
     fn encrypted(&self) -> bool;
 
     fn dereference<'a>(&'a self, mut object: &'a Object) -> Result<(Option<ObjectId>, &'a Object)> {
+        // A chain of any length, as the accessibility check reads it (item 76: past 128 references it was an error, while that
+        // check stopped at 32); a chain that comes back to a reference it passed is a cycle.
         let mut id = None;
-        for _ in 0..128 {
+        let mut seen = HashSet::new();
+        loop {
             match object {
                 Object::Reference(reference) => {
+                    if !seen.insert(*reference) {
+                        return Err(Error::ReferenceCycle(*reference));
+                    }
                     id = Some(*reference);
                     object = self.get_object(*reference)?;
                 }
                 _ => return Ok((id, object)),
             }
         }
-        Err(Error::ReferenceLimit)
     }
 
     fn get_dictionary(&self, id: ObjectId) -> Result<&Dictionary> {
@@ -40,10 +45,11 @@ pub(crate) trait Structure {
     fn page_ids(&self) -> Vec<ObjectId> {
         let mut pages = Vec::new();
         let Ok(root) = self.catalog().and_then(|c| c.get(b"Pages")).and_then(Object::as_reference) else { return pages };
-        let mut pending = vec![(root, 0usize)];
+        let mut pending = vec![root];
         let mut seen = HashSet::new();
-        while let Some((id, depth)) = pending.pop() {
-            if depth > 256 || !seen.insert(id) {
+        while let Some(id) = pending.pop() {
+            // Every page, however deep the tree (item 76: pages below 256 levels were not listed); `seen` stops a loop.
+            if !seen.insert(id) {
                 continue;
             }
             let Ok(dict) = self.get_dictionary(id) else { continue };
@@ -57,7 +63,7 @@ pub(crate) trait Structure {
                 }
                 Ok(b"Pages") => {
                     if let Ok(kids) = dict.get(b"Kids").and_then(|o| self.dereference(o)).and_then(|(_, o)| o.as_array()) {
-                        pending.extend(kids.iter().rev().filter_map(|k| k.as_reference().ok()).map(|id| (id, depth + 1)));
+                        pending.extend(kids.iter().rev().filter_map(|k| k.as_reference().ok()));
                     }
                 }
                 _ => {}
@@ -75,9 +81,6 @@ pub(crate) trait Structure {
         while let Some(id) = current {
             if !seen.insert(id) {
                 return Err(Error::ReferenceCycle(id));
-            }
-            if seen.len() > 100 {
-                return Err(Error::RecursionLimit);
             }
             let dict = self.get_dictionary(id)?;
             if let Ok(resource) = dict.get(b"Resources") {
@@ -147,7 +150,7 @@ impl LazyStructure {
         if !source.repair_log().is_empty() {
             return Err("the structure requires compatibility repair".into());
         }
-        let trailer = convert_dict(source.trailer(), 0).map_err(|e| e.to_string())?;
+        let trailer = convert_dict(source.trailer()).map_err(|e| e.to_string())?;
         let objects = source.object_numbers().into_iter().map(|n| (n, OnceLock::new())).collect();
         Ok(Self { source, trailer, objects, failed: AtomicBool::new(false) })
     }
@@ -172,7 +175,7 @@ impl Structure for LazyStructure {
         }
         slot.1
             .get_or_init(|| {
-                let result = self.source.try_get(id.0).ok().and_then(|o| convert(&o, 0).ok()).map(Box::new);
+                let result = self.source.try_get(id.0).ok().and_then(|o| convert(&o).ok()).map(Box::new);
                 if result.is_none() {
                     self.failed.store(true, Ordering::Relaxed);
                 }
@@ -183,17 +186,13 @@ impl Structure for LazyStructure {
     }
 }
 
-fn convert_dict(dict: &pdfcraft_cos::Dict, depth: usize) -> Result<Dictionary> {
-    if depth > 100 {
-        return Err(Error::RecursionLimit);
-    }
-    dict.iter().map(|(key, value)| Ok((key.clone(), convert(value, depth + 1)?))).collect::<Result<Vec<_>>>().map(|items| items.into_iter().collect())
+// WHIQ (item 76): no depth check of its own. The objects were parsed, so they nest at most the parser's agreed 128 levels; at 100
+// calls (about 50 levels, two calls a dictionary) this refused objects the parser had read.
+fn convert_dict(dict: &pdfcraft_cos::Dict) -> Result<Dictionary> {
+    dict.iter().map(|(key, value)| Ok((key.clone(), convert(value)?))).collect::<Result<Vec<_>>>().map(|items| items.into_iter().collect())
 }
 
-fn convert(object: &CosObject, depth: usize) -> Result<Object> {
-    if depth > 100 {
-        return Err(Error::RecursionLimit);
-    }
+fn convert(object: &CosObject) -> Result<Object> {
     Ok(match object {
         CosObject::Null => Object::Null,
         CosObject::Bool(value) => Object::Boolean(*value),
@@ -204,9 +203,9 @@ fn convert(object: &CosObject, depth: usize) -> Result<Object> {
             Object::String(value.bytes.clone(), if value.hex { lopdf::StringFormat::Hexadecimal } else { lopdf::StringFormat::Literal })
         }
         CosObject::Ref(value) => Object::Reference((value.num, value.generation)),
-        CosObject::Array(value) => Object::Array(value.iter().map(|o| convert(o, depth + 1)).collect::<Result<_>>()?),
-        CosObject::Dict(value) => Object::Dictionary(convert_dict(value, depth + 1)?),
-        CosObject::Stream(value) => Object::Stream(lopdf::Stream::new(convert_dict(&value.dict, depth + 1)?, value.raw.to_vec())),
+        CosObject::Array(value) => Object::Array(value.iter().map(convert).collect::<Result<_>>()?),
+        CosObject::Dict(value) => Object::Dictionary(convert_dict(value)?),
+        CosObject::Stream(value) => Object::Stream(lopdf::Stream::new(convert_dict(&value.dict)?, value.raw.to_vec())),
     })
 }
 

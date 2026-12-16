@@ -176,12 +176,14 @@ impl<'a> Tlv<'a> {
 
     fn join(&self, what: &str, depth: usize) -> Result<Cow<'a, [u8]>, SignError> {
         /// Deep enough for anything real: a writer that segments at all segments once.
+        // AGREED LIMIT (owner, 2026-11-28): 16 levels of segmented OCTET STRINGs in a signature or certificate — deeper is refused,
+        // naming it — why: item 26 rule 5 (classified in item 76) — necessary because each level is a recursion frame.
         const MAX_DEPTH: usize = 16;
         match self.tag {
             tag::OCTET_STRING => Ok(Cow::Borrowed(self.value)),
             tag::OCTET_STRING_SEGMENTS if self.form == Form::Ber => {
                 if depth >= MAX_DEPTH {
-                    return Err(bad(&format!("{what}: OCTET STRING segments nested too deeply")));
+                    return Err(bad(&format!("{what}: OCTET STRING segments nested more than 16 levels deep")));
                 }
                 // The join is never larger than the segments it is made of, so this is bounded by
                 // the input.
@@ -271,9 +273,11 @@ impl<'a> Tlv<'a> {
 /// limit. Every step consumes at least two octets, so the walk always ends.
 fn contents_len(input: &[u8], form: Form, depth: usize) -> Result<usize, SignError> {
     /// Far deeper than any real file nests, and shallow enough never to exhaust the stack.
+    // AGREED LIMIT (owner, 2026-11-28): 48 levels of indefinite-length BER elements in a signature or certificate — deeper is refused,
+    // naming it — why: item 26 rule 5 (classified in item 76) — necessary because each level is a recursion frame.
     const MAX_DEPTH: usize = 48;
     if depth >= MAX_DEPTH {
-        return Err(bad("BER elements nested too deeply"));
+        return Err(bad("BER elements nested more than 48 levels deep"));
     }
     let mut rest = input;
     loop {

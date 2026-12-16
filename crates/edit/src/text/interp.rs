@@ -229,18 +229,16 @@ pub(super) struct Ts {
     pub(super) line_cap: i64,
 }
 
-/// A dash pattern (ISO 32000-2 §8.4.3.6): the dash array and the phase.
-type Dash = (Vec<f64>, f64);
-
-/// The most dash array entries a pattern keeps; a longer one is ignored, as is a malformed one.
-const MAX_DASH: usize = 32;
+/// A dash pattern (ISO 32000-2 §8.4.3.6): the dash array and the phase. Shared, so the state each
+/// show records costs no copy of a long array (item 76: arrays past 32 entries were ignored).
+type Dash = (std::sync::Arc<[f64]>, f64);
 
 /// The dash pattern `array phase`, as `d` takes it and an ExtGState's `/D` holds it.
 fn dash_pattern(doc: &Document, array: Option<&Object>, phase: Option<&Object>) -> Option<Dash> {
     let array = doc.resolve(array?);
-    let items = array.as_array().filter(|a| a.len() <= MAX_DASH)?;
+    let items = array.as_array()?;
     let finite = |o: &Object| doc.resolve(o).as_f64().filter(|v| v.is_finite());
-    Some((items.iter().map(finite).collect::<Option<Vec<_>>>()?, finite(phase?)?))
+    Some((items.iter().map(finite).collect::<Option<Vec<_>>>()?.into(), finite(phase?)?))
 }
 
 /// A line cap style, as `J` takes it and an ExtGState's `/LC` holds it: 0, 1 or 2.
@@ -250,6 +248,9 @@ fn line_cap(doc: &Document, cap: Option<&Object>) -> Option<i64> {
 
 /// The most `gs` selections a state remembers. Repeating a selection moves it to the end, so
 /// this bounds the distinct ExtGStates in force, not the operators a hostile stream repeats.
+// AGREED LIMIT (owner, 2026-11-28): 32 distinct ExtGStates remembered in force for text being edited — past it the oldest is not restated
+// before an edited paragraph, and the answer says so — why: item 26 rule 5 (classified in item 76) — necessary because each `gs` of a
+// hostile stream would otherwise rescan every distinct one before it (quadratic time); real pages keep far fewer in force at once.
 const MAX_GS: usize = 32;
 
 /// Record `gs /name` in `list`. A `gs` sets every parameter its dictionary names to an absolute
@@ -259,6 +260,9 @@ fn select_gs(list: &mut Vec<Vec<u8>>, name: &[u8]) {
     list.retain(|n| n != name);
     if list.len() >= MAX_GS {
         list.remove(0);
+        pdfcraft_geom::limits::hit("edit.gs_in_force", || {
+            "text was drawn with more than 32 graphics states (ExtGState) in force; an edited paragraph restates only the latest 32".to_string()
+        });
     }
     list.push(name.to_vec());
 }
@@ -470,7 +474,7 @@ impl Carry {
             stroke: Vec::new(),
             line_width: None,
             ext_gstate: Vec::new(),
-            dash: (Vec::new(), 0.0),
+            dash: (std::sync::Arc::from([]), 0.0),
             line_cap: 0,
         };
         Carry { ts, stack: Vec::new(), marked: Vec::new(), layers: Vec::new(), text_left: MAX_PAGE_TEXT }
@@ -507,7 +511,8 @@ impl MarkedContent {
             other => other.and_then(Object::as_dict).cloned(),
         });
         let logical = list.as_ref().and_then(|dict| dict.get(b"ActualText")).and_then(|value| match value {
-            Object::String(value) if value.bytes.len() <= 4_000_000 => Some(value.to_text()),
+            // Any length (item 76: past 4,000,000 bytes the replacement text was ignored); it is already in memory.
+            Object::String(value) => Some(value.to_text()),
             _ => None,
         });
         self.actual_text.push(logical.map(|text| (shown_count, index, text)));

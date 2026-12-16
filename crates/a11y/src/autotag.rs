@@ -7,9 +7,7 @@ use pdfcraft_content::{Op, parse, serialize_ops};
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 
 const MAX_PAGES: usize = 1_000;
-const MAX_PAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_OPERATORS: usize = 100_000;
-const MAX_TEXT_OBJECTS: usize = 4_096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AutoTagResult {
@@ -43,6 +41,18 @@ fn unsupported(page: usize, reason: impl Into<String>) -> AutoTagError {
     AutoTagError::Unsupported { page: page + 1, reason: reason.into() }
 }
 
+/// A page whose decoded content would not fit in this process's memory budget.
+fn past_budget(index: usize) -> AutoTagError {
+    unsupported(
+        index,
+        format!(
+            "its decoded content is past this process's {} memory budget ({})",
+            pdfcraft_cos::memory::mb(pdfcraft_cos::memory::budget()),
+            pdfcraft_cos::memory::budget_source()
+        ),
+    )
+}
+
 fn content_bytes(doc: &Document, page: &pdfcraft_model::Page, index: usize) -> Result<Vec<u8>, AutoTagError> {
     let Some(contents) = page.dict.get(b"Contents") else { return Ok(Vec::new()) };
     let resolved = doc.resolve(contents);
@@ -55,14 +65,16 @@ fn content_bytes(doc: &Document, page: &pdfcraft_model::Page, index: usize) -> R
     for item in pieces {
         let value = doc.resolve(&item);
         let Object::Stream(stream) = &*value else { return Err(unsupported(index, "contents include a non-stream object")) };
-        let remaining = MAX_PAGE_BYTES.saturating_sub(all.len().saturating_add(1));
+        // A page's content within this process's memory budget (item 76: it was 16 MiB of its own).
+        let budget = pdfcraft_cos::memory::budget_bytes();
+        let remaining = budget.saturating_sub(all.len().saturating_add(1));
         if remaining == 0 {
-            return Err(unsupported(index, "decoded content exceeds 16 MiB"));
+            return Err(past_budget(index));
         }
         let chain = stream.filters();
         let decoded = if chain.is_empty() {
             if stream.raw.len() > remaining {
-                return Err(unsupported(index, "decoded content exceeds 16 MiB"));
+                return Err(past_budget(index));
             }
             stream.raw.to_vec()
         } else {
@@ -146,10 +158,8 @@ fn text_spans(ops: &[Op], index: usize) -> Result<Vec<(usize, usize)>, AutoTagEr
             b"ET" => {
                 let Some(first) = start.take() else { return Err(unsupported(index, "unmatched ET operator")) };
                 if has_text {
+                    // Every text object (item 76: past 4,096 the page was refused); the agreed operator bound already holds them.
                     spans.push((first, at));
-                    if spans.len() > MAX_TEXT_OBJECTS {
-                        return Err(unsupported(index, "too many text objects (maximum 4096)"));
-                    }
                 }
             }
             b"Tj" | b"TJ" | b"'" | b"\"" if start.is_some() => has_text = true,

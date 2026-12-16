@@ -11,6 +11,9 @@ use crate::Document;
 /// Clipboards copy the whole bitmap; past this many pixels a pixel copy is refused.
 const MAX_COPY_PIXELS: u64 = 64_000_000;
 /// How deep Form artwork is searched for its picture.
+// AGREED LIMIT (owner, 2026-11-28): 12 levels of Form artwork searched for the picture to copy — deeper forms are not searched, and the
+// refusal when no picture is found says so — why: item 26 rule 5 (classified in item 76), each level is a recursion frame — necessary because a damaged file can
+// nest forms without end; real artwork nests two or three.
 const MAX_FORM_DEPTH: usize = 12;
 
 impl Document {
@@ -35,7 +38,13 @@ impl Document {
         let editor = self.editor.as_ref().ok_or("the document can't be read")?;
         let img = self.page_images(page).into_iter().nth(index).ok_or_else(|| format!("page {} has no image {}", page + 1, index + 1))?;
         let object = img.object.ok_or("the image has no object")?;
-        let picture = if img.is_form { picture_in_form(&editor.cos, object).ok_or("this artwork holds no picture")? } else { object };
+        let picture = if img.is_form {
+            picture_in_form(&editor.cos, object).ok_or_else(|| {
+                format!("this artwork holds no picture in its first {MAX_FORM_DEPTH} levels of nested artwork (deeper ones are not searched)")
+            })?
+        } else {
+            object
+        };
         pdfcraft_create::image_file(&editor.cos, picture)
     }
 

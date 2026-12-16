@@ -139,13 +139,9 @@ fn exclusions(source: &ExportSource, options: Options) -> Result<(Exclusions, bo
     let mut seen = HashSet::new();
     let mut out: Exclusions = HashMap::new();
     let mut unclassified = false;
-    let mut visited = 0usize;
     while let Some((object, page, excluded, depth)) = stack.pop() {
-        visited += 1;
-        if visited > 100_000 || depth > 128 {
-            unclassified = true;
-            break;
-        }
+        // (every object of the structure: item 76, past 100,000 visits or 128 levels the rest was "unclassified"; the walk is linear in
+        // the file, already in memory, and a reference seen twice is not walked again)
         if let Some(id) = object.as_ref()
             && !seen.insert(id)
         {
@@ -165,10 +161,6 @@ fn exclusions(source: &ExportSource, options: Options) -> Result<(Exclusions, bo
         match &*object {
             Object::Int(id) => keep(*id, page),
             Object::Array(items) => {
-                if stack.len().saturating_add(items.len()) > 100_000 {
-                    unclassified = true;
-                    break;
-                }
                 stack.extend(items.iter().rev().map(|child| (child.clone(), page, excluded, depth + 1)));
             }
             Object::Dict(dict) => {

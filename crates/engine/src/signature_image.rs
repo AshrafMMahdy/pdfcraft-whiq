@@ -88,6 +88,9 @@ pub fn upright_box(rotation: i64, at: [f64; 2], width: f64, height: f64) -> Opti
 }
 
 /// Saved signatures live in settings, so both source and normalized PNG are bounded.
+// AGREED LIMIT (owner, 2026-11-28): a signature image of 4 MiB and 4 megapixels (4,096 px a side) kept, a source of 32 megapixels (8,192
+// px a side) decoded — a larger one is refused naming them (SignatureImageError::Size) — why: item 26 rule 5, the D52 family at
+// links.rs ("signature image 4 MiB, 4096 px") (classified in item 76) — necessary because a saved signature lives in the settings file.
 pub const MAX_SIGNATURE_IMAGE_BYTES: usize = 4 << 20;
 const MAX_PIXELS: u64 = 4 << 20;
 const MAX_SIDE: u32 = 4096;

@@ -23,8 +23,9 @@ pub fn required(text: &str) -> bool {
 }
 
 pub fn shape(bytes: &[u8], text: &str) -> Result<ShapedRun, String> {
-    if text.len() > 262_144 || text.contains(['\n', '\r']) {
-        return Err("shape one bounded text row at a time".into());
+    // A row of any length (item 76: past 262,144 bytes it was refused); shaping is linear in it.
+    if text.contains(['\n', '\r']) {
+        return Err("shape one text row at a time: the text holds a line break".into());
     }
     if text.is_empty() {
         return Ok(ShapedRun { glyphs: Vec::new(), advance: 0.0 });

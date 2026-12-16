@@ -170,8 +170,11 @@ pub fn embed_mapping(
     cmap.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
     cid_encoding.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
     let name = family.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect::<String>();
-    if name.is_empty() || name.len() > 128 {
-        return Err("the font family name is invalid".into());
+    // PDF's own: a name holds at most 127 bytes (ISO 32000-1 Annex C); it was 128 here, unnamed.
+    if name.is_empty() || name.len() > 127 {
+        return Err(format!(
+            "the font family name {family:?} gives no PDF font name: it must have 1 to 127 letters, digits, '-' or '_' (a PDF name holds at most 127 bytes)"
+        ));
     }
     let glyph_map = if cff { cid_encoding.as_bytes() } else { gids.as_slice() };
     let mut programs = ProgramMatch::new(bytes);

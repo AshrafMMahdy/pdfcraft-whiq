@@ -328,11 +328,18 @@ impl<'a> Device<'a> for TextDevice {
             Rect::new(b.x0.min(p.x), b.y0.min(p.y), b.x1.max(p.x), b.y1.max(p.y))
         });
         let outside_crop = b.x0.max(self.page.x0) >= b.x1.min(self.page.x1) || b.y0.max(self.page.y0) >= b.y1.min(self.page.y1);
-        if !(b.x0.is_finite() && b.y0.is_finite() && b.x1.is_finite() && b.y1.is_finite())
-            || b.width() > 10_000.0
-            || b.height() > 10_000.0
-            || outside_crop
-        {
+        // A glyph box over 10,000 units a side (139 inches; a page side is at most 14,400) is a damaged size, not a glyph: it is left
+        // out of the text layer, and the answer says so.
+        // AGREED LIMIT (owner, 2026-11-28): 10,000 units a side of one glyph's box in the text layer — a larger one is left out of the
+        // text read from the page, and the answer says so — why: item 26 rule 5 (classified in item 76) — necessary because a damaged
+        // font size or matrix must not make one glyph cover the page and swallow its neighbours' lines.
+        let oversized = b.width() > 10_000.0 || b.height() > 10_000.0;
+        if oversized && !outside_crop {
+            pdfcraft_geom::limits::hit("render.glyph_box", || {
+                "text drawn at a damaged size (a glyph more than 10,000 units across) was left out of the page's text".to_string()
+            });
+        }
+        if !(b.x0.is_finite() && b.y0.is_finite() && b.x1.is_finite() && b.y1.is_finite()) || oversized || outside_crop {
             self.actual_cropped |= replaced && outside_crop;
             return;
         }

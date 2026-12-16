@@ -299,8 +299,9 @@ fn jpx(name: &str, bytes: &[u8]) -> Result<Embedded, CreateError> {
             _ => return Err(bad("a damaged JPEG 2000 codestream")),
         }
     };
-    if w == 0 || h == 0 || w > 100_000 || h > 100_000 {
-        return Err(bad("unusual JPEG 2000 image size"));
+    // (any size: item 76, past 100,000 pixels a side it was refused as "unusual"; the image is embedded as it is, not decoded)
+    if w == 0 || h == 0 {
+        return Err(bad("a JPEG 2000 image of no size"));
     }
     let mut d = Dict::new();
     d.set(b"Filter".to_vec(), Object::name("JPXDecode"));
@@ -682,10 +683,11 @@ pub fn from_images(images: &[(String, Vec<u8>)]) -> Result<Document, CreateError
 
 /// Create image pages with embedded resolution or a fixed dpi (72 gives one point per pixel).
 pub fn from_images_with_resolution(images: &[(String, Vec<u8>)], resolution: ImageResolution) -> Result<Document, CreateError> {
+    // (item 76: any resolution above 0 — it was 1 to 1,200; a page the images make past PDF's 14,400 units is refused where it is made)
     if let ImageResolution::Dpi(dpi) = resolution
-        && (!dpi.is_finite() || !(1.0..=1200.0).contains(&dpi))
+        && (!dpi.is_finite() || dpi <= 0.0)
     {
-        return Err(CreateError::Invalid("image DPI must be finite and between 1 and 1200".into()));
+        return Err(CreateError::Invalid(format!("image DPI {dpi} is not a resolution: send one above 0")));
     }
     if images.is_empty() {
         return Err(CreateError::Invalid("no images".into()));

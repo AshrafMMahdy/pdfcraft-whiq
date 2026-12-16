@@ -226,7 +226,9 @@ callouts (the platform's own, removed `markup_pdf` drew them).
 
 The platform's ledger item 26 (the owner's nine rules for the limits inside the engines we own, 2026-11-28), as in GridCraft, WordCraft,
 DeckCraft and CadCraft (their WHIQ-CHANGES, "Item 26"). Every row of the inventory (`docs/item26-inventory/pdfcraft.md` in the
-platform) is refused in words, said in the answer, marked `AGREED LIMIT (owner, 2026-11-28)` with its reason, or removed.
+platform) is refused in words, said in the answer, marked `AGREED LIMIT (owner, 2026-11-28)` with its reason, or removed. (Item 76, 2026-12-16, found
+that two rows were not: the optimiser's D41 numbers had no mark and its 80 MP images were left as they were without a word, and G8's
+system-font numbers had none; item 76's sweep, `docs/item26-inventory/pdfcraft-missed-2026-12-16.md`, treats them with the rest it found.)
 
 - **One answer rule** (rule 2) — `crates/automation/src/whiq/answer_cap.rs`: every answer leaves through one point (`held`) within
   131,072 characters — a tool's, a job's, the status, an error — cut by structure and saved whole in the write root

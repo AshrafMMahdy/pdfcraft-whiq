@@ -5,9 +5,12 @@ use super::{DataError, Dict, Document, Object};
 /// Form data files are attacker-supplied. Refuse a DTD and bound the node count, exactly as the
 /// XFA template parser does (`crates/xfa/src/parse.rs`), and bound how deep a nested field tree
 /// may go: the walk below recurses once per nesting level.
-// AGREED LIMIT (owner, 2026-11-28): XFDF nodes 2_000_000; FDF objects 100_000, 64 MiB; ICC 16 MiB; action chain 1024; audit ops 2_000_000; user unit 75_000.0; auto-tag pages 1_000 ("first pages"), operators 100_000; headings 10_000; accessibility findings 200 — auto-tagging a document of more than 1,000 pages tags only the first 1,000; accessibility check lists 200 findings — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D49]
+// AGREED LIMIT (owner, 2026-11-28): XFDF nodes 2_000_000; FDF objects 100_000, 64 MiB; ICC 16 MiB; action chain 1024; audit ops 2_000_000; user unit 75_000.0; auto-tag pages 1_000, operators 100_000; headings 10_000; accessibility findings 200 — auto-tagging a document of more than 1,000 pages is refused, naming the number (item 76: this mark said "tags only the first 1,000", which the code never did); accessibility check lists 200 findings — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D49]
 const MAX_NODES: u32 = 2_000_000;
 
+// AGREED LIMIT (owner, 2026-11-28): 64 levels of fields nested in an XFDF or FDF file, and 1,024 levels of XML elements — deeper is
+// refused, naming the number — why: item 26 rule 5 (classified in item 76) — necessary because the walks and the XML parser recurse, and a
+// stack overflow aborts the process.
 pub(crate) const MAX_DEPTH: usize = 64;
 
 /// The deepest element nesting accepted before the text reaches the XML parser.

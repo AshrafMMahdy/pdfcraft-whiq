@@ -165,7 +165,8 @@ fn metadata(doc: &Document) -> Option<String> {
     let cat = catalog(doc);
     let m = doc.resolve(cat.get(b"Metadata")?);
     match &*m {
-        Object::Stream(s) => s.decoded_within(xmp::MAX_XMP_BYTES).ok().map(|b| String::from_utf8_lossy(&b).into_owned()),
+        // Within this process's memory budget (item 76: it was 8 MiB, and a larger packet counted as missing).
+        Object::Stream(s) => s.decoded_within(pdfcraft_cos::memory::budget_bytes()).ok().map(|b| String::from_utf8_lossy(&b).into_owned()),
         _ => None,
     }
 }
@@ -274,12 +275,11 @@ impl DeviceColour {
     }
 }
 
-/// How deep [`type3_procs`] looks into an object's direct dictionaries and arrays.
-const MAX_DIRECT_DEPTH: u8 = 8;
-
 /// The glyph procedures of every Type 3 font in `d`: `d` itself, or a font held directly inside
 /// it (a font can sit inline in a resource dictionary).
-fn type3_procs(doc: &Document, d: &Dict, depth: u8, out: &mut std::collections::HashSet<ObjRef>) {
+/// Every level of direct dictionaries and arrays is looked into (item 76: past 8 the rest were not); they nest at most the parser's
+/// agreed 128 levels.
+fn type3_procs(doc: &Document, d: &Dict, out: &mut std::collections::HashSet<ObjRef>) {
     if d.name(b"Subtype") == Some(b"Type3")
         && let Some(procs) = d.get(b"CharProcs").map(|c| doc.resolve(c))
         && let Some(procs) = procs.as_dict()
@@ -287,19 +287,16 @@ fn type3_procs(doc: &Document, d: &Dict, depth: u8, out: &mut std::collections::
         out.extend(procs.iter().filter_map(|(_, p)| p.as_ref()));
     }
     for (_, v) in d.iter() {
-        type3_procs_within(doc, v, depth.saturating_add(1), out);
+        type3_procs_within(doc, v, out);
     }
 }
 
-fn type3_procs_within(doc: &Document, o: &Object, depth: u8, out: &mut std::collections::HashSet<ObjRef>) {
-    if depth > MAX_DIRECT_DEPTH {
-        return;
-    }
+fn type3_procs_within(doc: &Document, o: &Object, out: &mut std::collections::HashSet<ObjRef>) {
     match o {
-        Object::Dict(d) => type3_procs(doc, d, depth, out),
+        Object::Dict(d) => type3_procs(doc, d, out),
         Object::Array(a) => {
             for v in a {
-                type3_procs_within(doc, v, depth.saturating_add(1), out);
+                type3_procs_within(doc, v, out);
             }
         }
         _ => {}
@@ -323,7 +320,7 @@ fn referenced_content(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)])
     }
     for (_, o) in objs {
         if let Some(d) = dict_of(o) {
-            type3_procs(doc, d, 0, &mut out);
+            type3_procs(doc, d, &mut out);
         }
     }
     out

@@ -843,6 +843,12 @@ fn xobject(
                     Some(Some(Op::new("Do", vec![Object::Name(n)])))
                 }
                 Err(()) => {
+                    // (item 76, fault: this was counted but never said)
+                    pdfcraft_geom::limits::hit("redact.image_removed_whole", || {
+                        "an image the redaction touched could not be cleared in place (over 64 megapixels, or coded in a way PdfCraft \
+                         cannot decode), so the whole image was removed"
+                            .to_string()
+                    });
                     scope.report.images_removed += 1;
                     out.replaced.push(name);
                     out.doomed.push(r);

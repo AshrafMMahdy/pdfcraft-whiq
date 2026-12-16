@@ -287,10 +287,10 @@ fn ops_hash(ops: &[Op]) -> Vec<u8> {
     let mut h = Sha256::new();
     for op in ops {
         for o in &op.operands {
-            canonical(o, &mut h, 0);
+            canonical(o, &mut h);
         }
         if let Some((dict, data)) = &op.inline {
-            canonical_dict(dict, &mut h, 0);
+            canonical_dict(dict, &mut h);
             bytes(b'i', data, &mut h);
         }
         bytes(b'k', &op.op, &mut h);
@@ -298,14 +298,9 @@ fn ops_hash(ops: &[Op]) -> Vec<u8> {
     h.finalize().to_vec()
 }
 
-/// How deep [`canonical`] follows nested arrays and dictionaries; deeper ones count as equal.
-const CANONICAL_DEPTH: usize = 32;
-
-fn canonical(o: &Object, h: &mut Sha256, depth: usize) {
-    if depth > CANONICAL_DEPTH {
-        h.update(b"~");
-        return;
-    }
+/// The object hashed whole, however deep (item 76: past 32 levels nested parts counted as equal). Objects come from the parser,
+/// which nests them at most its agreed 128 levels, and references are not followed.
+fn canonical(o: &Object, h: &mut Sha256) {
     match o {
         Object::Null => h.update(b"z"),
         Object::Bool(b) => h.update(if *b { b"T" } else { b"F" }),
@@ -317,20 +312,20 @@ fn canonical(o: &Object, h: &mut Sha256, depth: usize) {
         Object::Array(a) => {
             h.update(b"[");
             for x in a {
-                canonical(x, h, depth.saturating_add(1));
+                canonical(x, h);
             }
             h.update(b"]");
         }
-        Object::Dict(d) => canonical_dict(d, h, depth),
+        Object::Dict(d) => canonical_dict(d, h),
         Object::Stream(_) | Object::Ref(_) => h.update(b"?"),
     }
 }
 
-fn canonical_dict(d: &Dict, h: &mut Sha256, depth: usize) {
+fn canonical_dict(d: &Dict, h: &mut Sha256) {
     h.update(b"<");
     for (k, v) in d.iter() {
         bytes(b'/', k, h);
-        canonical(v, h, depth.saturating_add(1));
+        canonical(v, h);
     }
     h.update(b">");
 }

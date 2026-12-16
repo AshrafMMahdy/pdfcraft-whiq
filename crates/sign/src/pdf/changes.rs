@@ -446,7 +446,6 @@ fn signed_page_resources(old: &Document, pages: &HashSet<ObjRef>) -> HashMap<Obj
     const CATEGORIES: [&[u8]; 7] = [b"Font", b"XObject", b"ExtGState", b"ColorSpace", b"Pattern", b"Shading", b"Properties"];
     const MAX_VISITED: usize = 50_000;
     const MAX_DEPTH: u8 = 32;
-    const MAX_INHERITANCE: usize = 64;
 
     /// Everything reachable from `o` is content the page draws (a leaf role, overriding a
     /// container one reached by another path). A signed page or the catalog reached this way
@@ -478,7 +477,8 @@ fn signed_page_resources(old: &Document, pages: &HashSet<ObjRef>) -> HashMap<Obj
     fn resources(old: &Document, page: ObjRef) -> Option<Object> {
         let mut seen = HashSet::new();
         let mut cur = page;
-        while seen.insert(cur) && seen.len() <= MAX_INHERITANCE {
+        // Every ancestor (item 76: past 64 the page counted as having none); `seen` stops a loop.
+        while seen.insert(cur) {
             let d = old.get(cur);
             let d = d.as_dict()?;
             if let Some(r) = d.get(b"Resources") {

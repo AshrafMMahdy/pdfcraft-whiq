@@ -258,7 +258,8 @@ fn mid(r: [f64; 4]) -> f64 {
 fn clean(label: &str) -> String {
     let s: String = label.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '/' { c } else { ' ' }).collect();
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    s.chars().take(40).collect::<String>().trim().to_string()
+    // The whole label (item 76: names were cut to 40 characters without a word).
+    s.trim().to_string()
 }
 
 /// The label for a field at `rect`: the words to its left on the same line, else the words

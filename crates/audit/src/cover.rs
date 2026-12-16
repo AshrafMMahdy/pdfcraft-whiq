@@ -22,6 +22,9 @@ use crate::AuditError;
 
 /// Maximum form-XObject nesting followed. Deeper nesting (including a cycle) fails the audit: a
 /// cover drawn below the cut could otherwise go unseen and the page be reported clean.
+// AGREED LIMIT (owner, 2026-11-28): 32 levels of Form artwork followed by the hidden-text audit — deeper fails the audit, naming it —
+// why: item 26 rule 5 (classified in item 76) — necessary because each level is a recursion frame, and a page must never be reported
+// clean past what was read.
 const MAX_DEPTH: usize = 32;
 /// Bound on total operators walked per page, so a hostile stream cannot spin forever.
 /// Hitting it fails the audit: a truncated walk must never report "clean".

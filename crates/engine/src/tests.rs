@@ -6143,7 +6143,14 @@ fn a_static_xfa_form_takes_many_data_values_as_one_by_one() {
     assert!(!doc.dirty && doc.bytes.starts_with(&original[..]), "the values are an appended revision");
     // The read-only first field keeps its own (empty) value, and is not named.
     let note = doc.info.warnings.iter().find(|w| w.contains("taken from this form's XFA data")).expect("a warning");
-    assert!(note.starts_with("59 form field values") && note.contains("form1[0].page1[0].f1[0]") && note.ends_with("and 54 more"), "{note}");
+    // Every field is named (item 76: past five it said "and N more").
+    assert!(
+        note.starts_with("59 form field values")
+            && note.contains("form1[0].page1[0].f1[0]")
+            && note.contains("form1[0].page1[0].f59[0]")
+            && !note.contains("more"),
+        "{note}"
+    );
     assert!(!note.contains("f0[0]"), "{note}");
     // The same values filled one at a time.
     let mut one_by_one = pdfcraft_cos::Document::open(original).unwrap();

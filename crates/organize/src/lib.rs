@@ -112,10 +112,7 @@ impl Iterator for PageWalk<'_> {
             let node = kid.as_ref();
             *next += 1;
             let Some(node) = node else { continue };
-            if self.seen.len() >= 1_000_000 {
-                self.pending.clear();
-                return None;
-            }
+            // (every node: item 76, the walk stopped at 1,000,000 — a node is walked once, so it ends with the file's own objects)
             if !self.seen.insert(node) {
                 continue;
             }
@@ -638,7 +635,7 @@ pub fn custom_info(doc: &Document) -> Vec<(String, String)> {
             let text = text.trim_matches(|c: char| c == '\0' || c.is_whitespace());
             (!text.is_empty()).then(|| (String::from_utf8_lossy(k).into_owned(), text.to_owned()))
         })
-        .take(256)
+        // Every custom property (item 76: past 256 the rest were not listed).
         .collect()
 }
 

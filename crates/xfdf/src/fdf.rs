@@ -330,6 +330,9 @@ pub fn export_fdf(doc: &Document, comments: bool, fields: bool, file: &str) -> R
 
 /// What one FDF import may copy out of the file. A field tree or comment that repeats a reference
 /// level after level would otherwise expand a small file into millions of values.
+// AGREED LIMIT (owner, 2026-11-28): 1,000,000 values copied by one FDF import, beside the agreed 64 MiB of text — more is refused,
+// naming both — why: item 26 rule 5 (classified in item 76) — necessary because empty values repeated through one reference cost no
+// text, so the byte bound alone does not stop the expansion.
 const MAX_FDF_IMPORT_VALUES: usize = 1_000_000;
 
 pub(crate) struct ImportBudget {

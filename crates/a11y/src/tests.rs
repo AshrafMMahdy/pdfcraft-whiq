@@ -537,9 +537,9 @@ fn structure_findings_identify_indirect_elements_without_guessing_inline_objects
 }
 
 #[test]
-fn nesting_is_read_to_the_depth_limit_and_no_further() {
+fn nesting_is_read_at_any_depth() {
     // Sections, each the kid of the one before, ending in a figure without alternate text. The
-    // figure is at depth `sections`; the walk reads depths up to 256.
+    // figure is at depth `sections`; the walk reads every depth (item 76: past 256 it stopped).
     let figure_within = |sections: usize| {
         let mut objs: Vec<String> = (0..sections).map(|i| format!("<< /S /Sect /K {} 0 R >>", 4 + i)).collect();
         objs.push("<< /S /Figure >>".into());
@@ -547,7 +547,7 @@ fn nesting_is_read_to_the_depth_limit_and_no_further() {
         r.result(Rule::FiguresAltText).unwrap().findings.len()
     };
     assert_eq!(figure_within(250), 1, "within the depth limit");
-    assert_eq!(figure_within(300), 0, "past the depth limit");
+    assert_eq!(figure_within(300), 1, "past the old depth limit");
 }
 
 #[test]

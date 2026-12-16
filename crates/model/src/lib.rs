@@ -83,13 +83,16 @@ pub fn view_matrix_for(rotation: i64, crop: [f64; 4]) -> [f64; 6] {
 
 /// Leaf pages in document order, with inherited attributes resolved. Cycles and absurdly deep
 /// trees are cut off rather than followed, as is a tree whose inherited values would take more
-/// than [`MAX_INHERITED_COPIES`] bytes to copy into its leaves.
+/// than [`max_inherited_copies`] bytes to copy into its leaves; that cut is said.
 pub fn pages(doc: &Document) -> Vec<Page> {
     PageTree::new(doc).collect()
 }
 
-/// Approximate bytes of inherited values copied into leaf dictionaries by one page walk.
-pub const MAX_INHERITED_COPIES: usize = 1 << 30;
+/// Approximate bytes of inherited values copied into leaf dictionaries by one page walk: this process's memory budget (item 76: it
+/// was a fixed 1 GiB, and the pages past it were left out without a word).
+pub fn max_inherited_copies() -> usize {
+    pdfcraft_cos::memory::budget_bytes()
+}
 
 /// Approximate heap bytes of `o`: one [`Object`] per node plus string, name and key bytes.
 /// Values nested deeper than the parser allows weigh as too large.
@@ -141,7 +144,7 @@ struct PageTree<'a> {
 
 impl<'a> PageTree<'a> {
     fn new(doc: &'a Document) -> Self {
-        Self::with_budget(doc, MAX_INHERITED_COPIES)
+        Self::with_budget(doc, max_inherited_copies())
     }
 
     fn with_budget(doc: &'a Document, budget: usize) -> Self {
@@ -167,10 +170,7 @@ impl Iterator for PageTree<'_> {
             // A successful get means next is strictly below the allocated array length.
             parent.next += 1;
             let Some(node) = node else { continue };
-            if self.seen.len() >= 1_000_000 {
-                self.pending.clear();
-                return None;
-            }
+            // (every node: item 76, the walk stopped at 1,000,000 — a node is walked once, so it ends with the file's own objects)
             if !self.seen.insert(node) {
                 continue;
             }
@@ -199,6 +199,13 @@ impl Iterator for PageTree<'_> {
                     {
                         // Past the budget the walk is cut off, like a tree too large to follow.
                         let Some(left) = self.budget.checked_sub(*weight) else {
+                            pdfcraft_geom::limits::hit("model.inherited_copies", || {
+                                format!(
+                                    "the page tree's inherited values would take more than this process's {} memory budget to copy into its \
+                                     pages, so the pages past that point were left out",
+                                    pdfcraft_cos::memory::mb(pdfcraft_cos::memory::budget())
+                                )
+                            });
                             self.pending.clear();
                             return None;
                         };

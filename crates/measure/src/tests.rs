@@ -184,6 +184,7 @@ fn nested_forms_transforms_curves_and_cycles_are_bounded() {
     assert!(geometry.endpoints.contains(&[120.0, 200.0]));
     assert!(geometry.midpoints.contains(&[110.0, 222.5]));
     assert!(geometry.segments.len() > 4 && geometry.segments.len() < 200);
+    snap_budget();
     let d = fixture(&"0 0 m 1 1 l S ".repeat(20_001), "", &[]);
     assert!(snap::geometry(&d, 0).unwrap().truncated);
 }
@@ -244,6 +245,7 @@ fn imported_measurement_appearance_is_not_silently_replaced() {
 
 #[test]
 fn degenerate_and_dense_paths_keep_snap_targets_bounded() {
+    snap_budget();
     // Rejected (zero-length) segments record no endpoints or midpoints at all.
     let d = fixture(&"0 0 0 0 re f ".repeat(100_000), "", &[]);
     let g = snap::geometry(&d, 0).unwrap();
@@ -261,6 +263,7 @@ fn degenerate_and_dense_paths_keep_snap_targets_bounded() {
 }
 #[test]
 fn deep_graphics_state_and_unreadable_streams_are_skipped_not_fatal() {
+    snap_budget();
     let d = fixture(&format!("0 0 m 10 0 l S {}", "q ".repeat(300)), "", &[]);
     let g = snap::geometry(&d, 0).unwrap();
     assert!(g.truncated);
@@ -327,7 +330,8 @@ fn non_ascii_units_roundtrip_and_render_in_win_ansi() {
     assert!(data.windows(5).any(|w| w == b"0 m\xb2)"), "{}", String::from_utf8_lossy(&data));
     assert!(!data.windows(3).any(|w| w == "\u{fffd}".as_bytes()));
     assert!(Scale::new(1.0, "m\n", 2).is_err());
-    assert!(Scale::new(1.0, &"x".repeat(25), 2).is_err());
+    // A unit label of any length (item 76: past 24 characters it was refused).
+    assert!(Scale::new(1.0, &"x".repeat(25), 2).is_ok());
 }
 #[test]
 fn closed_polygon_with_repeated_first_vertex_is_not_self_intersecting() {
@@ -414,8 +418,8 @@ fn xobject_resources_are_read_once_per_stream() {
     let reads = snap::XOBJECT_DICT_READS.with(std::cell::Cell::get);
     assert!(reads <= 1, "{reads} reads of the page's XObject resources");
 }
-/// Finding the scale under a point reads only well-formed viewport boxes, and only as many
-/// viewports as a page can be given, however many a file lists or however long their boxes.
+/// Finding the scale under a point reads only well-formed viewport boxes (four numbers each, however long a box), and every
+/// viewport a file lists (item 76: past 1,024 the rest were not read).
 #[test]
 fn scale_lookup_reads_viewports_within_bounds() {
     let vp = vec!["5 0 R"; 5_000].join(" ");
@@ -425,13 +429,13 @@ fn scale_lookup_reads_viewports_within_bounds() {
     let scale = scale_at(&d, 0, [10.0, 10.0]).unwrap();
     assert_eq!(scale.unit, "in");
     let read = VIEWPORT_NUMBERS_READ.with(std::cell::Cell::get);
-    assert!(read <= 4 * 1024, "{read} viewport numbers read");
+    assert!(read <= 4 * 5_000, "{read} viewport numbers read");
 }
 
 #[test]
 fn listing_skips_repeated_refs_and_caps_what_it_keeps() {
     let mut d = fixture("", "", &[]);
-    let points: Vec<Point> = (0..MAX_POINTS).map(|i| [i as f64 * 0.1, 0.0]).collect();
+    let points: Vec<Point> = (0..2048).map(|i| [i as f64 * 0.1, 0.0]).collect();
     add(&mut d, &new(Kind::Perimeter, points), &Meta::default()).unwrap();
     let (r, mut annotation) = annot(&d, 0, 0).unwrap();
     let page = pdfcraft_model::pages(&d)[0].obj;
@@ -450,6 +454,7 @@ fn listing_skips_repeated_refs_and_caps_what_it_keeps() {
 }
 #[test]
 fn a_stream_over_the_byte_budget_uses_it_up_once() {
+    snap_budget();
     // 50 references to one Flate stream that inflates past the 16 MiB budget decode once.
     let big = pdfcraft_cos::Stream::flate(Dict::new(), &vec![b' '; 17 << 20]);
     let hex: String = big.raw.iter().map(|b| format!("{b:02x}")).collect();
@@ -498,4 +503,10 @@ fn a_box_drawn_with_lines_is_a_filled_box() {
     let d = fixture(&content, "", &[]);
     let fills = snap::geometry(&d, 0).unwrap().fills;
     assert_eq!(fills, vec![([90.0, 674.0, 306.0, 703.0], [0.827, 0.875, 0.933]), ([0.0, 400.0, 100.0, 420.0], [0.5; 3])], "{fills:?}");
+}
+
+/// Item 76: a page's snap geometry shares the memory budget (it had 20,000 segments and 16 MiB of its own). The tests of where it
+/// stops set a budget worth those 20,000 segments (64 bytes each); every test of this binary sets the same, so they agree.
+fn snap_budget() {
+    pdfcraft_cos::memory::set_budget(20_000 * 64);
 }

@@ -86,10 +86,10 @@ pub(crate) fn is_standard(t: &[u8]) -> bool {
     STANDARD.contains(&t)
 }
 
-/// Structure nested deeper than this is not read (a guard against absurd trees).
-const MAX_DEPTH: usize = 256;
-
 /// A span (ColSpan or RowSpan) counts as at most this many columns or rows.
+// AGREED LIMIT (owner, 2026-11-28): a table cell's ColSpan or RowSpan read as at most 10,000 — a larger one counts as 10,000, and the
+// answer says so — why: item 26 rule 5 (classified in item 76) — necessary because the table checks walk the grid a span covers.
+// (Structure of any depth is read, item 76: the walk keeps its own stack; past 256 levels it was skipped without a word.)
 const MAX_SPAN: usize = 10_000;
 
 /// The rules this module evaluates.
@@ -306,9 +306,6 @@ impl Walker<'_> {
     /// A kid: arrays hand their items on one level deeper, a reference is read once, and only a
     /// dictionary can open an element.
     fn node<V: Visitor>(&mut self, loc: &Loc, depth: usize, page: Option<usize>, v: &mut V) {
-        if depth > MAX_DEPTH {
-            return;
-        }
         let Some(value) = loc.value() else { return };
         match value {
             Object::Array(items) if !items.is_empty() => {
@@ -444,7 +441,11 @@ fn attr_int(attrs: &[Arc<Object>], key: &[u8]) -> Option<Option<i64>> {
 
 /// A span attribute: at least 1, at most `MAX_SPAN`; 1 when absent or not an integer.
 fn span(attrs: &[Arc<Object>], key: &[u8]) -> usize {
-    attr_int(attrs, key).flatten().filter(|n| *n >= 1).map_or(1, |n| n.min(MAX_SPAN as i64) as usize)
+    let n = attr_int(attrs, key).flatten().filter(|n| *n >= 1).unwrap_or(1);
+    if n > MAX_SPAN as i64 {
+        pdfcraft_geom::limits::hit("a11y.table_span", || crate::notes::TABLE_SPAN_PAST_BOUND.to_string());
+    }
+    n.min(MAX_SPAN as i64) as usize
 }
 
 /// The depth of the table a row belongs to, given the row's ancestors: the table itself, or the

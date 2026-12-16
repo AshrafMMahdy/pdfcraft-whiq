@@ -96,9 +96,6 @@ fn review_decisions(value: &Value, pages: usize) -> Result<Vec<Value>> {
             let note = match row.get("note").filter(|value| !value.is_null()) {
                 Some(value) => {
                     let note = value.as_str().ok_or_else(|| ToolError::InvalidArgs("decision note must be text".into()))?;
-                    if note.len() > 4096 {
-                        return Err(ToolError::InvalidArgs("decision note exceeds 4096 bytes".into()));
-                    }
                     Some(note)
                 }
                 None => None,
@@ -245,7 +242,7 @@ impl Automation {
             .map(|c| {
                 json!({
                     "type": c.kind, "reason": c.reason, "text": c.text,
-                    "text_truncated": c.text_truncated, "bbox_user_space": c.rect,
+                    "bbox_user_space": c.rect,
                     "font_size": c.size, "bold": c.bold, "needs_review": true,
                 })
             })

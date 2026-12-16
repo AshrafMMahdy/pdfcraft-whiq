@@ -2076,11 +2076,10 @@ fn an_element_written_in_place_owning_redacted_text_is_refused() {
     assert!(r.glyphs > 0 && !bluefin_survives(&doc), "{r:?}");
 }
 
-/// #3285 review: an element whose inherited page can't be found (more ancestors than the lookup
-/// follows) isn't taken for one with no page: applying is refused. Within the limit the page is
-/// found and the text goes.
+/// #3285 review: an element's inherited page is found through every ancestor (item 76: past 256 the
+/// lookup gave up and applying was refused), and the text goes.
 #[test]
-fn an_element_whose_inherited_page_is_out_of_reach_is_refused() {
+fn an_element_finds_its_inherited_page_through_every_ancestor() {
     let objs = |depth: u32| -> Vec<Vec<u8>> {
         let mut objs: Vec<Vec<u8>> = vec![
             b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /MarkInfo << /Marked true >> >>".to_vec(),
@@ -2100,13 +2099,12 @@ fn an_element_whose_inherited_page_is_out_of_reach_is_refused() {
         }
         objs
     };
-    let mut doc = pdf(objs(300));
-    mark(&mut doc, 0, &[[10.0, 140.0, 290.0, 170.0]], "");
-    assert!(matches!(apply(&mut doc, None), Err(RedactError::Tags)));
-    let mut doc = pdf(objs(100));
-    mark(&mut doc, 0, &[[10.0, 140.0, 290.0, 170.0]], "");
-    apply(&mut doc, None).unwrap();
-    assert!(!bluefin_survives(&doc));
+    for depth in [100, 300] {
+        let mut doc = pdf(objs(depth));
+        mark(&mut doc, 0, &[[10.0, 140.0, 290.0, 170.0]], "");
+        apply(&mut doc, None).unwrap();
+        assert!(!bluefin_survives(&doc), "{depth} ancestors");
+    }
 }
 
 /// Issue #1325: removing comments keeps the annotations that are not comments: the multimedia
@@ -3406,15 +3404,15 @@ fn a_resource_named_like_an_owned_entry_is_kept() {
     assert!(!page.dict.contains(b"AF"));
 }
 
-/// Owners written in place deeper than the sweep follows are refused, not skipped.
+/// Owners written in place deep inside an object are swept too (item 76: past 64 levels the removal was refused).
 #[test]
-fn owners_nested_too_deeply_are_refused() {
+fn owners_nested_deeply_are_swept() {
     use crate::sanitize::{Hidden, remove_hidden};
     let nested = format!("{}<< /AA << /O << /S /JavaScript /JS (LEAK_DEEP) >> >> >>{}", "[".repeat(100), "]".repeat(100));
     let mut doc = one_page(b"BT ET", "", vec![format!("<< /Deep {nested} >>").into_bytes()]);
     doc.update_dict(ObjRef::new(3, 0), |d| d.set(b"PieceInfo".to_vec(), Object::Ref(ObjRef::new(7, 0)))).unwrap();
-    let out = remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]);
-    assert!(matches!(out, Err(RedactError::TooDeep)), "{out:?}");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    assert_no_secret(&doc, b"LEAK_DEEP");
 }
 
 /// A name tree node that lists the same kid more times than the node budget: each repeat costs a

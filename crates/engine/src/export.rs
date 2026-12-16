@@ -23,7 +23,7 @@ const IMAGE_MEMORY: f64 = 1024.0 * 1024.0 * 1024.0;
 
 /// Page `page` drawn at `dpi` and encoded as `format`, saying it was drawn at `used` dpi.
 fn draw_image(renderer: &mut PageRenderer, page: usize, dpi: f64, format: ImageFormat, used: f64) -> Result<Vec<u8>, String> {
-    let r = renderer.render(RenderRequest { page, scale: (dpi.clamp(18.0, 1200.0) / 72.0) as f32, ..Default::default() });
+    let r = renderer.render(RenderRequest { page, scale: (dpi / 72.0) as f32, ..Default::default() });
     if let Some(e) = r.error {
         return Err(format!("page {}: {e}", page + 1));
     }
@@ -117,7 +117,6 @@ impl Exporter {
     /// The resolution page `page` is actually exported at when asked for `dpi`: lower than asked
     /// when the page is too large for the renderer's size limits at that resolution.
     pub fn dpi_used(&self, page: usize, dpi: f64) -> f64 {
-        let dpi = dpi.clamp(18.0, 1200.0);
         match self.sizes.get(page) {
             Some(&(w, h)) => f64::from(pdfcraft_render::effective_scale(w, h, (dpi / 72.0) as f32)) * 72.0,
             None => dpi,

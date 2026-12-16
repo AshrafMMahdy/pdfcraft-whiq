@@ -129,7 +129,10 @@ fn finite(point: [f64; 2]) -> bool {
     point.into_iter().all(f64::is_finite)
 }
 
+/// Item 76: the snap geometry shares the memory budget; this binary sets one worth the 20,000 segments (64 bytes each) the checks
+/// below bound it by.
 fn geometry_of(content: &[u8]) -> Geometry {
+    pdfcraft_cos::memory::set_budget((MAX_GEOMETRY_SEGMENTS * 64) as u64);
     let doc = Document::open(Arc::new(one_page_pdf(content))).unwrap();
     snap::geometry(&doc, 0).unwrap()
 }

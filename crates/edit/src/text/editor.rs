@@ -17,14 +17,16 @@ pub fn text_editor_fonts(doc: &Document, page: usize) -> Result<Vec<TextEditorFo
     let p = page_dict(doc, page)?;
     let resources = p.dict.get(b"Resources").and_then(|o| doc.dict(o)).unwrap_or_default();
     let fonts = resources.get(b"Font").and_then(|o| doc.dict(o)).unwrap_or_default();
-    let mut budget = 32_usize << 20;
+    // The fonts held for the editor share this process's memory budget (item 76: 32 MiB and 128 fonts, silently).
+    let mut budget = pdfcraft_cos::memory::budget_bytes();
     // Every program decoded counts, usable or not, so aliases of one program can't repeat the work.
-    let mut decode = DecodeBudget::new(2 * budget, 0);
+    let mut decode = DecodeBudget::new(budget.saturating_mul(2), 0);
     let mut result = Vec::new();
-    for (name, font) in fonts.iter().take(128) {
+    for (name, font) in fonts.iter() {
         let Some(font) = doc.dict(font) else { continue };
         let Some(bytes) = pdfcraft_fonts::pdf::embedded_sfnt_within(doc, &font, &mut decode) else { continue };
         if bytes.len() > budget {
+            past_budget();
             continue;
         }
         budget -= bytes.len();
@@ -39,7 +41,11 @@ pub fn text_editor_fonts(doc: &Document, page: usize) -> Result<Vec<TextEditorFo
     let source_faces: Vec<_> = result.iter().map(|p| p.face.clone()).collect();
     for face in source_faces {
         for full in pdfcraft_fonts::embedding::matching_faces(&face) {
-            if full.bytes.len() > budget || result.iter().any(|p| p.resource == format!("PCApproved{}", full.name())) {
+            if result.iter().any(|p| p.resource == format!("PCApproved{}", full.name())) {
+                continue;
+            }
+            if full.bytes.len() > budget {
+                past_budget();
                 continue;
             }
             budget -= full.bytes.len();
@@ -143,4 +149,15 @@ pub(crate) fn layout_draft(
     let overflow = rect
         .is_some_and(|r| r[0] < source.rect[0] - 0.5 || r[1] < source.rect[1] - 0.5 || r[2] > source.rect[2] + 0.5 || r[3] > source.rect[3] + 0.5);
     Ok(TextEditLayout { source_rect: source.rect, draft_rect: rect, overflow })
+}
+
+/// Says that a font was not offered for editing because the fonts already held reached the memory budget.
+fn past_budget() {
+    pdfcraft_geom::limits::hit("edit.editor_fonts", || {
+        format!(
+            "some of the page's fonts were not offered for editing: together they are past this process's {} memory budget ({})",
+            pdfcraft_cos::memory::mb(pdfcraft_cos::memory::budget()),
+            pdfcraft_cos::memory::budget_source()
+        )
+    });
 }

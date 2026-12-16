@@ -24,6 +24,8 @@ pub(crate) struct Scan {
     pub incomplete: BTreeSet<usize>,
 }
 
+// AGREED LIMIT (owner, 2026-11-28): 12 levels of Form artwork read by the accessibility check — a deeper Form leaves its page reported
+// as incompletely checked — why: item 26 rule 5 (classified in item 76) — necessary because each level is a recursion frame.
 const MAX_FORM_DEPTH: usize = 12;
 
 impl Scan {
@@ -104,7 +106,12 @@ impl Walk<'_> {
                             self.scan.has_images = true;
                             untagged += usize::from(!inside);
                         }
-                        Some(b"Form") if depth < MAX_FORM_DEPTH && !self.forms.contains(&r) => {
+                        // Too deep to read: the page is said to be checked incompletely, as a budget overrun is (it was skipped
+                        // without a word).
+                        Some(b"Form") if depth >= MAX_FORM_DEPTH && !self.forms.contains(&r) => {
+                            self.scan.incomplete.insert(self.page);
+                        }
+                        Some(b"Form") if !self.forms.contains(&r) => {
                             if !self.budget.enter_form() {
                                 self.scan.incomplete.insert(self.page);
                                 continue;
@@ -144,21 +151,16 @@ fn catalog(doc: &Document) -> Dict {
     doc.root().and_then(|r| doc.get(r).as_dict().cloned()).unwrap_or_default()
 }
 
-/// The most references one value may be written through. A chain is unusual but legal, and the
-/// render inspector follows them (lopdf's `dereference` has a limit of its own), so the two
-/// readers of a flag must agree about one.
-const MAX_REFERENCE_CHAIN: usize = 32;
-
 /// The value a chain of indirect references ends at. [`Document::resolve`] follows one reference,
 /// and an indirect object's value may itself be a reference (ISO 32000-2 §7.3.10): `/Marked
 /// 8 0 R` with object 8 holding `9 0 R` holding `true` is a tagged document, which this rule read
-/// as untagged while `doc_info` read it as tagged. Bounded and cycle-safe, since a damaged file
-/// can point a reference at itself; a chain longer than that, or one that loops, is no value.
+/// as untagged while `doc_info` read it as tagged. Any length, as the render inspector reads it (item 76: past 32 references it was
+/// no value, while the inspector followed 128); a chain that loops is no value.
 fn resolved(doc: &Document, o: &Object) -> std::sync::Arc<Object> {
     let mut seen: HashSet<ObjRef> = HashSet::new();
     let mut value = doc.resolve(o);
     while let Object::Ref(r) = &*value {
-        if seen.len() >= MAX_REFERENCE_CHAIN || !seen.insert(*r) {
+        if !seen.insert(*r) {
             return std::sync::Arc::new(Object::Null);
         }
         value = doc.get(*r);

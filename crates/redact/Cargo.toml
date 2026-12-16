@@ -10,6 +10,8 @@ workspace = true
 
 [dependencies]
 pdfcraft-cos = { workspace = true }
+# WHIQ (item 26 rule 5): a bound hit while redacting is said in the answer.
+pdfcraft-geom = { workspace = true }
 pdfcraft-content = { workspace = true }
 pdfcraft-fonts = { workspace = true }
 pdfcraft-model = { workspace = true }

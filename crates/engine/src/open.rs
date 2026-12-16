@@ -144,10 +144,10 @@ impl Session {
                     Ok(names) => match rebase(&work) {
                         Ok((b, mut i, c)) => {
                             // The fields were rewritten from the XFA data: say so, and which.
-                            let shown: Vec<&str> = names.iter().take(5).map(String::as_str).collect();
-                            let more = if names.len() > shown.len() { format!(" and {} more", names.len() - shown.len()) } else { String::new() };
+                            // (every name: item 76, it named 5 and "N more" with no way to the rest)
+                            let shown: Vec<&str> = names.iter().map(String::as_str).collect();
                             i.warnings.push(format!(
-                                "{} form field value{} were taken from this form's XFA data (filled in by another viewer): {}{more}",
+                                "{} form field value{} were taken from this form's XFA data (filled in by another viewer): {}",
                                 names.len(),
                                 if names.len() == 1 { "" } else { "s" },
                                 shown.join(", ")

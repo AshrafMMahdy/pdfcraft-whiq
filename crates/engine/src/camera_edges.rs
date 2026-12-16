@@ -13,6 +13,9 @@ use pdfcraft_geom::perspective::{Point, order_quad};
 /// The working size: the long side of the shrunken picture, in pixels.
 const WORK: usize = 400;
 /// The most lines tried (strongest first).
+// AGREED LIMIT (owner, 2026-11-28): the 24 strongest straight lines of a photographed page tried as its edges — past them the edges are
+// "not found" and the page is kept as photographed — why: item 26 rule 5 (classified in item 76) — necessary because every set of four
+// lines is tried as the page's sides, so the work grows with the fourth power of the lines.
 const MAX_LINES: usize = 24;
 /// A side counts when at least this share of it lies on a matching edge.
 const MIN_SUPPORT: f64 = 0.55;

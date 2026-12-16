@@ -4,7 +4,7 @@ use super::paths::{child, read_input, write_atomic};
 use super::{Arc, Automation, BlockKey, DocId, Document, Edit, Path, PathBuf, TextBlock, Value, comments, file_access, json};
 
 /// How far a watermark may be moved from the page centre, in points (a page is at most 14,400).
-// AGREED LIMIT (owner, 2026-11-28): WATERMARK_MAX_OFFSET = 20_000.0 (clamp); scale … unwrap_or(1.0).clamp(0.01, 1.0); opacity … unwrap_or(1.0); font_size … unwrap_or(0.0) — watermark: scale 0.01–1 and offsets ±20,000 pt (refused outside them); opacity 1 and the page-fitted font size by default — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D31]
+// AGREED LIMIT (owner, 2026-11-28): WATERMARK_MAX_OFFSET = 20_000.0; scale 0.01–1; opacity … unwrap_or(1.0); font_size … unwrap_or(0.0) — watermark: scale 0.01–1 and offsets ±20,000 pt (refused outside them); opacity 1 and the page-fitted font size by default — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D31]
 const WATERMARK_MAX_OFFSET: f64 = 20_000.0;
 
 /// Bookmarks in one page of the bookmark list, by default and at most.
@@ -41,16 +41,11 @@ impl Automation {
         self.session.get(DocId(id)).ok_or_else(|| ToolError::Failed(format!("no open document with id {id} (see doc_list)")))
     }
 
-    /// Most pages whose paragraph listing is remembered.
-    const MAX_LISTINGS: usize = 256;
-
     /// Remember the paragraphs `text_paragraphs` just listed for `page`, so their numbers can be
     /// resolved against that listing.
+    /// WHIQ (item 76): every page's listing is kept while its document is open (past 256 pages every listing was dropped, and every
+    /// paragraph number refused until its page was listed again).
     pub(crate) fn record_listing(&mut self, doc: DocId, page: usize, blocks: &[TextBlock]) {
-        if self.listed.len() >= Self::MAX_LISTINGS && !self.listed.contains_key(&(doc, page)) {
-            self.evicted.extend(self.listed.keys().map(|(d, _)| *d));
-            self.listed.clear();
-        }
         self.listed.insert((doc, page), blocks.iter().map(BlockKey::of).collect());
     }
 
@@ -59,16 +54,9 @@ impl Automation {
     /// After `text_paragraphs` a number names the paragraph that listing showed, wherever it is
     /// now. Without a listing it is a position in `blocks`. A paragraph an edit merged into a
     /// neighbour (or changed) is refused: the number would otherwise rewrite another paragraph
-    /// and lose its text (#2516). So is any number on a page of a document whose listings were
-    /// dropped at the cap, until the page is listed again.
+    /// and lose its text (#2516).
     pub(crate) fn paragraph_index(&self, doc: DocId, page: usize, k: i64, blocks: &[TextBlock]) -> Result<usize> {
         let keys = self.listed.get(&(doc, page));
-        if keys.is_none() && self.evicted.contains(&doc) {
-            return Err(ToolError::InvalidArgs(format!(
-                "page {} has no paragraph listing any more: too many pages were listed and the oldest listings were dropped. List the page again with text_paragraphs",
-                page + 1
-            )));
-        }
         let n = keys.map_or(blocks.len(), Vec::len);
         let i = usize::try_from(k)
             .ok()
@@ -121,7 +109,6 @@ impl Automation {
         self.renderers.remove(&id);
         self.texts.remove(&id);
         self.listed.retain(|(d, _), _| *d != id);
-        self.evicted.remove(&id);
         Ok(json!({ "closed": id.0 }))
     }
 
@@ -221,7 +208,7 @@ impl Automation {
         }
         match a.get("magnification") {
             None => {}
-            // AGREED LIMIT (owner, 2026-11-28): magnification clamp(1.0, 6400.0); optimise target_ppi/above_ppi clamp(9.0, 2400.0); JPEG quality … unwrap_or(60).clamp(1, 100); image extraction dpi … unwrap_or(150.0), quality … unwrap_or(85).clamp(1, 100); min_size … max(0) — view magnification 1–6,400 %, optimise ppi 9–2,400, JPEG quality 1–100 (refused outside them); image extraction 150 dpi and quality 85 by default — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D32]
+            // AGREED LIMIT (owner, 2026-11-28): magnification 1–6,400 %; optimise target_ppi/above_ppi 9–2,400; JPEG quality 1–100 (60 by default); image extraction dpi … unwrap_or(150.0), quality … unwrap_or(85).clamp(1, 100); min_size … max(0) — view magnification 1–6,400 %, optimise ppi 9–2,400, JPEG quality 1–100 (refused outside them); image extraction 150 dpi and quality 85 by default — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D32]
             // (item 26 rule 1: a magnification outside 1–6,400 % is refused, not held to it)
             Some(Value::Number(p)) => {
                 let p = p.as_f64().unwrap_or(f64::NAN);
@@ -601,8 +588,12 @@ impl Automation {
             let skipped: Vec<Value> = out.skipped.iter().map(|(p, r, why)| json!({ "page": p + 1, "object": r.num, "reason": why })).collect();
             return Ok(json!({ "count": files.len(), "files": files, "skipped": skipped }));
         }
-        // (item 26 rule 1: a dpi outside the 18–1,200 the exporter draws at is refused; above 1,200 it was drawn at 1,200 without a word)
-        let dpi = a.opt_num_in("dpi", 18.0, 1200.0)?.unwrap_or(150.0);
+        // (item 76: any resolution above 0 — it was 18 to 1,200; Acrobat offers up to 2,400 ppi, bounded by the page's pixels; a page
+        // past the renderer's agreed 8,192 pixels a side or 64 million pixels is drawn at less, and `dpi_used` says at what)
+        let dpi = a.opt_num("dpi")?.unwrap_or(150.0);
+        if !dpi.is_finite() || dpi <= 0.0 {
+            return Err(ToolError::InvalidArgs(format!("dpi {dpi} is not a resolution: send one above 0 (150 when left out)")));
+        }
         let quality = a.opt_int_in("quality", 1, 100)?.unwrap_or(85) as u8;
         let format = match a.opt_str("format")?.unwrap_or("png") {
             "png" => pdfcraft_engine::export::ImageFormat::Png,

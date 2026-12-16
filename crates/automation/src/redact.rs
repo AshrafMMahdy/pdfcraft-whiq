@@ -150,7 +150,7 @@ impl Automation {
                         pdfcraft_engine::REDACT_MAX_WORD_CHARS
                     )));
                 }
-                let list = redact_word_list(&raw.join("\n"));
+                let list = redact_word_list(&raw.join("\n")).map_err(ToolError::InvalidArgs)?;
                 if list.is_empty() {
                     return Err(ToolError::InvalidArgs("words must hold at least one non-empty word or phrase".into()));
                 }

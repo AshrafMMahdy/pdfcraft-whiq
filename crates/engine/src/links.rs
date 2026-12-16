@@ -243,9 +243,6 @@ pub fn read_remote_document(path: &Path) -> Result<Vec<u8>, RemoteDocumentPathEr
 /// prefixes, so `attachments` is refused too.
 const MAIL_FILE_PARAMETERS: &[&str] = &["attach", "insert"];
 
-/// How many layers of percent-encoding are looked through. Email apps decode once at most.
-const MAIL_DECODE_LAYERS: usize = 8;
-
 /// Refuse an email address (what follows `mailto:`) that asks for a local file. A document can't
 /// need this, and a drafted message carrying the user's files is one click from being sent.
 ///
@@ -261,8 +258,10 @@ const MAIL_DECODE_LAYERS: usize = 8;
 /// The address is refused, not stripped of the parameter: PdfCraft never rewrites what a document
 /// asks to open, and a stripped address could still be read differently by some email app.
 fn check_mail_parameters(rest: &str) -> Result<(), BlockedLink> {
+    // every layer of percent-encoding, until decoding changes nothing (each layer that decodes is shorter, so this ends; item 76: it
+    // looked through 8, and a ninth could hide `attach`)
     let mut text = rest.to_string();
-    for _ in 0..MAIL_DECODE_LAYERS {
+    loop {
         check_mail_layer(&text)?;
         let decoded = String::from_utf8_lossy(&percent_decode(text.as_bytes())).into_owned();
         if decoded == text {
@@ -270,7 +269,6 @@ fn check_mail_parameters(rest: &str) -> Result<(), BlockedLink> {
         }
         text = decoded;
     }
-    check_mail_layer(&text)
 }
 
 /// One layer of [`check_mail_parameters`].

@@ -39,6 +39,11 @@ use value::{fixed, num_text, parse_num};
 #[cfg(test)]
 use words::word_num;
 
+// AGREED LIMIT (owner, 2026-11-28): a form script (JavaScript or FormCalc) runs within: 64 levels of nesting when parsed, 5,000,000
+// FormCalc steps, 1 MiB strings, 100,000-item lists, 1,000-link chains; JavaScript 256 KiB scripts, 64 brackets, 64 prefix operators,
+// 4,096 conditionals, 1,000,000 loop turns, recursion 256, util.printf width or precision 4,096 and 1 MiB of output, arrays read item by
+// item 1,048,576 — past one, the script stops with an error naming it — why: item 26 rule 5 (classified in item 76; the D48 family) —
+// necessary because a form's scripts are the file's own code, and a hostile one must not exhaust the memory or time of the engine.
 /// Deepest nesting the parser follows.
 const MAX_PARSE_DEPTH: usize = 64;
 /// Most statements and expressions evaluated in one run (loops included).
@@ -51,12 +56,13 @@ const MAX_LIST: usize = 100_000;
 /// the tree is as deep as the chain, and dropping or cloning it recurses.
 const MAX_CHAIN: usize = 1000;
 // The errors a run stops with when it reaches a limit (rather than a fault in the script).
-const RAN_TOO_LONG: &str = "the script ran too long";
-const TOO_DEEP: &str = "the script is nested too deeply";
+// (item 76: each names its number)
+const RAN_TOO_LONG: &str = "the script ran too long (past 5,000,000 steps)";
+const TOO_DEEP: &str = "the script is nested too deeply (more than 64 levels)";
 const CALLS_TOO_DEEP: &str = "functions are nested too deeply";
 const LOOPED_TOO_MUCH: &str = "the script looped too many times";
-const LIST_TOO_LONG: &str = "a list is too long";
-const STRING_TOO_LONG: &str = "a string is too long";
+const LIST_TOO_LONG: &str = "a list is too long (more than 100,000 items)";
+const STRING_TOO_LONG: &str = "a string is too long (more than 1 MiB)";
 
 /// Whether `e` is a limit the run reached: those stop the script even where a fault is
 /// otherwise an answer (`Exists`).

@@ -95,8 +95,6 @@ pub enum TagError {
     NotATag(ObjRef),
     #[error("a tag type must be a nonempty PDF name using letters, digits, colon, period, underscore or hyphen")]
     InvalidType,
-    #[error("tag property text is too long (maximum 65536 bytes)")]
-    TooLong,
     #[error("both tags must be distinct, reachable, direct children of the same structure parent")]
     NotSiblings,
     #[error("the parent must list each tag exactly once in its /K array")]
@@ -320,9 +318,7 @@ pub fn set_tag_property(doc: &mut Document, object: ObjRef, property: TagPropert
     };
     // ActualText may intentionally contain leading or trailing whitespace; preserve it.
     let value = value.filter(|s| !s.is_empty());
-    if value.is_some_and(|s| s.len() > 65_536) {
-        return Err(TagError::TooLong);
-    }
+    // Any length (item 76: past 65,536 bytes it was refused).
     if property == TagProperty::Type
         && !value.is_some_and(|s| s.len() <= 127 && s.as_bytes().iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-')))
     {

@@ -141,7 +141,7 @@ fn japanese_face(name: &str, serif: bool, bold: bool) -> JapaneseFace {
 
 /// Hard cap on a rendered side, to bound memory at extreme zoom levels (tiling arrives in M3.3).
 // AGREED LIMIT (owner, 2026-11-28): 8,192 pixels a side and 64,000,000 pixels a page — a page asked larger is drawn at a lower
-// resolution, and render_preview says the dpi drawn (dpi_note) — why: item 26 rule 5, "Timers, memory, and safety - agreed" —
+// resolution, and the `render` tool says the dpi drawn (dpi_note) — why: item 26 rule 5, "Timers, memory, and safety - agreed" —
 // necessary because a page's picture is held in memory whole (64 MP is about 256 MB RGBA).
 pub const MAX_SIDE: f32 = 8192.0;
 /// Hard cap on rendered pixels per page (~64 MP ≈ 256 MB RGBA).
@@ -225,6 +225,17 @@ pub struct RenderedPage {
     pub millis: u32,
 }
 
+// AGREED LIMIT (owner, 2026-11-28): the vendored renderer and parsers' guards (vendor/hayro*, vendor/lopdf; item 76 listed them in
+// docs/item26-inventory/pdfcraft-missed-2026-12-16.md) — a page's decoded content 512 MiB; forms, patterns and Type 3 glyphs 50 levels,
+// paint nesting 16, 50,000 nested paints; 4,096 saved states and 64 MiB of them; mesh shadings 2^20 triangles, 2^16 patches, 2^25 a
+// page; function samples 2^23 / 2^21, depth 64, 10,000 operators or nodes; layer expressions 32 deep; gradient subdivision 10; an image
+// drawn 2^28 px, resampled 2^20 px a side and 128 MiB; a dashed stroke 250,000 pieces; a CMYK group 2^24 px; a tiling cell 3,000 px;
+// 256 /Prev sections; page trees 256 deep; content expansion 64×; 256 operands before an operator; inline-image ends 256 and 256
+// steps; decoded data 256 MiB a stream and 1 GiB an image; CCITT 2^20 columns and 2^28 px; direct nesting 128; JBIG2 2^28 px, 2^26
+// symbol pixels, 10,000 instances a region; nested usecmap 16; lopdf's reference chains, page trees, brackets, nesting, lookups,
+// reconstruction and trailer candidates — why: item 26 rule 5 (classified in item 76) — necessary because a damaged or hostile file
+// must not exhaust the memory or time of the engine; where the library reports one (a cut page, a colour that fell back) the answer
+// says it — `page_render`, and `render` since item 76.
 /// A non-fatal condition reported while interpreting a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderWarning {
@@ -410,7 +421,7 @@ fn finish(req: RenderRequest, start: Stopwatch, r: Result<Output, (String, bool)
     }
 }
 
-fn warning_settings(settings: &InterpreterSettings, warnings: Arc<Mutex<Vec<RenderWarning>>>) -> InterpreterSettings {
+pub(crate) fn warning_settings(settings: &InterpreterSettings, warnings: Arc<Mutex<Vec<RenderWarning>>>) -> InterpreterSettings {
     let target = warnings;
     InterpreterSettings {
         warning_sink: Arc::new(move |warning| {
@@ -430,7 +441,7 @@ fn warning_settings(settings: &InterpreterSettings, warnings: Arc<Mutex<Vec<Rend
     }
 }
 
-fn take_warnings(warnings: &Mutex<Vec<RenderWarning>>) -> Vec<RenderWarning> {
+pub(crate) fn take_warnings(warnings: &Mutex<Vec<RenderWarning>>) -> Vec<RenderWarning> {
     std::mem::take(&mut *lock(warnings))
 }
 

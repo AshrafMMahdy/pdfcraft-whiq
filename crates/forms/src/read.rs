@@ -242,10 +242,7 @@ impl Iterator for PageWalk<'_> {
             let node = kid.as_ref();
             *next += 1;
             let Some(node) = node else { continue };
-            if self.seen.len() >= 1_000_000 {
-                self.pending.clear();
-                return None;
-            }
+            // (every node: item 76, the walk stopped at 1,000,000 — a node is walked once, so it ends with the file's own objects)
             if !self.seen.insert(node) {
                 continue;
             }

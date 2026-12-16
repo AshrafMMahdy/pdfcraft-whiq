@@ -7,12 +7,21 @@ use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object, Stream};
 
 use crate::{Compression, ImageSettings, MonoCompression, MonoSettings, OptimizeError, Report, Settings, Stage};
 
-/// Images with more pixels than this are left alone (memory).
-const MAX_PIXELS: u64 = 80_000_000;
+/// Bytes a pixel can take while one image is optimised: its samples (up to 4), the resampled copy (up to 4) and the encoded
+/// output (at most as large), rounded up.
+const BYTES_PER_PIXEL: u64 = 12;
 
-/// An image left as it is because it is over [`MAX_PIXELS`] is said (item 26 rule 5).
-fn pixels_hit() {
-    pdfcraft_geom::limits::hit("optimize.image_pixels", || "images over 80,000,000 pixels were left as they are by the optimiser (a memory bound)".into());
+/// Whether a `w` × `h` px image can be worked on within the memory budget (item 76: it was a fixed 80,000,000 pixels). One that
+/// can't is left as it is, and the answer says so.
+pub(crate) fn fits(w: u64, h: u64) -> bool {
+    let bytes = w.saturating_mul(h).saturating_mul(BYTES_PER_PIXEL);
+    match pdfcraft_cos::memory::fits(bytes, &format!("Optimising a {w} × {h} px image"), "that image was left as it is.") {
+        Ok(()) => true,
+        Err(why) => {
+            pdfcraft_geom::limits::hit("optimize.image_memory", || why);
+            false
+        }
+    }
 }
 
 /// The resources of a page, inherited from the page tree if the page has none.
@@ -43,9 +52,15 @@ pub(crate) fn content_bytes(doc: &Document, contents: &Object, budget: &mut Deco
 }
 
 /// Forms nested deeper than this aren't followed.
+// AGREED LIMIT (owner, 2026-11-28): 12 levels of nested Form artwork followed when the optimiser measures each image's resolution — past
+// it no image is downsampled, and the answer says so — why: item 26 rule 5 (classified in item 76) — necessary because a damaged or
+// hostile file must not exhaust the memory or time of the engine (each level is a recursion frame).
 const MAX_FORM_DEPTH: usize = 12;
 /// Walks of a form already walked once (other scale or caller) before the measurement gives up.
 /// Each form's first walk is free: their number is bounded by the file's object count.
+// AGREED LIMIT (owner, 2026-11-28): 100,000 second walks of Form artwork (drawn again at another scale) when the optimiser measures each
+// image's resolution — past it no image is downsampled, and the answer says so — why: item 26 rule 5 (classified in item 76) —
+// necessary because a damaged or hostile file must not exhaust the memory or time of the engine (forms drawing forms grow as a power).
 const MAX_REWALKS: usize = 100_000;
 
 /// State of one [`effective_resolutions`] pass.
@@ -62,8 +77,8 @@ struct Walk<'a> {
     rewalks: usize,
     /// Decoded bytes left for the page being walked.
     budget: DecodeBudget,
-    /// False once a use may have been missed (depth or work limit).
-    complete: bool,
+    /// Why a use may have been missed (a depth or work bound, a budget), once one may have been.
+    stopped: Option<&'static str>,
     out: HashMap<ObjRef, f64>,
     /// Images drawn or listed at least once where `/DefaultGray` or `/DefaultRGB` is in force, by
     /// object number: a reference with another generation reaches the same image.
@@ -91,6 +106,11 @@ struct Read {
 }
 
 impl Walk<'_> {
+    /// A use may be missed from here on, because of `why` (the first reason is kept).
+    fn stop(&mut self, why: &'static str) {
+        self.stopped.get_or_insert(why);
+    }
+
     /// Walk one content stream, recording each image's displayed resolution (pixels per inch, the
     /// smaller of the two axes) and descending into form XObjects. `holder` is the object holding
     /// `resources`. `defaults`: an enclosing stream's resources remap a device colour space.
@@ -193,7 +213,7 @@ impl Walk<'_> {
             return;
         }
         if self.path.len() >= MAX_FORM_DEPTH {
-            self.complete = false;
+            self.stop("Form artwork nests more than 12 levels deep");
             return;
         }
         let doc = self.doc;
@@ -209,17 +229,17 @@ impl Walk<'_> {
         }
         if !self.seen.insert(r) {
             if self.rewalks >= MAX_REWALKS {
-                self.complete = false;
+                self.stop("Form artwork is drawn again more than 100,000 times");
                 return;
             }
             self.rewalks += 1;
         }
         if !self.budget.enter_form() {
-            self.complete = false;
+            self.stop("a page draws more Form artwork than one page's decoding budget allows");
             return;
         }
         let Ok(data) = self.budget.decode(s) else {
-            self.complete = false;
+            self.stop("a Form's content could not be decoded within one page's decoding budget");
             return;
         };
         self.path.push(r);
@@ -258,8 +278,8 @@ pub fn effective_resolutions(doc: &Document, pages: &[ObjRef]) -> HashMap<ObjRef
 
 /// [`effective_resolutions`], the images drawn or listed where `/DefaultGray` or `/DefaultRGB` is
 /// in force, by object number (all of them when a use may have been missed), and the references
-/// followed to reach them.
-fn walk_pages(doc: &Document, pages: &[ObjRef]) -> (HashMap<ObjRef, f64>, HashSet<u32>, Read) {
+/// followed to reach them, and why a use may have been missed (then every resolution is `INFINITY`).
+fn walk_pages(doc: &Document, pages: &[ObjRef]) -> (HashMap<ObjRef, f64>, HashSet<u32>, Read, Option<&'static str>) {
     let mut walk = Walk {
         doc,
         path: Vec::new(),
@@ -267,7 +287,7 @@ fn walk_pages(doc: &Document, pages: &[ObjRef]) -> (HashMap<ObjRef, f64>, HashSe
         seen: HashSet::new(),
         rewalks: 0,
         budget: DecodeBudget::page(),
-        complete: true,
+        stopped: None,
         out: HashMap::new(),
         defaults: HashSet::new(),
         read: Read::default(),
@@ -280,18 +300,18 @@ fn walk_pages(doc: &Document, pages: &[ObjRef]) -> (HashMap<ObjRef, f64>, HashSe
         let (res, holder) = held_page_resources(doc, *p).unwrap_or_else(|| (Dict::default(), *p));
         walk.budget = DecodeBudget::page();
         let Some(data) = content_bytes(doc, contents, &mut walk.budget) else {
-            walk.complete = false;
+            walk.stop("a page's content could not be decoded within its decoding budget");
             continue;
         };
         // Content coordinates are in page units; image resolution is in physical inches.
         let unit = page.user_unit(doc);
         walk.content(&data, &res, holder, Matrix([unit, 0.0, 0.0, unit, 0.0, 0.0]), false);
     }
-    if !walk.complete {
+    if walk.stopped.is_some() {
         walk.out.values_mut().for_each(|v| *v = f64::INFINITY);
         walk.defaults.extend(walk.out.keys().map(|r| r.num));
     }
-    (walk.out, walk.defaults, walk.read)
+    (walk.out, walk.defaults, walk.read, walk.stopped)
 }
 
 /// Whether image `r` is one [`one_bit`] may make grey: eight-bit `DeviceRGB`, not in an image codec.
@@ -472,8 +492,7 @@ fn count_decoded(_n: u64) {
 /// can need ([`allowance`]).
 pub(crate) fn pixels(doc: &Document, s: &Stream, n: usize) -> Option<Vec<u8>> {
     let (w, h) = (u32::try_from(s.dict.int(b"Width")?).ok()?, u32::try_from(s.dict.int(b"Height")?).ok()?);
-    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
-        pixels_hit();
+    if w == 0 || h == 0 || !fits(u64::from(w), u64::from(h)) {
         return None;
     }
     let bytes = usize::try_from(w).ok()?.checked_mul(usize::try_from(h).ok()?)?.checked_mul(n)?;
@@ -544,6 +563,9 @@ fn color_transform(doc: &Document, s: &Stream) -> Option<Option<i64>> {
 
 /// Markers and fill bytes [`adobe_transform`] reads before the first scan, at most. Encoders
 /// write a few dozen segments.
+// AGREED LIMIT (owner, 2026-11-28): 4,096 markers and fill bytes read in a JPEG's header before its first scan — a JPEG with more is
+// left as it is by the optimiser, and the answer says so — why: item 26 rule 5 (classified in item 76) — necessary because a damaged or
+// hostile image must not make every fragment try re-read megabytes of header.
 const MAX_HEADER_STEPS: usize = 4096;
 
 /// The transform flag of a JPEG's Adobe APP14 segment (0: samples stored as they are,
@@ -591,6 +613,10 @@ fn adobe_transform(data: &[u8]) -> Option<Option<u8>> {
             }
         }
     }
+    pdfcraft_geom::limits::hit("optimize.jpeg_header", || {
+        "a JPEG image with more than 4,096 markers before its picture data was left as it is by the optimiser (a bound against damaged files)"
+            .to_string()
+    });
     None
 }
 
@@ -600,8 +626,7 @@ fn adobe_transform(data: &[u8]) -> Option<Option<u8>> {
 /// components named R, G and B, which decoders take as stored, while `ycc` says YCbCr).
 fn jpeg_samples(data: &[u8], w: usize, h: usize, n: usize, ycc: bool) -> Option<Vec<u8>> {
     use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
-    if (w.checked_mul(h)? as u64) > MAX_PIXELS {
-        pixels_hit();
+    if !fits(w as u64, h as u64) {
         return None;
     }
     let options = DecoderOptions::default().set_strict_mode(false).set_max_width(usize::from(u16::MAX)).set_max_height(usize::from(u16::MAX));
@@ -707,8 +732,7 @@ fn process(doc: &Document, s: &Stream, ppi: f64, settings: &ImageSettings, n: us
     }
     let was_dct = is_dct(s)?;
     let (w, h) = (u32::try_from(d.int(b"Width")?).ok()?, u32::try_from(d.int(b"Height")?).ok()?);
-    if w == 0 || h == 0 || (w as u64) * (h as u64) > MAX_PIXELS {
-        pixels_hit();
+    if w == 0 || h == 0 || !fits(u64::from(w), u64::from(h)) {
         return None;
     }
     let resize = settings.downsample && ppi.is_finite() && ppi > settings.above_ppi && settings.target_ppi > 0.0;
@@ -797,8 +821,7 @@ fn one_bit(doc: &Document, s: &Stream, pack: bool, defaults: bool) -> Option<(Ve
     let d = &s.dict;
     // Through u32 first, as everywhere here, so the product can't overflow.
     let (w, h) = (u32::try_from(d.int(b"Width")?).ok()?, u32::try_from(d.int(b"Height")?).ok()?);
-    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
-        pixels_hit();
+    if w == 0 || h == 0 || !fits(u64::from(w), u64::from(h)) {
         return None;
     }
     let (wu, hu) = (usize::try_from(w).ok()?, usize::try_from(h).ok()?);
@@ -1109,7 +1132,15 @@ pub(crate) fn run(
     report: &mut Report,
     progress: &mut dyn FnMut(Stage) -> bool,
 ) -> Result<(), OptimizeError> {
-    let (ppi, mut defaults, read) = walk_pages(doc, pages);
+    let (ppi, mut defaults, read, stopped) = walk_pages(doc, pages);
+    if let Some(why) = stopped
+        && (settings.color.downsample || settings.gray.downsample || settings.mono.downsample)
+        && !ppi.is_empty()
+    {
+        pdfcraft_geom::limits::hit("optimize.resolution_unknown", || {
+            format!("no image was downsampled: the resolution each image is drawn at could not be measured, because {why}")
+        });
+    }
     // Black-and-white RGB becomes grey, which default colour spaces would draw otherwise: one used
     // where the walk didn't look may be drawn so.
     let packs = settings.mono.compression != MonoCompression::Retain;

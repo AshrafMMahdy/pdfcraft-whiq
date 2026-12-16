@@ -219,7 +219,7 @@ pub(crate) const COL_TOL: f64 = 4.0;
 /// more columns doesn't open. It also bounds a table's size: every row is materialized to all
 /// its columns, so a hostile page laid out as a staircase of blocks would otherwise make
 /// (blocks / 2)² cells.
-// AGREED LIMIT (owner, 2026-11-28): MAX_COLS: usize = 63; (ncols >= 3 || (ncols == 2 && run.len() >= 3)) && ncols <= MAX_COLS — read's Markdown makes a pipe table only of 3+ columns (or 2 columns of 3+ rows) and at most 63 columns; wider grids (a BOQ with many columns) come as plain lines; said in the answer's warnings when it is hit — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D1]
+// AGREED LIMIT (owner, 2026-11-28): MAX_COLS: usize = 63; (ncols >= 3 || (ncols == 2 && run.len() >= 3)) && ncols <= MAX_COLS — export_markdown's Markdown makes a pipe table only of 3+ columns (or 2 columns of 3+ rows) and at most 63 columns; wider grids (a BOQ with many columns) come as plain lines; said in the answer's warnings when it is hit — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D1]
 pub(crate) const MAX_COLS: usize = 63;
 
 /// Two blocks in a row this close (as a fraction of their font size) are one line of running

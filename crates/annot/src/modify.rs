@@ -543,8 +543,8 @@ pub fn set_style(doc: &mut Document, page: usize, index: usize, change: StyleCha
     if appearance::build(&d).is_none() {
         return Err(AnnotError::Unsupported(subtype.clone()));
     }
-    if color.is_some_and(|c| !finite(&c)) || opacity.is_some_and(|o| !o.is_finite()) || width.is_some_and(|w| !w.is_finite()) {
-        return Err(AnnotError::Invalid("invalid style".into()));
+    if color.is_some_and(|c| !finite(&c)) || opacity.is_some_and(|o| !(0.0..=1.0).contains(&o)) || width.is_some_and(|w| !w.is_finite()) {
+        return Err(AnnotError::Invalid("invalid style: colours are finite, opacity is from 0 to 1, width is finite".into()));
     }
     if let Some(ends) = &endings {
         let callout = subtype == "FreeText" && d.contains(b"CL");
@@ -568,7 +568,6 @@ pub fn set_style(doc: &mut Document, page: usize, index: usize, change: StyleCha
             }
         }
         if let Some(o) = opacity {
-            let o = o.clamp(0.0, 1.0);
             if o < 1.0 {
                 d.set(b"CA".to_vec(), Object::Real(o));
             } else {

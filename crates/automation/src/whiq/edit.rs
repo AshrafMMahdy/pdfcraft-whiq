@@ -655,7 +655,7 @@ fn run_tool(e: &mut Engine, id: u64, tool: &str, mut args: Map<String, Value>, c
         let mut names: Vec<&str> = NAMED.iter().map(|(n, ..)| *n).collect();
         names.extend(crate::tools::tools().iter().map(|d| d.name));
         return Err(WhiqError::new(code::NOT_FOUND, format!("unknown command `{tool}`"), "list_commands names every command")
-            .with("closest", json!(closest(tool, names, 5))));
+            .with("closest", json!(closest(tool, names, super::contract::CLOSEST))));
     };
     let props = def.input_schema.get("properties").and_then(Value::as_object).cloned();
     if props.as_ref().is_some_and(|p| p.contains_key("doc")) {

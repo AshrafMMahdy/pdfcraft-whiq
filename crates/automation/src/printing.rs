@@ -194,8 +194,9 @@ impl Automation {
         // `grayscale` is also asked for.
         let raster = if a.opt_bool("as_image")?.unwrap_or(false) {
             let dpi = a.opt_num("dpi")?.unwrap_or(300.0);
-            if !(72.0..=600.0).contains(&dpi) {
-                return Err(bad("dpi must be between 72 and 600"));
+            // (item 76: any resolution above 0 — it was 72 to 600; a page past the renderer's agreed pixel bound prints at less, said)
+            if !dpi.is_finite() || dpi <= 0.0 {
+                return Err(bad("dpi must be above 0 (300 when left out)"));
             }
             Some(print::Raster { dpi, grayscale: a.opt_bool("grayscale")?.unwrap_or(false) })
         } else {

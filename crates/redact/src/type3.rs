@@ -7,8 +7,10 @@ use pdfcraft_cos::{CosError, Dict, Document, ObjRef, Object};
 
 use crate::{RedactError, page_streams};
 
+// AGREED LIMIT (owner, 2026-11-28): 64 levels of Type 3 glyphs and Forms drawing each other, followed when a redaction looks for the
+// glyphs it touches — deeper, the redaction is refused, naming it — why: item 26 rule 5 (classified in item 76) — necessary because each
+// level is a recursion frame, and a redaction must never pass content it could not inspect.
 const MAX_DEPTH: usize = 64;
-const MAX_HOLDERS: usize = 1_000_000;
 
 fn res_dict(doc: &Document, res: &Dict, key: &[u8]) -> Dict {
     res.get(key).and_then(|o| doc.resolve(o).as_dict().cloned()).unwrap_or_default()
@@ -230,7 +232,11 @@ fn scan_content_stream(
     depth: usize,
 ) -> Result<(), CosError> {
     if depth > MAX_DEPTH {
-        return Err(CosError::Syntax { offset: 0, detail: "redaction exceeded max depth inspecting Type 3 font content".into() });
+        return Err(CosError::Syntax {
+            offset: 0,
+            detail: "Type 3 glyphs and Forms draw each other more than 64 levels deep (a damaged file), so the redaction could not inspect them"
+                .into(),
+        });
     }
     let joined = Pieces::join(content);
     let parsed = joined.parse();
@@ -413,7 +419,8 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
     let mut seen = HashSet::new();
     let mut stack: Vec<(ObjRef, Option<usize>)> = vec![(top, None)];
     while let Some((node, mut holder)) = stack.pop() {
-        if !seen.insert(node) || seen.len() > MAX_HOLDERS {
+        // Every node, however many (item 76: past 1,000,000 the rest were skipped); `seen` stops a loop.
+        if !seen.insert(node) {
             continue;
         }
         let obj = doc.get(node);
@@ -510,9 +517,6 @@ fn reachable_form_holders(doc: &Document, holders: &[(ObjRef, Vec<ObjRef>)]) -> 
             let Some(reference) = value.as_ref() else { continue };
             if !seen_forms.insert(reference) {
                 continue;
-            }
-            if seen_forms.len() > MAX_HOLDERS {
-                return Err(CosError::Syntax { offset: 0, detail: "redaction exceeded max depth inspecting form resources".into() });
             }
             let object = doc.get(reference);
             let Object::Stream(form) = &*object else { continue };

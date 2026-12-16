@@ -59,7 +59,11 @@ fn style(a: &Args, t: &mut AddedText) -> Result<()> {
     }
     if let Some(aligns) = opt_aligns(a)? {
         let count = pdfcraft_engine::paragraph_align::count(&t.text);
-        t.aligns = pdfcraft_engine::paragraph_align::tidy(aligns.into_iter().take(count).collect(), t.align);
+        // (item 76: refused in words — the entries past the box's paragraphs were dropped without a word)
+        if aligns.len() > count {
+            return Err(bad(format!("aligns has {} entries but the text box has {count} paragraph(s): send one entry a paragraph", aligns.len())));
+        }
+        t.aligns = pdfcraft_engine::paragraph_align::tidy(aligns, t.align);
     }
     if let Some(c) = a.opt_num("char_spacing")? {
         if !(-ADDED_CHAR_SPACING_LIMIT..=ADDED_CHAR_SPACING_LIMIT).contains(&c) {

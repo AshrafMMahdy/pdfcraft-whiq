@@ -181,16 +181,11 @@ pub fn document_scripts_named(doc: &Document) -> Vec<(String, String)> {
     // or among its own kids, must not multiply the work.
     let mut stack = vec![tree];
     let mut seen: HashSet<ObjRef> = HashSet::new();
-    let mut visited = 0;
     while let Some(raw) = stack.pop() {
         if let Object::Ref(r) = raw
             && !seen.insert(r)
         {
             continue;
-        }
-        visited += 1;
-        if visited > 10_000 {
-            break;
         }
         let node = doc.resolve(&raw);
         let Some(d) = node.as_dict() else { continue };

@@ -12,6 +12,12 @@ use std::collections::{BTreeSet, HashMap};
 
 use pdfcraft_cos::Document;
 
+/// Notes for the agent's answer when a bound is hit (English, as every engine note is; not the report's prose, which is translated).
+mod notes {
+    pub(crate) const TABLE_SPAN_PAST_BOUND: &str =
+        "a table cell spans more than 10,000 columns or rows (a damaged tag); the table checks counted it as 10,000";
+}
+
 mod alt;
 mod autotag;
 mod autotag_fields;

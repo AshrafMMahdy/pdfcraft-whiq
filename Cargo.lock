@@ -4386,6 +4386,7 @@ dependencies = [
  "pdfcraft-cos",
  "pdfcraft-filters",
  "pdfcraft-fonts",
+ "pdfcraft-geom",
  "pdfcraft-model",
  "pdfcraft-xfa",
  "png 0.18.1",
@@ -4416,6 +4417,7 @@ dependencies = [
  "pdfcraft-content",
  "pdfcraft-cos",
  "pdfcraft-fonts",
+ "pdfcraft-geom",
  "pdfcraft-model",
  "sha2 0.11.1",
  "thiserror 2.0.21",
@@ -4503,6 +4505,7 @@ dependencies = [
  "pdfcraft-content",
  "pdfcraft-cos",
  "pdfcraft-fonts",
+ "pdfcraft-geom",
  "pdfcraft-model",
  "proptest",
  "thiserror 2.0.21",
@@ -4538,6 +4541,7 @@ name = "pdfcraft-model"
 version = "0.15.0"
 dependencies = [
  "pdfcraft-cos",
+ "pdfcraft-geom",
 ]
 
 [[package]]
@@ -4632,6 +4636,7 @@ dependencies = [
  "pdfcraft-filters",
  "pdfcraft-fonts",
  "pdfcraft-forms",
+ "pdfcraft-geom",
  "pdfcraft-model",
  "pdfcraft-testkit",
  "pdfcraft-xfa",
@@ -4653,6 +4658,7 @@ dependencies = [
  "lopdf",
  "pdfcraft-cos",
  "pdfcraft-fonts",
+ "pdfcraft-geom",
  "serde",
  "skrifa 0.44.0",
  "thiserror 2.0.21",

@@ -7,6 +7,9 @@ use pdfcraft_cos::{Dict, Document};
 use crate::{EditError, Rgb};
 
 /// How deep `q` may nest while looking for the background (deeper saves are not tracked).
+// AGREED LIMIT (owner, 2026-11-28): 64 nested saves (`q`) and 64 clipping rectangles tracked while looking for the colour behind text —
+// past them the background counts as unknown, never guessed — why: item 26 rule 5 (classified in item 76) — necessary because each save
+// copies the clip, so a hostile stream would grow memory as their product; PDF's own nesting limit is 28 (ISO 32000-1 Annex C).
 const MAX_SAVES: usize = 64;
 
 /// How many clipping rectangles are kept; past that the clip counts as unknown.

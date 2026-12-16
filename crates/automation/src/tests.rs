@@ -118,7 +118,7 @@ fn search_keeps_matches_around_failed_pages_and_continuations() {
 }
 
 #[test]
-fn search_bounds_warning_volume_and_does_not_reach_distant_failures() {
+fn search_lists_every_warning_and_does_not_reach_distant_failures() {
     let mut a = Automation::new();
     let id = search_document(&mut a, 200);
     let first = a
@@ -140,10 +140,10 @@ fn search_bounds_warning_volume_and_does_not_reach_distant_failures() {
     assert_eq!(failures["complete"], false);
     assert!(failures.get("next").is_none());
     assert_eq!(failures["warning_count"], 200);
-    assert_eq!(failures["warnings_truncated"], true);
+    // WHIQ (item 76): every failed page, its error whole (it was the first 100, cut at 1,024 bytes)
     let warnings = failures["warnings"].as_array().unwrap();
-    assert_eq!(warnings.len(), FIND_MAX_WARNINGS);
-    assert!(warnings.iter().all(|w| w["error"].as_str().unwrap().len() <= FIND_MAX_WARNING_BYTES && w["error_truncated"] == true));
+    assert_eq!(warnings.len(), 200);
+    assert!(warnings.iter().all(|w| w["error"].as_str().unwrap().chars().count() == 2000));
 }
 
 #[test]

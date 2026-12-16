@@ -512,8 +512,9 @@ impl Automation {
             return Err(ToolError::InvalidArgs("font_size is only for type text or date".into()));
         }
         let size = requested_size.unwrap_or(10.0);
-        if !(4.0..=300.0).contains(&size) {
-            return Err(ToolError::InvalidArgs("font_size must be 4–300 pt".into()));
+        // (item 76: any size above 0 — it was 4 to 300 points; Acrobat documents no bound)
+        if !size.is_finite() || size <= 0.0 {
+            return Err(ToolError::InvalidArgs(format!("font_size {size} is not a size: send one above 0 pt (10 when left out)")));
         }
         if let Some(path) = a.opt_str("path")? {
             if !matches!(kind, "signature" | "initials") || a.opt_str("text")?.is_some() {
@@ -646,7 +647,8 @@ impl Automation {
         if let Some(text) = a.opt_str("contents")? {
             edits.push(Edit::SetAnnotationContents { page, index, text: text.to_string() });
         }
-        let (color, opacity, width) = (a.color("color")?, a.opt_num("opacity")?, a.opt_num("width")?);
+        // Opacity 0–1, refused outside it, as comment_add (D33; item 76: restyling clamped it without a word).
+        let (color, opacity, width) = (a.color("color")?, a.opt_num_in("opacity", 0.0, 1.0)?, a.opt_num("width")?);
         if color.is_some() || opacity.is_some() || width.is_some() {
             edits.push(Edit::StyleAnnotation { page, index, color, opacity, width, endings: None });
         }
@@ -655,8 +657,8 @@ impl Automation {
             edits.push(Edit::FillAnnotation { page, index, fill });
         }
         if let Some(size) = a.opt_num("font_size")? {
-            if !(1.0..=400.0).contains(&size) {
-                return Err(ToolError::InvalidArgs("font_size must be 1–400 pt".into()));
+            if !size.is_finite() || size <= 0.0 {
+                return Err(ToolError::InvalidArgs(format!("font_size {size} is not a size: send one above 0 pt")));
             }
             edits.push(Edit::FontSizeAnnotation { page, index, size });
         }

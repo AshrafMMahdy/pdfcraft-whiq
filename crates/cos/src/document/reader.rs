@@ -38,7 +38,9 @@ impl Document {
         let mut visited = HashSet::new();
         let mut next = Some(first);
         while let Some(off) = next.take() {
-            if !visited.insert(off) || visited.len() > 10_000 {
+            // Every section of the chain, however many (item 76: past 10,000 the rest were dropped and logged as a loop). Each is at
+            // its own offset in the file, so the chain ends; `visited` stops a real loop.
+            if !visited.insert(off) {
                 log.push(format!("cross-reference chain loops at offset {off}; stopped"));
                 break;
             }
@@ -148,8 +150,11 @@ impl Document {
                 let (Ok(Object::Int(start)), Ok(Object::Int(count))) = (lx.object(), lx.object()) else {
                     return Err(CosError::Syntax { offset: lx.pos, detail: "bad xref subsection header".into() });
                 };
-                if !valid_xref_range(start, count) || count > 10_000_000 {
+                if !valid_xref_range(start, count) {
                     return Err(CosError::Syntax { offset: lx.pos, detail: "invalid xref object range".into() });
+                }
+                if count > MAX_XREF_OBJECTS as i64 {
+                    return Err(CosError::Syntax { offset: lx.pos, detail: too_many_objects(count) });
                 }
                 let shifted = subsection_start(data, self.header_offset, lx.pos, start, count);
                 renumbered |= shifted != start;
@@ -345,7 +350,9 @@ impl Document {
         let (mut hybrid_rows, mut noted) = (0usize, HashSet::new());
         let mut next = Some(first);
         while let Some(off) = next.take() {
-            if !visited.insert(off) || visited.len() > 10_000 {
+            // Every section of the chain, however many (item 76: past 10,000 the rest were dropped and logged as a loop). Each is at
+            // its own offset in the file, so the chain ends; `visited` stops a real loop.
+            if !visited.insert(off) {
                 log.push(format!("cross-reference chain loops at offset {off}; stopped"));
                 break;
             }
@@ -454,8 +461,11 @@ impl Document {
                 let (Ok(Object::Int(start)), Ok(Object::Int(count))) = (lx.object(), lx.object()) else {
                     return Err(CosError::Syntax { offset: lx.pos, detail: "bad xref subsection header".into() });
                 };
-                if !valid_xref_range(start, count) || count > 10_000_000 {
+                if !valid_xref_range(start, count) {
                     return Err(CosError::Syntax { offset: lx.pos, detail: "invalid xref object range".into() });
+                }
+                if count > MAX_XREF_OBJECTS as i64 {
+                    return Err(CosError::Syntax { offset: lx.pos, detail: too_many_objects(count) });
                 }
                 let shifted = subsection_start(data, self.header_offset, lx.pos, start, count);
                 if shifted != start {
@@ -861,3 +871,8 @@ fn valid_xref_range(start: i64, count: i64) -> bool {
 /// 32000-1 Annex C): it bounds how much data a cross-reference stream can hold.
 // AGREED LIMIT (owner, 2026-11-28): MAX_XREF_OBJECTS = 8_388_607 — a cross-reference table of more than 8,388,607 objects is refused — why: item 26 rule 6, "Necessary limits - agreed" — necessary because ISO 32000 Annex C sets it. [D9]
 const MAX_XREF_OBJECTS: usize = 8_388_607;
+
+/// The words for a cross-reference subsection past [`MAX_XREF_OBJECTS`] (item 76: it was a second figure, 10,000,000, unnamed).
+fn too_many_objects(count: i64) -> String {
+    format!("a cross-reference subsection of {count} objects is past the 8,388,607 objects a PDF may have (ISO 32000-1 Annex C)")
+}

@@ -420,7 +420,7 @@ fn black_and_white_images_become_ccitt_group_4() {
 /// by default, but not one that says 8; and images of up to 80 million pixels, not one row more.
 /// The byte totals count exactly the images stored again.
 #[test]
-fn group_4_takes_images_of_one_bit_a_pixel_up_to_the_pixel_limit() {
+fn group_4_takes_images_of_one_bit_a_pixel_within_the_memory_budget() {
     let mut doc = Document::new_empty();
     let (w, h) = (1200u32, 480u32);
     let text = bilevel(w, h, false);
@@ -468,8 +468,9 @@ fn group_4_takes_images_of_one_bit_a_pixel_up_to_the_pixel_limit() {
         })
         .collect();
     page(&mut doc, &names.iter().map(String::as_str).zip(all).collect::<Vec<_>>(), &content);
-    let converted = [icc_1, spot, mask_1, at_limit];
-    let left = [icc_3, two_spots, mask_8, past_limit];
+    // Item 76: no pixel count of its own (it was 80,000,000); an image is worked on when it fits the memory budget.
+    let converted = [icc_1, spot, mask_1, at_limit, past_limit];
+    let left = [icc_3, two_spots, mask_8];
     let before = |doc: &Document, refs: &[ObjRef]| refs.iter().map(|r| stream(doc, *r).raw).collect::<Vec<_>>();
     let (old, untouched) = (before(&doc, &converted), before(&doc, &left));
     let r = optimize(&mut doc, &Settings::default()).unwrap();
