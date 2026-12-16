@@ -244,6 +244,9 @@ pub enum RenderWarning {
     /// A colour could not be computed (a colour space that cannot be read, or a Separation or
     /// DeviceN tint transform that cannot be evaluated) and was painted in a fallback colour.
     ColourFallback,
+    /// An image could not be drawn: its data could not be decoded, or it is past the renderer's
+    /// 2^28 pixels for one image (item 76, review: this was dropped without a word).
+    ImageUndrawn,
 }
 
 /// Counters for work performed by a renderer or render pool.
@@ -430,7 +433,9 @@ pub(crate) fn warning_settings(settings: &InterpreterSettings, warnings: Arc<Mut
             let warning = match warning {
                 InterpreterWarning::ContentTruncated => RenderWarning::ContentTruncated,
                 InterpreterWarning::ColorFallback => RenderWarning::ColourFallback,
-                InterpreterWarning::UnsupportedFont | InterpreterWarning::ImageDecodeFailure => return,
+                InterpreterWarning::ImageDecodeFailure => RenderWarning::ImageUndrawn,
+                // (never reported by the vendored renderer: its fonts all draw)
+                InterpreterWarning::UnsupportedFont => return,
             };
             let mut warnings = lock(&target);
             if !warnings.contains(&warning) {

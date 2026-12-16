@@ -4416,6 +4416,7 @@ dependencies = [
  "pdfcraft-annot",
  "pdfcraft-content",
  "pdfcraft-cos",
+ "pdfcraft-filters",
  "pdfcraft-fonts",
  "pdfcraft-geom",
  "pdfcraft-model",
@@ -4530,6 +4531,7 @@ dependencies = [
  "pdfcraft-annot",
  "pdfcraft-content",
  "pdfcraft-cos",
+ "pdfcraft-geom",
  "pdfcraft-model",
  "pdfcraft-testkit",
  "serde",
@@ -4609,6 +4611,7 @@ dependencies = [
  "flate2",
  "pdfcraft-content",
  "pdfcraft-cos",
+ "pdfcraft-geom",
  "pdfcraft-model",
  "roxmltree 0.21.2",
 ]

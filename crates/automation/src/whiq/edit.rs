@@ -64,7 +64,7 @@ const NAMED: &[(&str, &str, &str)] = &[
     (
         "search",
         "text_find",
-        "Find a phrase (case-insensitive, whitespace-normalised): every match in page order with its page, its text and its rectangles in points from the top-left of the displayed page. query; limit (default 500); start_page and skip from next to continue.",
+        "Find a phrase (case-insensitive, whitespace-normalised): every match in page order with its page, its text and its rectangles in points from the top-left of the displayed page. query; limit (default: every match); start_page and skip from next to continue.",
     ),
     ("attach", "attachment_add", "Attach file to the document (name, description)."),
     ("undo", "edit_undo", "Undo the last change."),

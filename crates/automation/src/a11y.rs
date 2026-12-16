@@ -108,19 +108,17 @@ fn review_decisions(value: &Value, pages: usize) -> Result<Vec<Value>> {
         .collect()
 }
 
-/// A review sidecar is a few KiB of JSON; anything larger is not one.
-const MAX_REVIEW_SIDECAR_BYTES: u64 = 1 << 20;
-
-/// Read a review sidecar without trusting its size: the path is the caller's
-/// and may name any file, so the read stops past `MAX_REVIEW_SIDECAR_BYTES` and
-/// an oversized file is refused as not being a sidecar.
+/// Read a review sidecar without trusting its size: the path is the caller's and may name any file, so a file larger than the
+/// memory budget leaves is refused before it is read (item 76, review: it was refused past 1 MiB as "not a sidecar", which a review
+/// with long notes — any length since item 76 — could pass when the tool wrote it).
 fn read_review_sidecar(path: &std::path::Path) -> Result<Vec<u8>> {
     use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(failed)?;
+    let len = file.metadata().map_err(failed)?.len();
+    pdfcraft_cos::memory::fits(len, "the accessibility review file", "name the review file this document's review wrote, or raise the memory budget")
+        .map_err(failed)?;
     let mut bytes = Vec::new();
-    std::fs::File::open(path).and_then(|file| file.take(MAX_REVIEW_SIDECAR_BYTES.saturating_add(1)).read_to_end(&mut bytes)).map_err(failed)?;
-    if bytes.len() as u64 > MAX_REVIEW_SIDECAR_BYTES {
-        return Err(failed("file is not an accessibility review sidecar"));
-    }
+    file.read_to_end(&mut bytes).map_err(failed)?;
     Ok(bytes)
 }
 

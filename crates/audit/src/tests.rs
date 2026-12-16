@@ -673,7 +673,7 @@ fn covered_text_leaves_out_the_words_beside_the_cover() {
 }
 
 /// Many covers over the same long line repeat its text in every finding: a small file must not
-/// expand into an unbounded report. Past the budget the audit fails rather than truncate.
+/// expand into an unbounded report. Past the budget (the memory budget; 64 MiB here) the audit fails rather than truncate.
 #[test]
 fn covered_text_across_findings_is_bounded() {
     let text = "X".repeat(60_000);
@@ -681,7 +681,8 @@ fn covered_text_across_findings_is_bounded() {
     for i in 0..1_200 {
         content.extend_from_slice(format!("-{i} 690 50000 20 re f\n").as_bytes());
     }
-    let result = audit_redactions(&open(one_page(&content, "")));
+    let limits = crate::Limits { covered_text: 64 << 20, ..crate::Limits::standard() };
+    let result = crate::audit(&open(one_page(&content, "")), limits);
     assert!(matches!(result, Err(crate::AuditError::TooMuchOutput)), "{:?}", result.map(|f| f.len()));
 }
 
@@ -766,7 +767,7 @@ fn withheld_covered_text_is_not_assembled() {
     const PAGE: [f64; 4] = [0.0, 0.0, 612.0, 792.0];
     let doc = open(one_page(b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n", ""));
     let lines = pdfcraft_edit::text_lines(&doc, 0).expect("text");
-    let mut budget = crate::Budget { limits: crate::Limits::DEFAULT, comparisons: 0, page_cost: 0, covered_text: 0 };
+    let mut budget = crate::Budget { limits: crate::Limits::standard(), comparisons: 0, page_cost: 0, covered_text: 0 };
     budget.start_page(&lines);
     let withheld = budget.hidden_text(&lines, false, &PAGE, |_| true).expect("within the budget");
     assert_eq!(withheld.map(|t| t.capacity()), Some(0), "a finding, with no text built for it");

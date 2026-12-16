@@ -97,7 +97,7 @@ pub fn embedded_sfnt(doc: &Document, font: &Dict) -> Option<Vec<u8>> {
 
 /// The largest embedded sfnt program read for the editor.
 // AGREED LIMIT (owner, 2026-11-28): embedded sfnt 16 MiB; CMap entries 1 << 20, ranges 1 << 16, bytes 16 MiB; ToUnicode destination 256 units; program decodes 16; CJK faces 4 MiB / 16 MiB ("left out"); signature 256 chars — fonts past these are not used (text drawn or extracted differently) — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D46]
-const MAX_SFNT: usize = 16 << 20;
+pub const MAX_SFNT: usize = 16 << 20;
 
 /// WHIQ (item 79.6): the typeface family a PDF font sets its text in, as a word processor names it ("Carlito", "Times New Roman"):
 /// the embedded program's own name (its typographic family, else its family), else the font descriptor's `/FontFamily`, else the

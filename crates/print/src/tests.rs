@@ -233,6 +233,17 @@ fn posters_tile_with_overlap() {
 /// the sheets are bounded by the memory budget, not 1,024.
 #[test]
 fn huge_posters_are_refused_in_words() {
+    // countable, but past this process's memory budget (about 1 KB a sheet; 64 MiB here, the only test of this binary that sets
+    // one): refused naming the sheets and the budget. Two pages of about 146,000 sheets each: the second passes it.
+    pdfcraft_cos::memory::set_budget(64 << 20);
+    let poster = settings(vec![0, 0], Layout::Poster { scale: 1e5, overlap: 18.0, cut_marks: true });
+    let refused = layout(&[(200.0, 300.0)], &poster);
+    pdfcraft_cos::memory::set_budget(0);
+    match refused {
+        Err(PrintError::Invalid(why)) => assert!(why.contains("poster print of") && why.contains("memory budget"), "{why}"),
+        Err(other) => panic!("{other:?}"),
+        Ok(sheets) => panic!("{} sheets were made", sheets.len()),
+    }
     for scale in [1e22, f64::MAX] {
         let poster = settings(vec![0], Layout::Poster { scale, overlap: 18.0, cut_marks: true });
         match layout(&[(200.0, 300.0)], &poster) {

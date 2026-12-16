@@ -42,13 +42,30 @@ pub fn warp(rgba: &[u8], width: u32, height: u32, quad: [Point; 4]) -> Result<Wa
     let mut ow = dist(tl, tr).max(dist(bl, br));
     let mut oh = dist(tl, bl).max(dist(tr, br));
     let k = (MAX_PIXELS / (ow * oh).max(1.0)).sqrt().min(1.0);
-    ow = (ow * k).floor().max(1.0);
-    oh = (oh * k).floor().max(1.0);
     if !(ow.is_finite() && oh.is_finite()) {
         return Err("the corners are out of range".into());
     }
+    if k < 1.0 {
+        // (said: item 76, review — the picture was made smaller without a word)
+        let (w0, h0) = (ow, oh);
+        pdfcraft_geom::limits::hit("camera.straightened_pixels", || {
+            format!(
+                "the straightened page would be {w0:.0} × {h0:.0} pixels, past the renderer's {} million a page: it was made at {:.0} × {:.0}",
+                MAX_PIXELS / 1e6,
+                (w0 * k).floor().max(1.0),
+                (h0 * k).floor().max(1.0)
+            )
+        });
+    }
+    ow = (ow * k).floor().max(1.0);
+    oh = (oh * k).floor().max(1.0);
     // Both are at least 1 and their product is at most MAX_PIXELS, so the casts are exact.
     let (ow, oh) = (ow as u32, oh as u32);
+    pdfcraft_cos::memory::fits(
+        u64::from(ow) * u64::from(oh) * 3,
+        "the straightened page",
+        "choose corners closer together, or raise the memory budget",
+    )?;
     let rect = [[0.0, 0.0], [ow as f64, 0.0], [ow as f64, oh as f64], [0.0, oh as f64]];
     let to_src = Homography::from_points(rect, [tl, tr, br, bl]).ok_or("the four corners must not be in a line")?;
 

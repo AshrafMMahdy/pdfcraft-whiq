@@ -45,6 +45,9 @@ impl Interp<'_> {
             }
             "round" => {
                 let a = self.arg_num(args, 0)?;
+                // AGREED LIMIT (owner, 2026-11-28): 12 decimal places at most — Round(n1, n2) rounds to n2 places, at most 12 — why: item
+                // 26 rule 4, Adobe's own figure (FormCalc reference: "to a maximum of 12"; classified in item 76) — necessary because
+                // Acrobat rounds so, and a form's figures must agree with it.
                 let places = if args.len() > 1 { self.arg_num(args, 1)?.clamp(0.0, 12.0) as i32 } else { 0 };
                 let k = 10f64.powi(places);
                 let scaled = a * k;
@@ -147,13 +150,24 @@ impl Interp<'_> {
             "ltrim" => Val::Str(self.arg_str(args, 0)?.trim_start().to_string()),
             "rtrim" => Val::Str(self.arg_str(args, 0)?.trim_end().to_string()),
             "space" => {
-                let k = self.arg_num(args, 0)?.clamp(0.0, MAX_STRING as f64) as usize;
-                Val::Str(" ".repeat(k))
+                // refused past the longest string, as every other string is (item 76, review: it was cut to 1 MiB without a word)
+                let k = self.arg_num(args, 0)?.max(0.0);
+                if k > MAX_STRING as f64 {
+                    return Err(STRING_TOO_LONG.into());
+                }
+                Val::Str(" ".repeat(k as usize))
             }
             "str" => {
                 let v = self.arg_num(args, 0)?;
-                let width = if args.len() > 1 { self.arg_num(args, 1)?.clamp(0.0, 1000.0) as usize } else { 10 };
-                let prec = if args.len() > 2 { self.arg_num(args, 2)?.clamp(0.0, 20.0) as usize } else { 0 };
+                // Adobe gives no most for either: a width or precision past the longest string is refused as such a string is
+                // (item 76, review: they were held to 1,000 and 20 without a word); a negative precision is 0, as the XFA
+                // specification has it
+                let width = if args.len() > 1 { self.arg_num(args, 1)?.max(0.0) } else { 10.0 };
+                let prec = if args.len() > 2 { self.arg_num(args, 2)?.max(0.0) } else { 0.0 };
+                if width > MAX_STRING as f64 || prec > MAX_STRING as f64 {
+                    return Err(STRING_TOO_LONG.into());
+                }
+                let (width, prec) = (width as usize, prec as usize);
                 let text = fixed(v, prec);
                 Val::Str(if text.len() > width { "*".repeat(width) } else { format!("{text:>width$}") })
             }

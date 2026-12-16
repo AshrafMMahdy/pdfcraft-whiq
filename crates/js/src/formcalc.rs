@@ -40,7 +40,8 @@ use value::{fixed, num_text, parse_num};
 use words::word_num;
 
 // AGREED LIMIT (owner, 2026-11-28): a form script (JavaScript or FormCalc) runs within: 64 levels of nesting when parsed, 5,000,000
-// FormCalc steps, 1 MiB strings, 100,000-item lists, 1,000-link chains; JavaScript 256 KiB scripts, 64 brackets, 64 prefix operators,
+// FormCalc steps, 1 MiB strings, 100,000-item lists, 1,000-link chains, FormCalc 128 levels deep when run (8 at least, the JavaScript
+// recursion limit when smaller; its frames are large), Round to 12 decimal places (Adobe's own); JavaScript 256 KiB scripts, 64 brackets, 64 prefix operators,
 // 4,096 conditionals, 1,000,000 loop turns, recursion 256, util.printf width or precision 4,096 and 1 MiB of output, arrays read item by
 // item 1,048,576 — past one, the script stops with an error naming it — why: item 26 rule 5 (classified in item 76; the D48 family) —
 // necessary because a form's scripts are the file's own code, and a hostile one must not exhaust the memory or time of the engine.
@@ -56,9 +57,10 @@ const MAX_LIST: usize = 100_000;
 /// the tree is as deep as the chain, and dropping or cloning it recurses.
 const MAX_CHAIN: usize = 1000;
 // The errors a run stops with when it reaches a limit (rather than a fault in the script).
-// (item 76: each names its number)
+// (item 76: each names its number — those set by the run's own limits are written with them: `Interp::too_deep` and its siblings)
 const RAN_TOO_LONG: &str = "the script ran too long (past 5,000,000 steps)";
-const TOO_DEEP: &str = "the script is nested too deeply (more than 64 levels)";
+const RAN_OUT_OF_TIME: &str = "the script ran past the time a form script is given";
+const TOO_DEEP: &str = "the script is nested too deeply";
 const CALLS_TOO_DEEP: &str = "functions are nested too deeply";
 const LOOPED_TOO_MUCH: &str = "the script looped too many times";
 const LIST_TOO_LONG: &str = "a list is too long (more than 100,000 items)";
@@ -67,7 +69,7 @@ const STRING_TOO_LONG: &str = "a string is too long (more than 1 MiB)";
 /// Whether `e` is a limit the run reached: those stop the script even where a fault is
 /// otherwise an answer (`Exists`).
 fn is_limit(e: &str) -> bool {
-    [RAN_TOO_LONG, TOO_DEEP, CALLS_TOO_DEEP, LOOPED_TOO_MUCH, LIST_TOO_LONG, STRING_TOO_LONG].contains(&e)
+    [RAN_TOO_LONG, RAN_OUT_OF_TIME, TOO_DEEP, CALLS_TOO_DEEP, LOOPED_TOO_MUCH, LIST_TOO_LONG, STRING_TOO_LONG].iter().any(|l| e.starts_with(l))
 }
 
 /// Steps between looks at the clock.
@@ -98,6 +100,8 @@ struct Interp<'h> {
     event: XfaEvent,
     steps: u64,
     loops_left: u64,
+    /// The loop turns a run is given, for the error that names it.
+    loop_limit: u64,
     depth: usize,
     max_depth: usize,
     /// `exit` ran: every block ends at once.
@@ -106,6 +110,29 @@ struct Interp<'h> {
     /// burning a core to the loop limit).
     #[cfg(not(target_arch = "wasm32"))]
     deadline: Option<std::time::Instant>,
+    /// The time a run is given, for the error that names it.
+    #[cfg(not(target_arch = "wasm32"))]
+    time: Option<std::time::Duration>,
+}
+
+impl Interp<'_> {
+    /// The errors that name the run's own limits.
+    fn too_deep(&self) -> String {
+        format!("{TOO_DEEP} (more than {} levels)", self.max_depth)
+    }
+    fn calls_too_deep(&self) -> String {
+        format!("{CALLS_TOO_DEEP} (more than {} calls)", self.max_depth)
+    }
+    fn looped_too_much(&self) -> String {
+        format!("{LOOPED_TOO_MUCH} (more than {} turns)", self.loop_limit)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn out_of_time(&self) -> String {
+        match self.time {
+            Some(t) => format!("{RAN_OUT_OF_TIME} ({:.1} seconds)", t.as_secs_f64()),
+            None => RAN_OUT_OF_TIME.to_string(),
+        }
+    }
 }
 
 type R<T> = Result<T, String>;
@@ -149,13 +176,16 @@ pub(crate) fn run_formcalc_at(
         event: event.clone(),
         steps: 0,
         loops_left: limits.loop_iterations,
+        loop_limit: limits.loop_iterations,
         depth: 0,
         // The JavaScript recursion limit, kept to 8..=128: statement nesting counts against it
-        // too, and the interpreter's frames are large.
+        // too, and the interpreter's frames are large (the error names the depth used).
         max_depth: limits.recursion.clamp(8, 128),
         exited: false,
         #[cfg(not(target_arch = "wasm32"))]
         deadline: deadline.and_then(|d| std::time::Instant::now().checked_add(d)),
+        #[cfg(not(target_arch = "wasm32"))]
+        time: deadline,
     };
     let mut out = XfaOutcome::default();
     match interp.block(&body) {

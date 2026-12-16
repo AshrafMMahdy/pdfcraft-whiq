@@ -1497,7 +1497,8 @@ $host.gotoURL("https://example.org")"#,
         assert_eq!(run_hostile_formcalc(r#"Stuff("abc", -1e300, 1, "X")"#).result.as_deref(), Some("Xbc"));
         assert_eq!(run_hostile_formcalc(r#"Substr("abc", 1e300, 1e300)"#).result.as_deref(), Some(""));
         assert_eq!(run_hostile_formcalc(r#"Left("abc", -1e300)"#).result.as_deref(), Some(""));
-        assert!(run_hostile_formcalc(r#"Str(1e300, 1e300, 1e300)"#).error.is_none());
+        // a width or precision past the longest string is refused as such a string is (item 76: they were cut to 1,000 and 20)
+        assert!(run_hostile_formcalc(r#"Str(1e300, 1e300, 1e300)"#).error.unwrap().contains("a string is too long"));
         assert!(run_hostile_formcalc(r#"Round(1e300, 1e300)"#).error.is_none());
         assert!(run_hostile_formcalc(r#"Choose(1e300, 1)"#).error.is_none());
     }
@@ -1546,10 +1547,14 @@ $host.gotoURL("https://example.org")"#,
             Limits { loop_iterations: u64::MAX, recursion: 32 },
             Some(std::time::Duration::ZERO),
         );
-        assert!(o.error.unwrap().contains("too long"));
+        // said as time, not steps (item 76, review: it said "past 5,000,000 steps")
+        assert_eq!(o.error.as_deref(), Some("the script ran past the time a form script is given (0.0 seconds)"));
         assert!(run_hostile_formcalc(&format!("{}1{}", "-".repeat(5000), "")).error.is_some());
         assert!(run_hostile_formcalc("var s = \"x\"\nfor i = 1 upto 100 do s = Concat(s, s) endfor\nLen(s)").error.unwrap().contains("too long"));
-        assert!(run_hostile_formcalc("Space(1e12)").error.is_none());
+        // past the longest string it is refused, as every other string is (item 76: it was cut to 1 MiB without a word)
+        assert!(run_hostile_formcalc("Space(1e12)").error.unwrap().contains("a string is too long (more than 1 MiB)"));
+        assert!(run_hostile_formcalc("Str(1, 2e6)").error.unwrap().contains("too long"));
+        assert_eq!(run_hostile_formcalc("Len(Str(1, 2000))").error, None, "a width past 1,000 is used as asked");
         assert!(run_hostile_formcalc("Replace(Space(100000), \" \", Space(100000))").error.unwrap().contains("too long"));
         assert_eq!(run_hostile_formcalc(r#"Format("YYYY-MM-DD", 1e300)"#).error, None);
         assert_eq!(run_hostile_formcalc(r#"Date2Num("99999999999999999999-01-01", "YYYYYYYYYYYYYYYYYYYY-MM-DD")"#).error, None);

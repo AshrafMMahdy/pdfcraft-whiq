@@ -15,6 +15,13 @@ pub(crate) fn identifier(xmp: &str, namespace: &str, local: &str) -> Option<Stri
     match parsed_identifier(xmp, namespace, local) {
         Ok(found) => found,
         Err(()) => {
+            // said (item 76, review: the prefix reading was silent)
+            pdfcraft_geom::limits::hit("preflight.xmp_prefix", || {
+                "the document's XMP metadata is not well-formed XML, or is nested or wide past what is parsed (1,024 levels, 128 \
+                 attributes a tag, 4,096 in all, 100,000 nodes): its PDF/A and PDF/UA claims were read by their usual prefixes (pdfaid:, \
+                 pdfuaid:)"
+                    .to_string()
+            });
             let prefix = match namespace {
                 PDFA_ID => "pdfaid",
                 PDFUA_ID => "pdfuaid",
@@ -26,6 +33,9 @@ pub(crate) fn identifier(xmp: &str, namespace: &str, local: &str) -> Option<Stri
 }
 
 /// [`identifier`] through an XML parser; `Err` when the packet can't be parsed within the limits.
+// AGREED LIMIT (owner, 2026-11-28): an XMP packet is parsed as XML to 1,024 levels, 128 attributes a tag, 4,096 in all and 100,000
+// nodes — past them its identification is read by the usual prefixes, and the answer says so — why: item 26 rule 5 (classified in item
+// 76) — necessary because the parser checks attributes against each other (a tag of many costs their square) and nests by recursion.
 fn parsed_identifier(xmp: &str, namespace: &str, local: &str) -> Result<Option<String>, ()> {
     if !xml_limits_ok(xmp) {
         return Err(());

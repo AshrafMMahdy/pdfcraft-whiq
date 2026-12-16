@@ -72,7 +72,10 @@ impl Automation {
         if chosen.iter().filter(|c| **c).count() != 1 {
             return Err(ToolError::InvalidArgs("pass exactly one of rect (with page), find, words, pattern or whole_pages: true".into()));
         }
-        if (a.opt_bool("case_sensitive")?.unwrap_or(false) || a.opt_bool("whole_words")?.unwrap_or(false)) && a.get("find").is_none() && a.get("words").is_none() {
+        if (a.opt_bool("case_sensitive")?.unwrap_or(false) || a.opt_bool("whole_words")?.unwrap_or(false))
+            && a.get("find").is_none()
+            && a.get("words").is_none()
+        {
             return Err(ToolError::InvalidArgs("case_sensitive and whole_words apply only to find or words".into()));
         }
         // Per searched word or phrase: how many marks it made.

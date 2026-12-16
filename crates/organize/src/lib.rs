@@ -86,7 +86,8 @@ type Owners = [Option<std::sync::Arc<Object>>; 4];
 /// never one entry per child, and carries inherited attributes as the nodes that set them, so a
 /// child listed many times or shared between nodes is skipped by the seen check before anything
 /// is queued or copied (`pdfcraft_model::pages` walks the same way). Cycles in broken trees end
-/// at the seen check and at most a million nodes are visited.
+/// at the seen check, and a `/Kids` array object shared by several nodes is read once (under the others it would only list nodes
+/// already seen: item 76, review — read under each, a hostile tree cost the square of its size).
 struct PageWalk<'a> {
     doc: &'a Document,
     seen: std::collections::HashSet<ObjRef>,
@@ -126,8 +127,16 @@ impl Iterator for PageWalk<'_> {
             }
             let is_pages = d.name(b"Type") == Some(b"Pages") || (d.contains(b"Kids") && d.name(b"Type") != Some(b"Page"));
             if is_pages {
-                if let Some(kids) = d.get(b"Kids") {
-                    self.pending.push((self.doc.resolve(kids), 0, owners));
+                match d.get(b"Kids") {
+                    Some(Object::Ref(array)) => {
+                        // (only an array is remembered: a damaged `/Kids` naming a page must not hide that page)
+                        let kids = self.doc.get(*array);
+                        if kids.as_array().is_some() && self.seen.insert(*array) {
+                            self.pending.push((kids, 0, owners));
+                        }
+                    }
+                    Some(kids) => self.pending.push((self.doc.resolve(kids), 0, owners)),
+                    None => {}
                 }
             } else {
                 let mut attrs = Dict::new();

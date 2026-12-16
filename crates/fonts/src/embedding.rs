@@ -69,10 +69,19 @@ pub fn validate_document_input(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// A font file past [`crate::pdf::MAX_SFNT`], in words: its size, the bound and why (one wording for the import, the listing and the embed).
+pub fn too_large_font(len: u64) -> String {
+    format!(
+        "the font file is {:.1} MiB; PdfCraft embeds fonts of up to 16 MiB, the largest program it reads back from a PDF to edit its text (choose a smaller face or a subset)",
+        len as f64 / 1_048_576.0
+    )
+}
+
 /// Validate before allocating any PDF objects, so an invalid font cannot partly mutate a doc.
 pub fn validate(bytes: &[u8]) -> Result<(), String> {
-    if bytes.len() > 16 << 20 {
-        return Err("the selected font exceeds 16 MiB".into());
+    // (the D46 figure: the largest font program PdfCraft reads back from a PDF to edit its text, so a font past it would be embedded and then not used)
+    if bytes.len() > crate::pdf::MAX_SFNT {
+        return Err(too_large_font(bytes.len() as u64));
     }
     let font = FontRef::new(bytes).map_err(|_| "select a standalone TrueType/OpenType font (not a font collection)")?;
     if font.fvar().is_ok() {

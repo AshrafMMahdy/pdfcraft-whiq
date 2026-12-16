@@ -597,7 +597,7 @@ pub fn set_style(doc: &mut Document, page: usize, index: usize, change: StyleCha
 
 /// Change the font size of a text box, typewriter text or callout (`/DA` keeps its colour; the
 /// rich-text strings follow) and redraw it. The box grows to hold the wrapped text at the new
-/// size and never shrinks, so a box the user drew large stays large. Sizes are 1 to 400 pt.
+/// size and never shrinks, so a box the user drew large stays large. Any size above 0 pt (item 76: it was 1 to 400).
 pub fn set_font_size(doc: &mut Document, page: usize, index: usize, size: f64, meta: &Meta) -> Result<(), AnnotError> {
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
@@ -605,8 +605,8 @@ pub fn set_font_size(doc: &mut Document, page: usize, index: usize, size: f64, m
     if d.name(b"Subtype") != Some(b"FreeText") {
         return Err(AnnotError::Invalid("only text boxes, typewriter text and callouts have a font size".into()));
     }
-    if !size.is_finite() || !(1.0..=400.0).contains(&size) {
-        return Err(AnnotError::Invalid("font size must be 1\u{2013}400 pt".into()));
+    if !size.is_finite() || size <= 0.0 {
+        return Err(AnnotError::Invalid(format!("font size {size} is not a size: send one above 0 pt")));
     }
     refuse_foreign_text(doc, &d)?;
     let before = d;

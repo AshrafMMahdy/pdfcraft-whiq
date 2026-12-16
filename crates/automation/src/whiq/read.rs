@@ -42,6 +42,8 @@ pub fn read(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
 
     let rest = selection.get(from..).unwrap_or_default().to_vec();
     ctx.stage("reading pages", rest.len() as u64);
+    // what the layout read leaves simpler than the page is said with the pages (item 76, review: it was said only by the office exports)
+    let _ = pdfcraft_export::take_notes();
     let mut out_pages: Vec<Value> = Vec::new();
     // WHIQ (item 79.7): a page with no text layer (a scan) is not read here: the platform's OCR tool reads it (one OCR path)
     let mut scanned: Vec<usize> = Vec::new();
@@ -51,8 +53,9 @@ pub fn read(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
     // every page answer in the middle of its text)
     // AGREED LIMIT (owner, 2026-11-28): 600 characters a read page keeps for its continuation fields (truncated, continue_from,
     // next_page, total, next_step) — why: item 26 rule 2 — necessary because they are added after the pages are chosen.
-    let mut used = super::answer_cap::answer_chars(&json!({"document": handle(id), "name": name, "page_count": count, "metadata": metadata, "format": "markdown"}))
-        + 600;
+    let mut used = super::answer_cap::answer_chars(
+        &json!({"document": handle(id), "name": name, "page_count": count, "metadata": metadata, "format": "markdown"}),
+    ) + 600;
     let mut done = 0usize;
     // A stop after some pages (a cancel, a failure, a panic) keeps them: they are answered with
     // continue_from, as the byte budget's cut is, and `stopped` says why; a stop before any page
@@ -121,8 +124,15 @@ pub fn read(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
             // A panic before any page is the call's (the worker releases what it opened).
             Err(p) if done == 0 => std::panic::resume_unwind(p),
             Err(p) => {
-                let msg = p.downcast_ref::<&str>().map(ToString::to_string).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "panic".into());
-                stopped = Some(("panic", Some(WhiqError::new(code::INTERNAL, format!("export_markdown failed inside the engine: {msg}"), "call export_markdown again"))));
+                let msg = p
+                    .downcast_ref::<&str>()
+                    .map(ToString::to_string)
+                    .or_else(|| p.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "panic".into());
+                stopped = Some((
+                    "panic",
+                    Some(WhiqError::new(code::INTERNAL, format!("export_markdown failed inside the engine: {msg}"), "call export_markdown again")),
+                ));
             }
         }
         break;
@@ -148,7 +158,10 @@ pub fn read(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
                 handle(id)
             )
         } else {
-            format!("{} was closed and has no file to reopen; open it again and call export_markdown with continue_from: {next} for the rest", handle(id))
+            format!(
+                "{} was closed and has no file to reopen; open it again and call export_markdown with continue_from: {next} for the rest",
+                handle(id)
+            )
         };
         released = Some(r);
     }
@@ -160,7 +173,8 @@ pub fn read(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
         "format": if markdown { "markdown" } else { "text" },
         "pages": out_pages,
     });
-    let notes = super::edit::no_text_notes(&scanned, &blank, "here");
+    let mut notes = super::edit::no_text_notes(&scanned, &blank, "here");
+    notes.extend(pdfcraft_export::take_notes());
     if !notes.is_empty() {
         v["notes"] = json!(notes);
     }

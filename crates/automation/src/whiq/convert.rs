@@ -779,22 +779,21 @@ impl Typeset {
                     }
                     if w > width {
                         // A word longer than the line: broken where it reaches the edge.
-                        let mut part = String::new();
+                        // (its width kept as it grows — a standard font's width is the sum of its characters' — not measured again
+                        // for every character: item 76, review, a long word cost the square of its length)
+                        let (mut part, mut part_w) = (String::new(), 0.0);
                         for c in chunk.chars() {
-                            let mut next = part.clone();
-                            next.push(c);
-                            if !part.is_empty() && x + face.text_width(&next, size) > width {
-                                let pw = face.text_width(&part, size);
+                            let cw = face.text_width(c.encode_utf8(&mut [0u8; 4]), size);
+                            if !part.is_empty() && x + part_w + cw > width {
                                 if let Some(l) = lines.last_mut() {
                                     l.push(Piece { x, text: std::mem::take(&mut part), run: run.clone() });
                                 }
-                                let _ = pw;
                                 lines.push(Vec::new());
                                 x = 0.0;
-                                part.push(c);
-                            } else {
-                                part = next;
+                                part_w = 0.0;
                             }
+                            part.push(c);
+                            part_w += cw;
                         }
                         let pw = face.text_width(&part, size);
                         if let Some(l) = lines.last_mut() {
@@ -1274,6 +1273,31 @@ fn typeset(e: &mut Engine, blocks: &[Block], l: Layout, title: &str, dir: Option
     Ok((out?, notes))
 }
 
+/// Whether a page `w` × `h` with `margin` on every side has room for the tallest line a conversion sets at `size`.
+fn check_margin(w: f64, h: f64, size: f64, margin: f64) -> Res<()> {
+    // (item 26 rule 1, the blind review's 8, and item 76: a margin that leaves less room between the margins than the tallest line the
+    // conversion sets — a level-1 heading, twice the font size at the 1.32 line spacing — is refused in words; it was held to the most
+    // that fits without a word, then measured against 1.2 times the body size, which let a heading run past the margin)
+    let line = 2.0 * size * LINE;
+    if w.min(h) < line {
+        return Err(WhiqError::invalid(
+            format!("font_size {size} makes a heading line {line:.1} points tall, more than this page's shorter side ({:.1} points)", w.min(h)),
+            "give a smaller font_size or a larger page_size",
+        ));
+    }
+    let most = (w.min(h) - line) / 2.0;
+    if !margin.is_finite() || margin < 0.0 || margin > most {
+        return Err(WhiqError::invalid(
+            format!(
+                "a margin of {margin} points leaves no room for a heading line of {line:.1} points ({size}-point text: twice its size at 1.32 \
+                 line spacing) on this page: at most {most:.1} points fits"
+            ),
+            "give a smaller margin or font_size, or a larger page_size",
+        ));
+    }
+    Ok(())
+}
+
 pub fn convert(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> {
     let (w, h) = page_size(a.get("page_size"), a.get("landscape").and_then(Value::as_bool).unwrap_or(false))?;
     // (item 76: any font size above 0 — it was 4 to 72 points, which no rule asked for)
@@ -1281,18 +1305,8 @@ pub fn convert(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<Reply> 
     if !size.is_finite() || size <= 0.0 {
         return Err(WhiqError::invalid(format!("font_size {size} is not a size"), "give a font_size above 0 points (10.5 when left out)"));
     }
-    // (item 26 rule 1, the blind review's 8, and item 76: a margin that leaves less room between the margins than one line of the font
-    // size asked — 1.2 times it — is refused in words; it was held to the most that fits without a word, and then needed 72 points)
-    let most = ((w.min(h) - size * 1.2) / 2.0).max(0.0);
     let margin = a.get("margin").and_then(Value::as_f64).unwrap_or(56.0);
-    if !margin.is_finite() || margin < 0.0 || margin > most {
-        return Err(WhiqError::invalid(
-            format!(
-                "a margin of {margin} points leaves no room for a line of {size}-point text on this page: at most {most} points fits (half of what the page's shorter side leaves after one line)"
-            ),
-            "give a smaller margin or font_size, or a larger page_size",
-        ));
-    }
+    check_margin(w, h, size, margin)?;
     let l = Layout { width: w, height: h, margin, size };
     let mut sources: Vec<(String, Source)> = Vec::new();
     if let Some(md) = a.get("markdown").and_then(Value::as_str) {
@@ -1458,6 +1472,21 @@ fn read_resolved_text(p: &Path) -> Res<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Item 76 (review): the margin is checked against the tallest line set, a level-1 heading (twice the size at 1.32 spacing), and a
+    /// size whose heading is taller than the page is refused, not let through with a margin of 0.
+    #[test]
+    fn a_margin_must_leave_room_for_a_heading_line() {
+        let (w, h) = (595.276, 841.89);
+        assert!(check_margin(w, h, 10.5, 56.0).is_ok());
+        // 2 × 100 × 1.32 = 264 points of heading: (595.276 − 264) / 2 = 165.6 fits, 170 does not
+        assert!(check_margin(w, h, 100.0, 165.0).is_ok());
+        let e = check_margin(w, h, 100.0, 170.0).unwrap_err();
+        assert!(e.reason.contains("heading line of 264.0 points") && e.reason.contains("at most 165.6 points fits"), "{}", e.reason);
+        let e = check_margin(w, h, 300.0, 0.0).unwrap_err();
+        assert!(e.reason.contains("font_size 300 makes a heading line 792.0 points tall"), "{}", e.reason);
+        assert!(check_margin(w, h, 10.5, -1.0).is_err() && check_margin(w, h, 10.5, f64::NAN).is_err());
+    }
 
     #[test]
     fn markdown_becomes_blocks() {

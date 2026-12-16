@@ -12,6 +12,7 @@ workspace = true
 pdfcraft-cos = { workspace = true }
 pdfcraft-model = { workspace = true }
 pdfcraft-content = { workspace = true }
+pdfcraft-geom = { workspace = true }
 pdfcraft-annot = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

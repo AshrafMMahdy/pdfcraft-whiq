@@ -570,14 +570,8 @@ fn image_transform_scope(ops: &[Op], target: usize) -> Result<Option<(usize, usi
     for (index, op) in ops.iter().enumerate() {
         match op.op.as_slice() {
             b"q" => {
-                // AGREED LIMIT (owner, 2026-11-28): 256 nested saves around an image being moved or turned — deeper is refused, naming
-                // it — why: item 26 rule 5 (classified in item 76) — necessary because each level copies the clip and path in force;
-                // PDF's own nesting limit is 28 (ISO 32000-1 Annex C).
-                if stack.len() >= 256 {
-                    return Err(EditError::Invalid(
-                        "the image is drawn inside more than 256 nested saves (a damaged page), so it cannot be transformed".into(),
-                    ));
-                }
+                // (any depth, as a group move takes it: a level here holds a matrix and two flags, not the clip and path, so the 256 it was held
+                // to protected nothing — item 76, review)
                 stack.push(Scope { start: index, matrix, inherited_clip: clipped, inherited_path: path, selected: false, other_paint: false });
             }
             b"Q" => {

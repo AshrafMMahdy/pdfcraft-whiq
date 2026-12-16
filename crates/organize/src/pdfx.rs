@@ -14,8 +14,9 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
 
 use crate::OrganizeError;
 
-/// Decoding limit for an output profile or an XMP packet: a stream's own agreed most ([`pdfcraft_cos::MAX_DECODED`], 1 GiB, the
-/// decompression-bomb guard) — item 76: it was a second figure, 64 MiB, past which the raw bytes were used without a word.
+/// Decoding limit for an output profile: a stream's own agreed most ([`pdfcraft_cos::MAX_DECODED`], 1 GiB, the decompression-bomb
+/// guard), and every profile together within this process's memory budget (item 76: it was a second figure, 64 MiB). The XMP packet
+/// is read within D42's 16 MiB ([`crate::xmp::MAX_XMP`]), as every XMP packet here is.
 const MAX_DECODED: usize = pdfcraft_cos::MAX_DECODED;
 
 /// What a document declares about the print standard it meets.
@@ -41,21 +42,35 @@ impl PrintStandard {
         let catalog = doc.root().and_then(|r| doc.get(r).as_dict().cloned()).unwrap_or_default();
         let intents = catalog.get(b"OutputIntents").cloned();
         let list = intents.as_ref().and_then(|o| doc.resolve(o).as_array().cloned()).unwrap_or_default();
-        let conditions = list
-            .iter()
-            .map(|oi| {
-                let oi = doc.resolve(oi);
-                let d = oi.as_dict();
-                let kind = d.and_then(|d| d.name(b"S")).unwrap_or_default().to_vec();
-                let id = d.and_then(|d| d.get(b"OutputConditionIdentifier")).and_then(|v| doc.resolve(v).as_string().map(|s| s.bytes.clone()));
-                let profile = d.and_then(|d| d.get(b"DestOutputProfile")).map(|p| doc.resolve(p)).and_then(|p| match &*p {
-                    // Undecodable: compare the bytes as stored.
-                    Object::Stream(s) => Some(s.decoded_within(MAX_DECODED).unwrap_or_else(|_| s.raw.to_vec())),
+        // (a profile several intents share is decoded once, and all of them together are held within the memory budget; a profile that cannot
+        // be decoded within what is left is compared as it is stored — two that are the same compare the same, and two that differ only in how they
+        // were compressed read as different standards, which the caller says)
+        let mut decoded: HashMap<ObjRef, Vec<u8>> = HashMap::new();
+        let mut held: usize = 0;
+        let mut conditions = Vec::new();
+        for oi in &list {
+            let oi = doc.resolve(oi);
+            let d = oi.as_dict();
+            let kind = d.and_then(|d| d.name(b"S")).unwrap_or_default().to_vec();
+            let id = d.and_then(|d| d.get(b"OutputConditionIdentifier")).and_then(|v| doc.resolve(v).as_string().map(|s| s.bytes.clone()));
+            let reference = d.and_then(|d| d.get(b"DestOutputProfile")).and_then(Object::as_ref);
+            let profile = match reference.and_then(|r| decoded.get(&r)) {
+                Some(known) => Some(known.clone()),
+                None => d.and_then(|d| d.get(b"DestOutputProfile")).map(|p| doc.resolve(p)).and_then(|p| match &*p {
+                    Object::Stream(s) => {
+                        let room = (pdfcraft_cos::memory::budget_bytes()).saturating_sub(held).min(MAX_DECODED);
+                        let bytes = s.decoded_within(room).unwrap_or_else(|_| s.raw.to_vec());
+                        held = held.saturating_add(bytes.len());
+                        if let Some(r) = reference {
+                            decoded.insert(r, bytes.clone());
+                        }
+                        Some(bytes)
+                    }
                     _ => None,
-                });
-                (kind, id.unwrap_or_default(), profile.unwrap_or_default())
-            })
-            .collect();
+                }),
+            };
+            conditions.push((kind, id.unwrap_or_default(), profile.unwrap_or_default()));
+        }
         let xmp = metadata(doc, &catalog);
         let declared = |info_key: &str, xmp_key: &str| {
             crate::info(doc, info_key)
@@ -167,7 +182,7 @@ fn trapped(v: &[u8]) -> Option<&'static str> {
 /// The catalog's XMP metadata, as text.
 fn metadata(doc: &Document, catalog: &Dict) -> Option<String> {
     match &*doc.resolve(catalog.get(b"Metadata")?) {
-        Object::Stream(s) => s.decoded_within(MAX_DECODED).ok().map(|b| String::from_utf8_lossy(&b).into_owned()),
+        Object::Stream(s) => s.decoded_within(crate::xmp::MAX_XMP).ok().map(|b| String::from_utf8_lossy(&b).into_owned()),
         _ => None,
     }
 }

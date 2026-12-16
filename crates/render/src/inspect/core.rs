@@ -176,7 +176,7 @@ impl<'a> Inspector<'a> {
                 [b"Title", b"Author", b"Subject", b"Keywords", b"Creator", b"Producer", b"CreationDate", b"ModDate", b"Trapped"];
             // The same rule as the engine's list after an edit (`pdfcraft_organize::custom_info`,
             // trimmed and without empty values): text strings only, so a name value is not a
-            // custom property, and the cap counts listed entries.
+            // custom property.
             info.custom = d
                 .iter()
                 .filter(|(k, _)| !STANDARD.contains(&k.as_slice()))
@@ -187,7 +187,6 @@ impl<'a> Inspector<'a> {
                     }
                     _ => None,
                 })
-                // Every custom property (item 76: past 256 the rest were not listed).
                 // Every custom property (item 76: past 256 the rest were not listed).
                 .collect();
         }

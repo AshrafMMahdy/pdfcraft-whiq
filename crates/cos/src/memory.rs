@@ -58,11 +58,12 @@ fn read_machine_memory() -> Option<u64> {
 
 /// `bytes` in MB, rounded up ("16 MB", "16.1 MB"), so a size just past a limit never reads as the limit itself.
 pub fn mb(bytes: u64) -> String {
+    // (MiB, 1,048,576 bytes: the unit the figure is in)
     if bytes.is_multiple_of(1 << 20) {
-        format!("{} MB", bytes >> 20)
+        format!("{} MiB", bytes >> 20)
     } else {
         let tenths = bytes.saturating_mul(10).div_ceil(1 << 20);
-        format!("{}.{} MB", tenths / 10, tenths % 10)
+        format!("{}.{} MiB", tenths / 10, tenths % 10)
     }
 }
 
@@ -73,12 +74,9 @@ pub fn fits(bytes: u64, what: &str, instead: &str) -> Result<(), String> {
     if bytes <= b {
         return Ok(());
     }
-    Err(format!(
-        "{what} would hold {} in memory, past this process's {} memory budget ({}). Nothing was done: {instead}",
-        mb(bytes),
-        mb(b),
-        budget_source()
-    ))
+    // (two sizes that round to the same figure are given in bytes, so the refusal never reads "7960.7 MiB, past 7960.7 MiB")
+    let (need, have) = if mb(bytes) == mb(b) { (format!("{bytes} bytes"), format!("{b}-byte")) } else { (mb(bytes), mb(b)) };
+    Err(format!("{what} would hold {need} in memory, past this process's {have} memory budget ({}). Nothing was done: {instead}", budget_source()))
 }
 
 #[cfg(test)]
@@ -91,7 +89,7 @@ mod tests {
         assert_eq!(budget(), 64 << 20);
         assert!(fits(64 << 20, "x", "y").is_ok());
         let e = fits((64 << 20) + 1, "rendering page 1 at 600 dpi", "ask for a lower dpi").unwrap_err();
-        assert!(e.contains("64.1 MB") && e.contains("64 MB memory budget") && e.contains("--max-memory-mb") && e.contains("lower dpi"), "{e}");
+        assert!(e.contains("64.1 MiB") && e.contains("64 MiB memory budget") && e.contains("--max-memory-mb") && e.contains("lower dpi"), "{e}");
         set_budget(0);
         assert!(budget() >= 256 << 20);
     }

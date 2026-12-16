@@ -40,14 +40,14 @@ pub fn discover(roots: &[PathBuf]) -> Vec<FontFile> {
 
 /// [`discover`], with the font files that were left out and why (WHIQ item 76: every root, entry and depth is walked and every font
 /// file read, one at a time — it stopped at 16 roots, 4,096 entries, 4 folders deep, 64 MiB read and 16 MiB a file, without a word).
-/// A file larger than this process's memory budget, or one that is not a usable font, is left out and named.
+/// A file larger than the 16 MiB PdfCraft embeds (D46), or one that is not a usable font, is left out and named with its reason.
 pub fn discover_said(roots: &[PathBuf]) -> (Vec<FontFile>, Vec<(PathBuf, String)>) {
     use std::io::Read;
     let mut pending: Vec<PathBuf> = roots.to_vec();
     let mut files = Vec::new();
     let mut left = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let most = pdfcraft_cos::memory::budget();
+    let most = pdfcraft_fonts::pdf::MAX_SFNT as u64;
     while let Some(path) = pending.pop() {
         let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
         if meta.file_type().is_symlink() || !seen.insert(path.clone()) {
@@ -59,17 +59,22 @@ pub fn discover_said(roots: &[PathBuf]) -> (Vec<FontFile>, Vec<(PathBuf, String)
             }
         } else if meta.is_file() && font_extension(&path) {
             if meta.len() > most {
-                left.push((path, format!("larger than this process's {} memory budget", pdfcraft_cos::memory::mb(most))));
+                left.push((path, pdfcraft_fonts::embedding::too_large_font(meta.len())));
                 continue;
             }
             let mut bytes = Vec::new();
-            let read = std::fs::File::open(&path).and_then(|f| f.take(most.saturating_add(1)).read_to_end(&mut bytes));
-            if read.is_err() || pdfcraft_fonts::embedding::validate_document_input(&bytes).is_err() {
-                left.push((path, "not a font PdfCraft can use (unreadable or damaged)".into()));
+            // (each reason as it is: unreadable, the asset policy, the licence, not a font — never one guess for all)
+            if let Err(e) = std::fs::File::open(&path).and_then(|f| f.take(most.saturating_add(1)).read_to_end(&mut bytes)) {
+                left.push((path, format!("could not be read: {e}")));
                 continue;
             }
-            if let Ok((family, face)) = pdfcraft_fonts::embedding::names(&bytes) {
-                files.push(FontFile { path, family, face });
+            if let Err(why) = pdfcraft_fonts::embedding::validate_document_input(&bytes) {
+                left.push((path, why));
+                continue;
+            }
+            match pdfcraft_fonts::embedding::names(&bytes) {
+                Ok((family, face)) => files.push(FontFile { path, family, face }),
+                Err(why) => left.push((path, why)),
             }
         }
     }

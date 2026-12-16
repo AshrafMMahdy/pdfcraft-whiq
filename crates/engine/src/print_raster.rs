@@ -6,7 +6,6 @@
 //! print is no longer searchable text.
 
 use pdfcraft_cos::{SaveOptions, write_incremental};
-use pdfcraft_create::ImageResolution;
 use pdfcraft_print::{Content, Raster};
 use pdfcraft_render::{PRINT_TAG, PageRenderer, RenderRequest};
 
@@ -15,7 +14,7 @@ use crate::{Document, guard};
 
 /// `doc`'s pages `pages` (0-based, each once, in the order given) as an image-only PDF, one
 /// page per entry, the size of the source page as displayed, drawing what `content` prints.
-/// Pages too large for the renderer at `raster.dpi` render at the largest resolution it allows.
+/// Pages too large for the renderer at `raster.dpi` render at the largest resolution it allows, and the answer says so.
 pub fn rasterize(doc: &Document, pages: &[usize], raster: &Raster, content: Content) -> Result<Vec<u8>, String> {
     let dpi = raster.dpi;
     let src = doc.export_source();
@@ -29,14 +28,17 @@ pub fn rasterize(doc: &Document, pages: &[usize], raster: &Raster, content: Cont
     })??;
     let mut renderer = PageRenderer::new(std::sync::Arc::new(printed), config);
     let mut images: Vec<(String, Vec<u8>)> = Vec::with_capacity(pages.len());
-    let mut used: Option<f64> = None;
+    // the pages drawn at less than `dpi` (past the renderer's agreed pixel bound), and the lowest resolution one was drawn at
+    let (mut lowered, mut lowest) = (0usize, dpi);
     for &page in pages {
         let (w, h) = src.sizes.get(page).copied().ok_or_else(|| format!("page {} does not exist", page + 1))?;
         let scale = pdfcraft_render::effective_scale(w, h, (dpi / 72.0) as f32);
         let page_dpi = f64::from(scale) * 72.0;
-        // Every page of the image document shares one resolution, so its pages keep the
-        // source's sizes; the lowest a page needed is used for all.
-        used = Some(used.map_or(page_dpi, |u: f64| u.min(page_dpi)));
+        // each page at its own best resolution: the pictures fill their source pages' sizes, so they need not share one
+        if page_dpi < dpi - 0.5 {
+            lowered += 1;
+            lowest = lowest.min(page_dpi);
+        }
         let r = renderer.render(RenderRequest { page, scale, tag: PRINT_TAG, ..Default::default() });
         if let Some(e) = r.error {
             return Err(format!("page {}: {e}", page + 1));
@@ -45,8 +47,19 @@ pub fn rasterize(doc: &Document, pages: &[usize], raster: &Raster, content: Cont
         over_white(&mut rgba, raster.grayscale);
         images.push((format!("page-{}.png", page + 1), encode_png(r.width, r.height, &rgba)?));
     }
-    let dpi = used.unwrap_or(dpi);
-    let doc = pdfcraft_create::from_images_with_resolution(&images, ImageResolution::Dpi(dpi)).map_err(|e| e.to_string())?;
+    if lowered > 0 {
+        // said (item 76, review: the print never said a page was drawn at less than asked)
+        pdfcraft_geom::limits::hit("print.as_image_dpi", || {
+            format!(
+                "{lowered} page(s) too large for the renderer's {} million pixels at {dpi} dpi were printed as images at less, the lowest at {:.0} dpi",
+                pdfcraft_render::MAX_PIXELS / 1e6,
+                lowest.floor()
+            )
+        });
+    }
+    // each picture fills its source page's size (a picture's pixels, rounded up, would make a page drawn at a low resolution larger)
+    let sizes: Vec<(f64, f64)> = pages.iter().map(|p| src.sizes.get(*p).map_or((0.0, 0.0), |&(w, h)| (f64::from(w), f64::from(h)))).collect();
+    let doc = pdfcraft_create::from_images_sized(&images, &sizes).map_err(|e| e.to_string())?;
     pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())
 }
 

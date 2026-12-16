@@ -71,7 +71,7 @@ pub(super) fn lex(src: &str) -> Result<Vec<Token>, String> {
                         }
                     }
                     if s.len() > MAX_STRING {
-                        return Err(format!("line {line}: a string is too long"));
+                        return Err(format!("line {line}: a string is too long (more than 1 MiB)"));
                     }
                 }
                 out.push(Token { tok: Tok::Str(s), line });

@@ -226,7 +226,6 @@ pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
     // save and restore them too (ISO 32000-2 §9.4.1, as corrected by the PDF Association's
     // errata, issue 368), as the renderer does.
     let mut saved: Vec<(TextState, Matrix, Matrix)> = Vec::new();
-    let mut unsaved = 0usize;
     let (mut tm, mut tlm) = (Matrix::IDENTITY, Matrix::IDENTITY);
     for op in pdfcraft_content::parse(&page_content(doc, page)).ops {
         crate::count_mark_reads(1);
@@ -246,16 +245,9 @@ pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
             b"EMC" => {
                 stack.pop();
             }
-            b"q" if saved.len() < MAX_SAVED => saved.push((gs.clone(), tm, tlm)),
-            b"q" => {
-                pdfcraft_geom::limits::hit("a11y.heading_saves", || {
-                    "text inside more than 256 nested saves was placed without its saved state when headings were read (a bound against \
-                     damaged files)"
-                        .to_string()
-                });
-                unsaved += 1;
-            }
-            b"Q" if unsaved > 0 => unsaved -= 1,
+            // Any depth: a level holds the text state (its font name shared, not copied) and two matrices, so the saved levels
+            // grow with the operators already read (item 76, review: the 256 it was held to protected nothing).
+            b"q" => saved.push((gs.clone(), tm, tlm)),
             b"Q" => {
                 if let Some(saved) = saved.pop() {
                     (gs, tm, tlm) = saved;
@@ -268,7 +260,7 @@ pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
             }
             b"Tf" => {
                 gs.size = op.num(1).unwrap_or(gs.size);
-                gs.font = op.name(0).map(<[u8]>::to_vec);
+                gs.font = op.name(0).map(std::rc::Rc::<[u8]>::from);
                 if let Some(name) = op.name(0)
                     && !metrics.contains_key(name)
                     && let Some(f) = fonts.get(name).map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned())
@@ -302,7 +294,7 @@ pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
             _ => {}
         }
         let shows = matches!(op.op.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"");
-        let Some(m) = gs.font.as_ref().and_then(|f| metrics.get(f)).filter(|_| shows) else { continue };
+        let Some(m) = gs.font.as_ref().and_then(|f| metrics.get(&f[..])).filter(|_| shows) else { continue };
         if op.op != b"Tj" && op.op != b"TJ" {
             if op.op == b"\"" {
                 gs.word_spacing = op.num(0).unwrap_or(gs.word_spacing);
@@ -352,14 +344,11 @@ pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
     out
 }
 
-/// How deep `q` nests before the text state stops being saved (a hostile stream can nest millions).
-const MAX_SAVED: usize = 256;
-
 /// The graphics state that places glyphs: the CTM, the font and the text state parameters.
 #[derive(Clone)]
 struct TextState {
     ctm: Matrix,
-    font: Option<Vec<u8>>,
+    font: Option<std::rc::Rc<[u8]>>,
     size: f64,
     char_spacing: f64,
     word_spacing: f64,

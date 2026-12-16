@@ -294,7 +294,7 @@ impl Stream {
     /// typed, so a caller can tell a spent limit from corrupt data, `max` bounds all filter
     /// stages together, and the result gives the bytes they decoded (the work done, on success
     /// and on failure).
-    pub(crate) fn decoded_within_counted(&self, max: usize) -> Result<(Vec<u8>, usize), (pdfcraft_filters::FilterError, usize)> {
+    pub fn decoded_within_counted(&self, max: usize) -> Result<(Vec<u8>, usize), (pdfcraft_filters::FilterError, usize)> {
         let decode = |chain: &[(Filter, Params)], data: &[u8], max| {
             pdfcraft_filters::decode_tolerant_counted(chain, data, max).map(|(v, _, spent)| (v, spent))
         };

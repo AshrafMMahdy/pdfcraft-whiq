@@ -813,6 +813,13 @@ pub(crate) struct Ruled {
 /// is larger than all the others together (a frame round the page: a drawing's border and title block), it is left to the text
 /// layout, as before. A table keeps to the agreed size of a table ([`MAX_COLS`], D1). A page whose drawing has more lines than
 /// are read ([`Page::rules_cut`]) is left to the text layout, and the answer's warnings say so.
+/// Level and upright lines tested for touching on one page, to find a table's grid.
+// AGREED LIMIT (owner, 2026-11-28): 1,000,000 line pairs tested a page for a table's grid — past them the page's tables are read from the
+// text layout, and the answer says so — why: item 26 rule 5 (classified in item 76), the figure of the export's other pairwise tests
+// (bullets, overlays) — necessary because each level line is tested against every upright one across it, so a dense drawing costs their
+// product (it was bounded by the 20,000 lines a page's geometry held until item 76).
+const GRID_TESTS: usize = 1_000_000;
+
 pub(crate) fn ruled_tables(p: &Page) -> Vec<Ruled> {
     if p.words.is_empty() {
         return Vec::new();
@@ -853,12 +860,24 @@ pub(crate) fn ruled_tables(p: &Page) -> Vec<Ruled> {
     let mut parent: Vec<usize> = (0..n).collect();
     let mut by_x: Vec<usize> = (0..vs.len()).collect();
     by_x.sort_by(|a, b| vs[*a][0].total_cmp(&vs[*b][0]));
+    let mut tests = 0usize;
     for (hi, h) in hs.iter().enumerate() {
         let from = by_x.partition_point(|&v| vs[v][0] < h[1] - COL_TOL);
         for &vi in by_x.get(from..).unwrap_or_default() {
             let v = vs[vi];
             if v[0] > h[2] + COL_TOL {
                 break;
+            }
+            tests += 1;
+            if tests > GRID_TESTS {
+                pdfcraft_geom::limits::hit("export.table_crossings", || {
+                    format!(
+                        "page {} draws more crossing lines than are tested ({GRID_TESTS} a page), so its tables were read from the text \
+                         layout, not from their borders",
+                        p.number + 1
+                    )
+                });
+                return Vec::new();
             }
             if h[0] >= v[1] - COL_TOL && h[0] <= v[2] + COL_TOL {
                 let (a, b) = (find(&mut parent, hi), find(&mut parent, hs.len() + vi));

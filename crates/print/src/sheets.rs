@@ -298,10 +298,12 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
                 let Some(n) = nx.checked_mul(ny) else {
                     return Err(PrintError::Invalid("the poster would need more sheets than can be counted; use a smaller scale".into()));
                 };
+                // (the sheets of every page so far count with this page's: the check is of the whole print, not one page)
+                let total = sheets.len().saturating_add(n);
                 pdfcraft_cos::memory::fits(
-                    (n as u64).saturating_mul(1024),
-                    &format!("A poster of {n} sheets"),
-                    "use a smaller scale or larger tiles.",
+                    (total as u64).saturating_mul(1024),
+                    &format!("A poster print of {total} sheets"),
+                    "use a smaller scale, larger tiles or fewer pages.",
                 )
                 .map_err(PrintError::Invalid)?;
                 // Tiles from the top-left, row by row.

@@ -654,6 +654,12 @@ impl Walk {
         }
         scope.report.images_removed += 1;
         piece.changed = true;
+        // (item 76: an inline image is not cleared in place as an image XObject is, so the whole of it goes: said, never only counted)
+        pdfcraft_geom::limits::hit("redact.inline_image_removed_whole", || {
+            "an inline image the redaction touched was removed whole (only the covered part of an image object is cleared in place; an image written \
+             inside the page's content is taken out entirely)"
+                .to_string()
+        });
         None
     }
 

@@ -81,7 +81,7 @@ impl Parser {
     fn link(&mut self) -> Result<(), String> {
         self.chain += 1;
         if self.chain > MAX_CHAIN {
-            return Err(format!("line {}: an expression is too long", self.line()));
+            return Err(format!("line {}: an expression is too long (more than {MAX_CHAIN} operators and accessors)", self.line()));
         }
         Ok(())
     }

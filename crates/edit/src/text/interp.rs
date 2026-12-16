@@ -19,6 +19,8 @@ pub(super) struct TextState {
     pub(super) stroke: Vec<Op>,
     pub(super) line_width: Option<f64>,
     ext_gstate: Vec<Vec<u8>>,
+    /// Whether an older selection fell out of `ext_gstate` (see [`select_gs`]).
+    gs_dropped: bool,
     /// The dash pattern and line cap in force (see [`Ts`]): compared, not restated.
     pub(super) dash: Dash,
     pub(super) line_cap: i64,
@@ -38,6 +40,7 @@ impl TextState {
             stroke: ts.stroke.clone(),
             line_width: ts.line_width,
             ext_gstate: ts.ext_gstate.clone(),
+            gs_dropped: ts.gs_dropped,
             dash: ts.dash.clone(),
             line_cap: ts.line_cap,
         }
@@ -61,6 +64,14 @@ impl TextState {
         let shared = self.ext_gstate.iter().zip(&current.ext_gstate).take_while(|(a, b)| a == b).count();
         for name in self.ext_gstate.iter().skip(shared) {
             v.push(Op::new("gs", vec![Object::Name(name.clone())]));
+        }
+        // said when a paragraph is restated, not when text is only read (item 76, review)
+        if self.gs_dropped {
+            pdfcraft_geom::limits::hit("edit.gs_in_force", || {
+                format!(
+                    "text was drawn with more than {MAX_GS} graphics states (ExtGState) in force; an edited paragraph restates only the latest {MAX_GS}"
+                )
+            });
         }
         // A reselected ExtGState may set `/LW`, so the width (already the effective one) follows it.
         let reselected = !v.is_empty();
@@ -223,6 +234,8 @@ pub(super) struct Ts {
     pub(super) line_width: Option<f64>,
     /// The ExtGState resources selected with `gs`, oldest first (see [`select_gs`]).
     pub(super) ext_gstate: Vec<Vec<u8>>,
+    /// Whether an older selection fell out of `ext_gstate`.
+    pub(super) gs_dropped: bool,
     /// The dash pattern a `d` or an ExtGState's `/D` set (initially solid: `[] 0`).
     pub(super) dash: Dash,
     /// The line cap a `J` or an ExtGState's `/LC` set (initially 0, butt).
@@ -255,16 +268,15 @@ const MAX_GS: usize = 32;
 
 /// Record `gs /name` in `list`. A `gs` sets every parameter its dictionary names to an absolute
 /// value, so a later selection of the same dictionary overrides the earlier one completely: the
-/// earlier entry goes, which keeps replaying the list equivalent to replaying the stream.
-fn select_gs(list: &mut Vec<Vec<u8>>, name: &[u8]) {
+/// earlier entry goes, which keeps replaying the list equivalent to replaying the stream. Whether the oldest fell out.
+fn select_gs(list: &mut Vec<Vec<u8>>, name: &[u8]) -> bool {
     list.retain(|n| n != name);
-    if list.len() >= MAX_GS {
+    let dropped = list.len() >= MAX_GS;
+    if dropped {
         list.remove(0);
-        pdfcraft_geom::limits::hit("edit.gs_in_force", || {
-            "text was drawn with more than 32 graphics states (ExtGState) in force; an edited paragraph restates only the latest 32".to_string()
-        });
     }
     list.push(name.to_vec());
+    dropped
 }
 
 /// The text-showing operators of one stream with their text, font, box and baseline.
@@ -474,6 +486,7 @@ impl Carry {
             stroke: Vec::new(),
             line_width: None,
             ext_gstate: Vec::new(),
+            gs_dropped: false,
             dash: (std::sync::Arc::from([]), 0.0),
             line_cap: 0,
         };
@@ -893,8 +906,10 @@ pub(super) fn interpret(
             b"Ts" => ts.rise = op.num(0).unwrap_or(0.0),
             b"Tr" => ts.render_mode = op.operands.first().and_then(Object::as_int).unwrap_or(-1),
             b"gs" => {
-                if let Some(name) = op.name(0) {
-                    select_gs(&mut ts.ext_gstate, name);
+                if let Some(name) = op.name(0)
+                    && select_gs(&mut ts.ext_gstate, name)
+                {
+                    ts.gs_dropped = true;
                 }
                 let params = op.name(0).and_then(|name| states.get(name)).map(|p| doc.resolve(p));
                 if let Some(params) = params.as_deref().and_then(Object::as_dict) {

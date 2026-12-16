@@ -54,7 +54,7 @@ pub(super) fn patch_da(da: &str, size: Option<f64>, patch: &LookPatch) -> String
     if patch.font.is_some() || size.is_some() {
         let old = appearance::parse_da(da);
         let font = patch.font.map_or_else(|| old.font.clone(), |f| f.resource().to_string());
-        // Within 0–300 points: `set_props` refuses more, and `parse_da` reads a file's larger size as 300.
+        // A size asked is within 0–300 points (`set_props` refuses more); a file's own larger size is kept as it is (drawn at 300, said).
         let size = appearance::fmt(size.unwrap_or(old.size));
         let at = toks.iter().enumerate().rev().find(|(i, t)| t.as_str() == "Tf" && *i >= 2).map(|(i, _)| i);
         match at {

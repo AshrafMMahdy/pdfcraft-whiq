@@ -222,7 +222,7 @@ fn walk<V: Visitor>(doc: &Document, pages: &[Page], v: &mut V) {
     let page_index: HashMap<ObjRef, usize> = pages.iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
     let mut w = Walker { doc, role_map, page_index, seen: HashSet::new(), frames: Vec::new(), tasks: Vec::new(), opened: 0 };
     if root.as_dict().is_some_and(|d| d.contains(b"K")) {
-        w.tasks.push(Task::Node { loc: Loc { owner: root, path: vec![Step::K] }, depth: 0, page: None });
+        w.tasks.push(Task::Node { loc: Loc { owner: root, path: vec![Step::K] }, page: None });
     }
     while let Some(task) = w.tasks.pop() {
         w.step(task, v);
@@ -265,10 +265,10 @@ impl Loc {
 
 /// Work still to do. The walk is depth first: the last task pushed runs first.
 enum Task {
-    /// Read the value at `loc`, a kid at nesting `depth`, on page `page` if known.
-    Node { loc: Loc, depth: usize, page: Option<usize> },
-    /// Items `next..len` of the array at `loc`, each at nesting `depth`.
-    Items { loc: Loc, next: usize, len: usize, depth: usize, page: Option<usize> },
+    /// Read the value at `loc`, a kid on page `page` if known (any depth: item 76, the nesting it carried bounded nothing).
+    Node { loc: Loc, page: Option<usize> },
+    /// Items `next..len` of the array at `loc`.
+    Items { loc: Loc, next: usize, len: usize, page: Option<usize> },
     /// The innermost open element has no more kids.
     Close,
 }
@@ -291,13 +291,13 @@ struct Walker<'a> {
 impl Walker<'_> {
     fn step<V: Visitor>(&mut self, task: Task, v: &mut V) {
         match task {
-            Task::Node { loc, depth, page } => self.node(&loc, depth, page, v),
-            Task::Items { loc, next, len, depth, page } => {
+            Task::Node { loc, page } => self.node(&loc, page, v),
+            Task::Items { loc, next, len, page } => {
                 // The rest of the array waits below the item that is read now.
                 if next + 1 < len {
-                    self.tasks.push(Task::Items { loc: loc.clone(), next: next + 1, len, depth, page });
+                    self.tasks.push(Task::Items { loc: loc.clone(), next: next + 1, len, page });
                 }
-                self.tasks.push(Task::Node { loc: loc.with(Step::Index(next)), depth, page });
+                self.tasks.push(Task::Node { loc: loc.with(Step::Index(next)), page });
             }
             Task::Close => self.close(v),
         }
@@ -305,33 +305,33 @@ impl Walker<'_> {
 
     /// A kid: arrays hand their items on one level deeper, a reference is read once, and only a
     /// dictionary can open an element.
-    fn node<V: Visitor>(&mut self, loc: &Loc, depth: usize, page: Option<usize>, v: &mut V) {
+    fn node<V: Visitor>(&mut self, loc: &Loc, page: Option<usize>, v: &mut V) {
         let Some(value) = loc.value() else { return };
         match value {
             Object::Array(items) if !items.is_empty() => {
-                self.tasks.push(Task::Items { loc: loc.clone(), next: 0, len: items.len(), depth: depth + 1, page });
+                self.tasks.push(Task::Items { loc: loc.clone(), next: 0, len: items.len(), page });
             }
             Object::Int(_) => self.mark_content(),
-            Object::Ref(r) => self.reference(*r, depth, page, v),
-            Object::Dict(_) => self.dict(loc, depth, page, None, v),
+            Object::Ref(r) => self.reference(*r, page, v),
+            Object::Dict(_) => self.dict(loc, page, None, v),
             _ => {}
         }
     }
 
     /// An indirect kid, read unless it has been read before.
-    fn reference<V: Visitor>(&mut self, r: ObjRef, depth: usize, page: Option<usize>, v: &mut V) {
+    fn reference<V: Visitor>(&mut self, r: ObjRef, page: Option<usize>, v: &mut V) {
         if !self.seen.insert(r) {
             return;
         }
         let target = self.doc.get(r);
         if target.as_dict().is_some() {
-            self.dict(&Loc { owner: target, path: Vec::new() }, depth, page, Some(r), v);
+            self.dict(&Loc { owner: target, path: Vec::new() }, page, Some(r), v);
         }
     }
 
     /// A dictionary. Marked content and object references only mark the open element; a
     /// dictionary with /S is an element, and its /K kids are read inside it.
-    fn dict<V: Visitor>(&mut self, loc: &Loc, depth: usize, page: Option<usize>, object: Option<ObjRef>, v: &mut V) {
+    fn dict<V: Visitor>(&mut self, loc: &Loc, page: Option<usize>, object: Option<ObjRef>, v: &mut V) {
         let Some(d) = loc.value().and_then(|o| o.as_dict()) else { return };
         match d.name(b"Type") {
             Some(b"MCR") => return self.mark_content(),
@@ -377,7 +377,7 @@ impl Walker<'_> {
         }
         self.tasks.push(Task::Close);
         if d.contains(b"K") {
-            self.tasks.push(Task::Node { loc: loc.with(Step::K), depth: depth + 1, page });
+            self.tasks.push(Task::Node { loc: loc.with(Step::K), page });
         }
     }
 

@@ -135,7 +135,7 @@ const MAX_GLOBALS: usize = pdfcraft_cos::MAX_DECODED;
 /// would cost more than the limit allows. Rows past the image's height are dropped, and too few
 /// rows are refused by the caller. Globals that can't be read refuse the image, rather than
 /// decoding it without them. They are decoded before the page's size is known, so the page's
-/// limit can't bound them; they have [`MAX_GLOBALS`] of their own.
+/// limit can't bound them; they are held to one decode's agreed bound ([`MAX_GLOBALS`], D7's 1 GiB).
 fn jbig2(doc: &Document, s: &Stream) -> Result<Vec<u8>, String> {
     let globals = match decode_parms(doc, s).get(b"JBIG2Globals").map(|g| doc.resolve(g)).as_deref() {
         Some(Object::Stream(g)) => {
@@ -353,10 +353,10 @@ fn no_transparency() {
     });
 }
 
-/// Width and height as sizes, when both are positive.
+/// Width and height as sizes, when both are positive (a product past the address space is refused by [`room`] as too large, not
+/// here as no size: item 76, review).
 fn size(w: i64, h: i64) -> Option<(usize, usize)> {
     let (w, h) = (usize::try_from(w).ok()?, usize::try_from(h).ok()?);
-    (w as u64).checked_mul(h as u64)?;
     (w > 0 && h > 0).then_some((w, h))
 }
 

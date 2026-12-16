@@ -2003,6 +2003,9 @@ fn styled_fallback_same_base_font_and_character_keep_both_weights() {
         }
     }
     assert_eq!(inherited, [false, true], "the fixture must exercise both weights of the same BaseFont");
+    // Item 76 (review): past 64 words added or removed the draft is one change, and the answer says so in those words.
+    let _ = block.edited_spans(&format!("alpha {}beta", "x ".repeat(70)));
+    assert!(pdfcraft_geom::limits::take().iter().any(|n| n.contains("added or removed more than 64 words")));
     text::replace_block(&mut doc, 0, 0, "alpha ш beta ш").unwrap();
     let doc = reopen(&doc);
     let fonts = fallback_fonts(&doc);
@@ -7098,6 +7101,18 @@ fn a_text_session_commits_what_a_rewrite_writes_whatever_it_laid_out_before() {
 }
 
 /// A one-page document whose resources have `/GS0` (30 % opacity) and `/L1`, a layer that is OFF.
+/// Item 76 (review): more than 32 graphics states in force is said when an edited paragraph is restated, not when text is only read.
+#[test]
+fn many_graphics_states_are_said_when_a_paragraph_is_restated_not_read() {
+    let states: String = (0..40).map(|i| format!("/A{i} gs ")).collect();
+    let mut doc = row_state_page(&format!("{states}BT /F1 12 Tf 72 700 Td (hello world) Tj ET"));
+    let _ = pdfcraft_geom::limits::take();
+    let _ = text::text_blocks(&doc, 0).unwrap();
+    assert!(!pdfcraft_geom::limits::take().iter().any(|n| n.contains("graphics states")), "a read says nothing");
+    text::replace_block(&mut doc, 0, 0, "hello there").unwrap();
+    assert!(pdfcraft_geom::limits::take().iter().any(|n| n.contains("more than 32 graphics states (ExtGState) in force")));
+}
+
 fn row_state_page(content: &str) -> Document {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] /Order [5 0 R] >> >> >>".into(),
@@ -7457,6 +7472,19 @@ fn page_background_from_content(content: &str, resources: &str) -> Option<[f64; 
     }
     bytes.extend_from_slice(format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n").as_bytes());
     page_background(&Document::open(Arc::new(bytes)).unwrap(), 0).unwrap()
+}
+
+/// Item 76 (review): saves nest to any depth (past 64 an inner level's colour was taken for the outer one's), and past 64 clipping
+/// rectangles the background is unknown and said.
+#[test]
+fn page_background_reads_any_save_depth_and_says_the_clip_limit() {
+    let deep = format!("{}1 0 0 rg q 0 0 1 rg Q 0 0 500 700 re f", "q ".repeat(66));
+    assert_eq!(page_background_from_content(&deep, ""), Some([1.0, 0.0, 0.0]), "the colour of the level the fill is at");
+    let clips = format!("{}1 g 0 0 500 700 re f", "0 0 500 700 re W n ".repeat(65));
+    assert_eq!(page_background_from_content(&clips, ""), None);
+    assert!(pdfcraft_geom::limits::take().iter().any(|n| n.contains("more than 64 clipping rectangles")));
+    let few = format!("{}1 g 0 0 500 700 re f", "0 0 500 700 re W n ".repeat(64));
+    assert_eq!(page_background_from_content(&few, ""), Some([1.0; 3]), "64 clips are tracked");
 }
 
 fn assert_page_background_fill_cases(gs: &str) {

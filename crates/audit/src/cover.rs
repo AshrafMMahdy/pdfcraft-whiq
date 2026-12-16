@@ -28,6 +28,9 @@ use crate::AuditError;
 const MAX_DEPTH: usize = 32;
 /// Bound on total operators walked per page, so a hostile stream cannot spin forever.
 /// Hitting it fails the audit: a truncated walk must never report "clean".
+// AGREED LIMIT (owner, 2026-11-28): 2,000,000 operators walked a page by the hidden-text audit, Form artwork counted each time it is drawn
+// — past it the audit fails, naming it — why: item 26 rule 5 (classified in item 76) — necessary because a form drawn again is walked
+// again (up to the agreed 50,000 entries a page), so a hostile page multiplies its own operators.
 const MAX_OPS: usize = 2_000_000;
 
 /// One opaque filled rectangle, in page user space.

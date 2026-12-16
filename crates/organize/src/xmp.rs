@@ -19,7 +19,7 @@ use crate::OrganizeError;
 use crate::pdfx::esc;
 
 /// Decoding limit for an XMP packet (they are a few kB; padding rarely takes them past 100 kB).
-const MAX_XMP: usize = 16 << 20;
+pub(crate) const MAX_XMP: usize = 16 << 20;
 
 const DC: &str = "http://purl.org/dc/elements/1.1/";
 const PDF: &str = "http://ns.adobe.com/pdf/1.3/";

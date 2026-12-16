@@ -61,7 +61,12 @@ pub fn render_preview(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<
     let mut images: Vec<Vec<u8>> = Vec::new();
     let overwrite = a.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
     let mut renamed: Vec<Value> = Vec::new();
-    let mut used = 400usize;
+    // counted as sent (item 76, review: estimates of 400 and 200 characters, and SVG counted in bytes, not as the answer rule counts):
+    // the answer's own fields, and the 600 characters its continuation fields may take (export_markdown's agreed figure, for the same
+    // fields)
+    let mut used = super::answer_cap::answer_chars(
+        &json!({"document": handle(id), "name": name, "page_count": count, "format": if png { "png" } else { "svg" }, "text_layer": !png && text_layer, "pages": []}),
+    ) + 600;
     let mut done = 0usize;
     for &p in &rest {
         ctx.check()?;
@@ -117,13 +122,17 @@ pub fn render_preview(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<
                 }
             }
         };
-        let n = if out_dir.is_some() {
-            200
-        } else if png {
-            bytes.len() * 4 / 3 + 200
-        } else {
-            bytes.len() + 200
-        };
+        // the page's entry as it will be sent (a PNG goes beside it, counted in base64 as sent)
+        let mut probe = entry.clone();
+        match &out_dir {
+            Some(dir) => {
+                probe["path"] = json!(dir.join(format!("{stem}_p{:04}.{ext}", p + 1)).to_string_lossy());
+                probe["bytes"] = json!(bytes.len());
+            }
+            None if png => probe["image"] = json!(images.len()),
+            None => probe["svg"] = json!(String::from_utf8_lossy(&bytes)),
+        }
+        let n = super::answer_cap::answer_chars(&probe) + 1 + if out_dir.is_none() && png { bytes.len().div_ceil(3) * 4 } else { 0 };
         if !pages.is_empty() && used + n > budget {
             break;
         }
@@ -142,9 +151,7 @@ pub fn render_preview(e: &mut Engine, a: &Map<String, Value>, ctx: &Ctx) -> Res<
                 entry["image"] = json!(images.len());
                 images.push(bytes);
             }
-            None => {
-                entry["svg"] = json!(String::from_utf8_lossy(&bytes));
-            }
+            None => entry = probe,
         }
         pages.push(entry);
         done += 1;

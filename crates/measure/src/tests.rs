@@ -505,8 +505,73 @@ fn a_box_drawn_with_lines_is_a_filled_box() {
     assert_eq!(fills, vec![([90.0, 674.0, 306.0, 703.0], [0.827, 0.875, 0.933]), ([0.0, 400.0, 100.0, 420.0], [0.5; 3])], "{fills:?}");
 }
 
+#[test]
+/// Item 76 (review): boxes of one path are told from rings in pairs, at most 1,000,000 pairs a page, said when passed; a nonzero path
+/// whose boxes all turn one way has no ring and is not tested at all.
+fn ring_tests_are_bounded_and_said() {
+    snap_budget();
+    let boxes = |n: usize, paint: &str| fixture(&format!("{}{paint}", "0 0 1 1 re ".repeat(n)), "", &[]);
+    let g = snap::geometry(&boxes(1_200, "f"), 0).unwrap();
+    assert_eq!(g.fills.len(), 1_200, "1,440,000 pairs, none tested");
+    let g = snap::geometry(&boxes(999, "f*"), 0).unwrap();
+    assert_eq!(g.fills.len(), 999, "998,001 pairs tested: equal boxes are no ring");
+    let g = snap::geometry(&boxes(1_001, "f*"), 0).unwrap();
+    assert!(g.fills.is_empty());
+    assert!(pdfcraft_geom::limits::take().iter().any(|n| n.contains("1001 filled boxes were not read as fills")));
+}
+
 /// Item 76: a page's snap geometry shares the memory budget (it had 20,000 segments and 16 MiB of its own). The tests of where it
-/// stops set a budget worth those 20,000 segments (64 bytes each); every test of this binary sets the same, so they agree.
+/// stops set a small budget (1,280,000 bytes, about 8,000 segments less the content held); every test of this binary sets the same,
+/// so they agree.
 fn snap_budget() {
     pdfcraft_cos::memory::set_budget(20_000 * 64);
+}
+
+/// Item 76 (review): the sweep that tells whether an area's boundary crosses itself answers as the test of every pair of edges does,
+/// on boundaries made to touch and overlap (corners on a small grid); it finds every crossing the old pairwise test found; and it
+/// takes n log n steps on a large boundary.
+#[test]
+fn self_crossing_sweep_agrees_with_every_pair() {
+    let every_pair = |points: &[Point]| (0..points.len()).any(|i| (i + 1..points.len()).any(|j| super::edges_meet(points, i, j)));
+    let old = |points: &[Point]| {
+        let n = points.len();
+        let edge = |i: usize| (points[i], points[(i + 1) % n]);
+        (0..n).any(|i| {
+            (i + 2..n).any(|j| {
+                !(i == 0 && j + 1 == n) && {
+                    let ((a, b), (c, d)) = (edge(i), edge(j));
+                    snap::intersection(a, b, c, d).is_some()
+                }
+            })
+        })
+    };
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = |m: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % m
+    };
+    let mut crossing = 0;
+    for case in 0..300_000 {
+        let n = 3 + next(10) as usize;
+        let grid = [3, 4, 1000][case % 3];
+        let points: Vec<Point> = (0..n).map(|_| [next(grid) as f64, next(grid) as f64]).collect();
+        if points.windows(2).any(|p| distance(p[0], p[1]) < 1e-6) || distance(points[0], points[n - 1]) < 1e-6 {
+            continue;
+        }
+        let want = every_pair(&points);
+        crossing += usize::from(want);
+        assert_eq!(super::crosses_itself(&points), want, "{points:?}");
+        assert!(want || !old(&points), "the old test found a crossing: {points:?}");
+    }
+    assert!(crossing > 10_000, "{crossing}");
+    // a boundary of 500,000 corners (a fine circle) is checked at once, and one moved corner found
+    let mut circle: Vec<Point> =
+        (0..500_000).map(|i| (i as f64) * std::f64::consts::TAU / 500_000.0).map(|t| [1000.0 * t.cos(), 1000.0 * t.sin()]).collect();
+    let started = std::time::Instant::now();
+    assert!(!super::crosses_itself(&circle));
+    circle[250_000] = [1500.0, 0.0];
+    assert!(super::crosses_itself(&circle));
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
 }

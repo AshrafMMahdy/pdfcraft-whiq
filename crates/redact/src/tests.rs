@@ -2996,7 +2996,6 @@ fn an_inline_widget_of_the_field_on_another_page_goes_with_it() {
     assert!(!bytes.windows(14).any(|w| w == b"SIBLING-SECRET"), "the field value survived through the sibling widget");
 }
 
-
 /// A horizontal stroke's construction box has no area, so it overlapped nothing and stayed under
 /// the mark. The painted stroke is as wide as the line: a 12 pt line centred 5 pt above the mark
 /// reaches into it and goes; a 1 pt line there does not and stays.
@@ -3065,7 +3064,6 @@ fn a_surplus_operand_before_the_line_width_does_not_hide_the_stroke() {
     assert_eq!(r.paths_removed, 1, "{r:?}");
     assert!(!content(&doc, 0).contains("100 60 l"));
 }
-
 
 /// `/Subtype 8 0 R` naming `/Image` is still an image, and the renderer draws it. Redaction read
 /// only a direct name, so it kept the `Do` and the samples under the box (#6750). The direct
@@ -3160,12 +3158,11 @@ fn an_xobject_of_unknown_subtype_with_a_bbox_of_the_wrong_length_counts() {
     }
 }
 
-
 mod limits;
+mod operands_from_the_end;
 mod property_retirement;
 mod surviving_references;
 mod text_state;
-mod operands_from_the_end;
 mod unparsed;
 
 /// `[(FIRSTARR)] [(LASTARR)] TJ` is malformed (a surplus array operand), but the operator still

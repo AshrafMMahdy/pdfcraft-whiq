@@ -417,7 +417,8 @@ fn font_size_input(ui: &mut egui::Ui, size: &mut f64) {
 
 fn typed_font_size(text: &str) -> Option<f64> {
     let value = text.trim().parse::<f64>().ok()?;
-    (value.is_finite() && (1.0..=500.0).contains(&value)).then_some(value)
+    // (any size above 0, as the text tools take it: it ignored a size outside 1-500 without a word, item 76)
+    (value.is_finite() && value > 0.0).then_some(value)
 }
 
 #[cfg(test)]
@@ -439,10 +440,11 @@ mod typed_size_tests {
 
     #[test]
     fn typed_sizes_accept_small_fractional_values_and_reject_invalid_input() {
-        for value in ["1", "4", "6.5", " 13.25 ", "500"] {
+        // any size above 0, as the text tools take it (item 76: a size outside 1-500 was ignored without a word)
+        for value in ["1", "4", "6.5", " 13.25 ", "500", "0.5", "501"] {
             assert_eq!(typed_font_size(value), Some(value.trim().parse().unwrap()));
         }
-        for value in ["", "0", "-1", "0.5", "501", "NaN", "inf", "1e999", "small"] {
+        for value in ["", "0", "-1", "NaN", "inf", "1e999", "small"] {
             assert_eq!(typed_font_size(value), None, "{value}");
         }
     }

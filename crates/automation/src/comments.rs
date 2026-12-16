@@ -570,6 +570,10 @@ impl Automation {
                     )));
                 }
                 let h = if kind == "initials" { 24.0 } else { 32.0 };
+                // (a signature past its bounds is refused naming them: it was drawn empty and answered "nothing to draw", item 76)
+                if let Some(why) = pdfcraft_engine::script_refusal(t) {
+                    return Err(ToolError::InvalidArgs(why));
+                }
                 let shape = pdfcraft_engine::typed_signature_shape(at, t, h, i64::from(info.rotation))
                     .ok_or_else(|| ToolError::InvalidArgs("text has nothing to draw".into()))?;
                 (shape, String::new())

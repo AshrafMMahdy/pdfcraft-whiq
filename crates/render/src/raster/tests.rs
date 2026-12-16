@@ -1135,6 +1135,17 @@ fn strip_image_pdf(width: u32, body: &str, space: &str, encoded: &str, alpha: Op
     ).into_bytes()
 }
 
+/// Item 76 (review): an image the renderer cannot draw (here past its 2^28 pixels for one image, or with data that cannot be decoded)
+/// is said, once a page, not left out without a word.
+#[test]
+fn an_undrawable_image_is_said() {
+    for (width, encoded) in [(1u32 << 29, "00".to_string()), (4, "zz".to_string())] {
+        let pdf = strip_image_pdf(width, "q 16 0 0 1 2 2 cm /Im0 Do Q q 16 0 0 1 2 2 cm /Im0 Do Q\n", "DeviceGray", &encoded, None);
+        let page = render_first_page(pdf);
+        assert_eq!(page.warnings.iter().filter(|w| **w == RenderWarning::ImageUndrawn).count(), 1, "{width}: {:?}", page.warnings);
+    }
+}
+
 // Safe on the original renderer too: 192 KiB RGB / 64 KiB gray sources shrink to 16 pixels.
 #[test]
 fn image_resampling_wide_sources_shrink_before_backend_side_limits() {

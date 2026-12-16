@@ -265,7 +265,8 @@ pub fn parse_da(d: &Dict) -> (Rgb, f64) {
             _ => {}
         }
     }
-    (col.map(|x| x.clamp(0.0, 1.0)), size.min(400.0))
+    // (a text annotation's own size, whatever it is: it was drawn at 400 pt at most without a word, item 76)
+    (col.map(|x| x.clamp(0.0, 1.0)), size)
 }
 
 fn ext_gstate(opacity: f64, multiply: bool) -> Option<Dict> {

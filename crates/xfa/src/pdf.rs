@@ -58,10 +58,6 @@ pub const ROUND_KEY: &[u8] = b"PCXfaRound";
 /// and reuses them instead of decoding and embedding the same picture again. Nothing is kept
 /// in the catalog, and a match is by the picture's own hash, never by a map read from the file.
 const IMAGE_SHA_KEY: &[u8] = b"PCXfaSHA256";
-/// Most pages searched for earlier pictures.
-const MAX_PAGES_SEARCHED: usize = 10_000;
-/// Most pictures remembered.
-const MAX_REMEMBERED_IMAGES: usize = 1000;
 
 struct Emitter<'a> {
     doc: &'a mut Document,
@@ -485,9 +481,9 @@ impl Emitter<'_> {
             return Some(r);
         }
         let r = self.new_image_xobject(data, content_type, &hash)?;
-        if self.images.len() < MAX_REMEMBERED_IMAGES {
-            self.images.insert(hash, r);
-        }
+        // every picture remembered (item 76, review: past 1,000 a repeated picture was embedded again without a word; an entry is
+        // its hash and a reference)
+        self.images.insert(hash, r);
         Some(r)
     }
 
@@ -813,14 +809,13 @@ fn has_host(after: &str) -> bool {
 fn earlier_images(doc: &Document, pages: ObjRef) -> HashMap<[u8; 32], ObjRef> {
     let mut out = HashMap::new();
     let kids = doc.get(pages).as_dict().and_then(|d| d.get(b"Kids").map(|k| doc.resolve(k))).and_then(|k| k.as_array().cloned()).unwrap_or_default();
-    for page in kids.iter().filter_map(Object::as_ref).take(MAX_PAGES_SEARCHED) {
+    // every page and picture (item 76, review: past 10,000 pages or 1,000 pictures one was embedded again; the pages are the file's
+    // own list, already read)
+    for page in kids.iter().filter_map(Object::as_ref) {
         let page = doc.get(page);
         let Some(resources) = page.as_dict().and_then(|p| p.get(b"Resources")).map(|r| doc.resolve(r)) else { continue };
         let Some(xobjects) = resources.as_dict().and_then(|r| r.get(b"XObject")).map(|x| doc.resolve(x)) else { continue };
         for r in xobjects.as_dict().into_iter().flat_map(|x| x.iter()).filter_map(|(_, v)| v.as_ref()) {
-            if out.len() >= MAX_REMEMBERED_IMAGES {
-                return out;
-            }
             if let Object::Stream(s) = &*doc.get(r)
                 && s.dict.name(b"Subtype") == Some(b"Image")
                 && let Some(hash) = s.dict.get(IMAGE_SHA_KEY).and_then(Object::as_string).and_then(|h| parse_hex32(&h.bytes))

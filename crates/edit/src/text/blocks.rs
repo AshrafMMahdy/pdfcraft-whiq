@@ -83,9 +83,11 @@ impl TextBlock {
             None => {
                 if self.spans.windows(2).any(|w| w[0].1 != w[1].1) {
                     pdfcraft_geom::limits::hit("edit.changed_words", || {
-                        "an edit changed more than 64 words of one paragraph: its unchanged start and end kept their styles, and the \
-                         words between took the style just before them (edit in smaller steps to keep each word's own style)"
-                            .to_string()
+                        format!(
+                            "an edit added or removed more than {MAX_CHANGED_WORDS} words of one paragraph (a replaced word counts twice): its \
+                             unchanged start and end kept their styles, and the words between took the style just before them (edit in \
+                             smaller steps to keep each word's own style)"
+                        )
                     });
                 }
                 replaced(&original, 0, &old, &chars, &mut sources);
@@ -106,7 +108,7 @@ impl TextBlock {
     }
 }
 
-/// Changed words [`TextBlock::edited_spans`] aligns before it treats the draft as one change.
+/// Words added or removed (a replaced word is both) [`TextBlock::edited_spans`] aligns before it treats the draft as one change.
 /// Myers' diff costs O((N + M) · D) time and O(D²) memory, so bounding D keeps it linear.
 /// Agreed in item 26 (D43, `objects.rs`); item 76 makes the answer say when it is passed.
 const MAX_CHANGED_WORDS: usize = 64;

@@ -39,6 +39,9 @@ const ALREADY_ON_PAGE: f32 = 0.5;
 
 /// The long side of an A4 sheet in points (a letter page's, 792, is shorter): "Downsample to"
 /// is a resolution on paper this size or smaller.
+// AGREED LIMIT (owner, 2026-11-28): 842 pt — a page given in pixels (one point a pixel) larger than A4 is measured as if shrunk to
+// A4 for "Downsample to" (a real scan is read at its own resolution) — why: item 26 rule 4, the paper's own figure (classified in
+// item 76) — necessary because a resolution needs a sheet size to mean anything when the page itself is in pixels.
 const SHEET: f32 = 842.0;
 
 /// How much of `word` the `text` boxes cover, from 0 to 1. Boxes are `[x0, y0, x1, y1]` in page
@@ -231,7 +234,7 @@ pub(crate) fn read_scale(native: Option<f32>, info: &PageInfo, dpi: f32) -> f32 
 }
 
 /// How much a page larger than a sheet is shrunk to be measured as one (1 for a sheet or smaller).
-pub(crate) fn sheet_fit(info: &PageInfo) -> f32 {
+fn sheet_fit(info: &PageInfo) -> f32 {
     (SHEET / info.width.max(info.height).max(1e-3)).min(1.0)
 }
 

@@ -25,7 +25,8 @@ impl Interp<'_> {
             && let Some(d) = self.deadline
             && std::time::Instant::now() > d
         {
-            return Err(RAN_TOO_LONG.into());
+            // its own words: the steps were not spent, the time was (item 76, review)
+            return Err(self.out_of_time());
         }
         #[cfg(target_arch = "wasm32")]
         let _ = before;

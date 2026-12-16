@@ -197,7 +197,7 @@ fn run(task: ExportTask<'_>, mut sink: impl FnMut(&str, Vec<u8>) -> Result<(), S
             };
             // Pages too large for the renderer at the chosen resolution are drawn at the most it
             // allows: say so, rather than leave a smaller image unexplained.
-            let lowered: Vec<f64> = pages.iter().map(|p| ex.dpi_used(*p, dpi)).filter(|used| *used < dpi.clamp(18.0, 1200.0) - 0.5).collect();
+            let lowered: Vec<f64> = pages.iter().map(|p| ex.dpi_used(*p, dpi)).filter(|used| *used < dpi - 0.5).collect();
             if let Some(lowest) = lowered.iter().copied().reduce(f64::min) {
                 msg.push_str(&crate::i18n::fmt(
                     tl!(" ({n} at {dpi} dpi, the largest size they can be drawn at)"),

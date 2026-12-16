@@ -36,14 +36,15 @@ fn image_import_dialog_chooses_dpi_and_cancels() {
     let page = &h.state().session.docs()[0].info.pages[0];
     assert_eq!((page.width, page.height), (8.0, 4.0));
     h.state_mut().begin_image_import(vec![("scan.png".into(), png())]);
-    h.state_mut().image_import.as_mut().unwrap().dpi = 144.0;
+    // (96: a page at least PDF's 3 points a side — item 76: 144 made an 8 x 4 px image a 4 x 2 pt page, now refused)
+    h.state_mut().image_import.as_mut().unwrap().dpi = 96.0;
     h.run_steps(2);
     h.get_by_label("Use custom DPI").click();
     h.run_steps(1);
     h.get_by_label("Create").click();
     h.run_steps(3);
     let page = &h.state().session.docs()[1].info.pages[0];
-    assert_eq!((page.width, page.height), (4.0, 2.0));
+    assert_eq!((page.width, page.height), (6.0, 3.0));
     h.state_mut().begin_image_import(vec![("scan.png".into(), png())]);
     h.run_steps(2);
     h.get_by_label("Cancel").click();

@@ -417,7 +417,8 @@ fn black_and_white_images_become_ccitt_group_4() {
 /// Which 1-bit images qualify for Group 4: those of one colour component, an ICC profile of one
 /// component and a DeviceN of one colourant among them, but not one of three components or two
 /// colourants (more than a bit a pixel); image masks of one bit, as `/BitsPerComponent 1` says or
-/// by default, but not one that says 8; and images of up to 80 million pixels, not one row more.
+/// by default, but not one that says 8; and images of any size the memory budget holds (item 76: there were 80 million pixels at
+/// most, and the two 10,000-pixel-wide images here sat either side of that).
 /// The byte totals count exactly the images stored again.
 #[test]
 fn group_4_takes_images_of_one_bit_a_pixel_within_the_memory_budget() {
@@ -1166,8 +1167,12 @@ fn black_and_white_rgb_stays_rgb_where_grey_would_be_drawn_otherwise() {
     let deep = nested_forms(&mut doc, img, 13);
     page(&mut doc, &[("Im", img), ("F", deep)], &draw(&["Im", "F"]));
     let before = stream(&doc, img);
+    let _ = pdfcraft_geom::limits::take();
     optimize(&mut doc, &settings).unwrap();
     assert_eq!(stream(&doc, img).raw, before.raw, "a use not followed");
+    // and said (item 76, review: the note spoke of downsampling only, and only when that was on)
+    let notes = pdfcraft_geom::limits::take();
+    assert!(notes.iter().any(|n| n.contains("packed to one bit: how each image is drawn could not be measured")), "{notes:?}");
 }
 
 /// An empty document, and a maker of images of only black and white as eight-bit `DeviceRGB`.

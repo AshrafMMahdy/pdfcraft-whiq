@@ -215,7 +215,7 @@ pub(crate) fn isolation(doc: &Document, list: &[Object]) -> Isolation {
     let edges = pieces.comment_edges(&parsed);
     let (mut text_open, mut path_open, mut dirty, mut malformed) = (false, false, false, false);
     let mut stack: Vec<usize> = Vec::new();
-    let (mut marked, mut marked_known) = (0usize, true);
+    let (mut marked, mut marked_known, mut saves_too_deep) = (0usize, true, false);
     let mut split = 0;
     let mut previous_last = None;
     let mut wrappers = Vec::new();
@@ -264,7 +264,10 @@ pub(crate) fn isolation(doc: &Document, list: &[Object]) -> Isolation {
             _ => {}
         }
         match op.op.as_slice() {
-            b"q" if op.operands.is_empty() && stack.len() < ISOLATION_MAX_DEPTH => stack.push(first),
+            // (saves past the bound are refused as deep marked content is, naming the number: they were taken as malformed and the content wrapped
+            // whole without a word, item 76)
+            b"q" if op.operands.is_empty() && stack.len() >= ISOLATION_MAX_DEPTH => saves_too_deep = true,
+            b"q" if op.operands.is_empty() => stack.push(first),
             b"Q" if op.operands.is_empty() => match stack.pop() {
                 Some(open) => {
                     // Only a standalone PdfCraft wrapper pair may later be removed again.
@@ -284,7 +287,7 @@ pub(crate) fn isolation(doc: &Document, list: &[Object]) -> Isolation {
             _ => {}
         }
     }
-    if !marked_known {
+    if !marked_known || saves_too_deep {
         return Isolation::TooDeep;
     }
     if malformed || text_open || path_open || !stack.is_empty() {
@@ -351,7 +354,7 @@ pub(crate) fn place_tagged(doc: &mut Document, page: &pdfcraft_model::Page, tag:
 
 fn too_deep_on_top() -> EditError {
     EditError::Invalid(format!(
-        "the page's marked content is nested more than {} levels deep (a damaged page), so nothing can be added on top of it",
+        "the page's marked content or saved graphics states are nested more than {} levels deep (a damaged page), so nothing can be added on top of it",
         pdfcraft_geom::limits::thousands(ISOLATION_MAX_DEPTH)
     ))
 }

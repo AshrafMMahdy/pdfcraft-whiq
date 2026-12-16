@@ -81,9 +81,9 @@ pub fn view_matrix_for(rotation: i64, crop: [f64; 4]) -> [f64; 6] {
     }
 }
 
-/// Leaf pages in document order, with inherited attributes resolved. Cycles and absurdly deep
-/// trees are cut off rather than followed, as is a tree whose inherited values would take more
-/// than [`max_inherited_copies`] bytes to copy into its leaves; that cut is said.
+/// Leaf pages in document order, with inherited attributes resolved. A cycle ends where a node is
+/// seen again (a tree of any depth is followed: item 76); a tree whose inherited values would take
+/// more than [`max_inherited_copies`] bytes to copy into its leaves is cut there, and that cut is said.
 pub fn pages(doc: &Document) -> Vec<Page> {
     PageTree::new(doc).collect()
 }

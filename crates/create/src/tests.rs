@@ -86,7 +86,7 @@ fn images_become_pages_at_their_resolution() {
 #[test]
 fn image_resolution_override_changes_size_without_resampling() {
     let images = [("photo.png".into(), png_bytes(true)), ("scan.jpg".into(), jpeg_bytes())];
-    for (dpi, sizes) in [(72.0, [(4.0, 2.0), (3.0, 2.0)]), (300.0, [(0.96, 0.48), (0.72, 0.48)])] {
+    for (dpi, sizes) in [(24.0, [(12.0, 6.0), (9.0, 6.0)]), (48.0, [(6.0, 3.0), (4.5, 3.0)])] {
         let doc = reopen(&from_images_with_resolution(&images, ImageResolution::Dpi(dpi)).unwrap());
         for (page, size) in pages(&doc).iter().zip(sizes) {
             let m = media(page);
@@ -108,6 +108,25 @@ fn image_resolution_override_changes_size_without_resampling() {
     for dpi in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         assert!(matches!(from_images_with_resolution(&images, ImageResolution::Dpi(dpi)), Err(CreateError::Invalid(_))));
     }
+    // A resolution that makes a page PDF does not allow (3 to 14,400 points a side) is refused with the resolutions that fit, not
+    // made smaller or left invisible (item 76, review).
+    let refused = |dpi: f64| match from_images_with_resolution(&images[..1], ImageResolution::Dpi(dpi)) {
+        Err(CreateError::Invalid(e)) => e,
+        other => panic!("{dpi}: {:?}", other.map(|_| ())),
+    };
+    let e = refused(300.0);
+    assert!(e.contains("0.96 × 0.48 points") && e.contains("from 0.02 to 48.00 dpi"), "{e}");
+    assert!(refused(1e9).contains("send a resolution from"));
+    assert!(refused(0.01).contains("28800.00 × 14400.00 points"));
+}
+
+/// Item 76 (review): print as image gives each picture its source page's size, whatever its pixels round to.
+#[test]
+fn images_fill_the_sizes_given() {
+    let images = [("photo.png".into(), png_bytes(true)), ("scan.jpg".into(), jpeg_bytes())];
+    let doc = reopen(&from_images_sized(&images, &[(612.0, 792.0), (100.0, 50.0)]).unwrap());
+    let p = pages(&doc);
+    assert_eq!((media(&p[0]), media(&p[1])), (vec![0.0, 0.0, 612.0, 792.0], vec![0.0, 0.0, 100.0, 50.0]));
 }
 
 #[test]
@@ -2156,13 +2175,10 @@ fn jbig2_images_export_as_their_picture() {
     assert_eq!(alphas(&exported_rgba(&page(w, h, &jbig2, None, true)).1), alpha);
 }
 
-/// A JBIG2 image's `/JBIG2Globals` are decoded before its JBIG2 page's size is known, so they have
-/// a limit of their own, 32 MiB, far below the 1 GiB of any stream: globals that Flate-decode to
-/// one byte more skip the image, with the limit in the reason, though they take a few kilobytes
-/// in the file. Globals of exactly the limit are read, and the limit is the same through an
-/// indirect `/DecodeParms`, in an array or not.
+/// A JBIG2 image's `/JBIG2Globals` are decoded before its JBIG2 page's size is known, within one decode's agreed bound (D7, 1 GiB,
+/// the same as any stream; item 76: they had a limit of their own, 32 MiB, and globals one byte past it skipped the image). Globals
+/// past the old limit are read, the same through an indirect `/DecodeParms`, in an array or not.
 #[test]
-/// Item 76: JBIG2 globals share the document's agreed decode limit (1 GiB); past 32 MiB, a limit of their own, they were refused.
 fn jbig2_globals_are_decoded_within_the_documents_limit() {
     const PAST_THE_OLD_LIMIT: usize = (32 << 20) + 1;
     let bits = [0xF0u8, 0x0F, 0xAA, 0x55];

@@ -589,7 +589,7 @@ impl Automation {
             return Ok(json!({ "count": files.len(), "files": files, "skipped": skipped }));
         }
         // (item 76: any resolution above 0 — it was 18 to 1,200; Acrobat offers up to 2,400 ppi, bounded by the page's pixels; a page
-        // past the renderer's agreed 8,192 pixels a side or 64 million pixels is drawn at less, and `dpi_used` says at what)
+        // past the renderer's agreed 8,192 pixels a side or 64 million pixels is drawn at less, and `lower_dpi` says at what)
         let dpi = a.opt_num("dpi")?.unwrap_or(150.0);
         if !dpi.is_finite() || dpi <= 0.0 {
             return Err(ToolError::InvalidArgs(format!("dpi {dpi} is not a resolution: send one above 0 (150 when left out)")));
@@ -622,7 +622,7 @@ impl Automation {
         for &p in &pages {
             // A page too large for the renderer at `dpi` is drawn at the most it allows.
             let used = ex.dpi_used(p, dpi);
-            if used < dpi.clamp(18.0, 1200.0) - 0.5 {
+            if used < dpi - 0.5 {
                 lowered.push(json!({ "page": p + 1, "dpi": used.floor() }));
             }
         }

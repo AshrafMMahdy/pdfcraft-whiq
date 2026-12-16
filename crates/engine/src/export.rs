@@ -127,11 +127,12 @@ impl Exporter {
         if page < self.pages { Ok(()) } else { Err(format!("page {} does not exist", page + 1)) }
     }
 
-    /// Page `page` (0-based) as a PNG at `dpi`, at most the renderer's size limits allow (see
+    /// Page `page` (0-based) as a PNG at `dpi` (any above 0: item 76, it was held to 18–1,200 without a word), at most the renderer's
+    /// size limits allow (see
     /// [`Exporter::dpi_used`]); refused instead when the source asked for `reject_oversize`.
     pub fn png(&mut self, page: usize, dpi: f64) -> Result<Vec<u8>, String> {
         self.check(page)?;
-        let r = self.renderer.render(RenderRequest { page, scale: (dpi.clamp(18.0, 1200.0) / 72.0) as f32, ..Default::default() });
+        let r = self.renderer.render(RenderRequest { page, scale: (dpi / 72.0) as f32, ..Default::default() });
         if let Some(e) = r.error {
             return Err(format!("page {}: {e}", page + 1));
         }

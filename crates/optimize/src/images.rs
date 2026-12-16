@@ -18,10 +18,23 @@ pub(crate) fn fits(w: u64, h: u64) -> bool {
     match pdfcraft_cos::memory::fits(bytes, &format!("Optimising a {w} × {h} px image"), "that image was left as it is.") {
         Ok(()) => true,
         Err(why) => {
-            pdfcraft_geom::limits::hit("optimize.image_memory", || why);
+            // once an image: the steps that try it (one bit, then grey or colour) each ask (item 76, review: one image said twice)
+            let first = IMAGE.with(|i| {
+                let (now, said) = i.get();
+                i.set((now, now.or(said)));
+                now.is_none() || now != said
+            });
+            if first {
+                pdfcraft_geom::limits::hit("optimize.image_memory", || why);
+            }
             false
         }
     }
+}
+
+thread_local! {
+    /// The image being optimised, and the last one said too large (see [`fits`]).
+    static IMAGE: std::cell::Cell<(Option<u32>, Option<u32>)> = const { std::cell::Cell::new((None, None)) };
 }
 
 /// The resources of a page, inherited from the page tree if the page has none.
@@ -53,13 +66,13 @@ pub(crate) fn content_bytes(doc: &Document, contents: &Object, budget: &mut Deco
 
 /// Forms nested deeper than this aren't followed.
 // AGREED LIMIT (owner, 2026-11-28): 12 levels of nested Form artwork followed when the optimiser measures each image's resolution — past
-// it no image is downsampled, and the answer says so — why: item 26 rule 5 (classified in item 76) — necessary because a damaged or
+// it no image is downsampled or packed to one bit, and the answer says so — why: item 26 rule 5 (classified in item 76) — necessary because a damaged or
 // hostile file must not exhaust the memory or time of the engine (each level is a recursion frame).
 const MAX_FORM_DEPTH: usize = 12;
 /// Walks of a form already walked once (other scale or caller) before the measurement gives up.
 /// Each form's first walk is free: their number is bounded by the file's object count.
 // AGREED LIMIT (owner, 2026-11-28): 100,000 second walks of Form artwork (drawn again at another scale) when the optimiser measures each
-// image's resolution — past it no image is downsampled, and the answer says so — why: item 26 rule 5 (classified in item 76) —
+// image's resolution — past it no image is downsampled or packed to one bit, and the answer says so — why: item 26 rule 5 (classified in item 76) —
 // necessary because a damaged or hostile file must not exhaust the memory or time of the engine (forms drawing forms grow as a power).
 const MAX_REWALKS: usize = 100_000;
 
@@ -274,6 +287,12 @@ fn remaps_device_spaces(doc: &Document, resources: &Dict) -> bool {
 /// among those missed.
 pub fn effective_resolutions(doc: &Document, pages: &[ObjRef]) -> HashMap<ObjRef, f64> {
     walk_pages(doc, pages).0
+}
+
+/// [`effective_resolutions`], and why the walk stopped when it did (then every resolution is `INFINITY`).
+pub fn effective_resolutions_why(doc: &Document, pages: &[ObjRef]) -> (HashMap<ObjRef, f64>, Option<&'static str>) {
+    let (ppi, _, _, stopped) = walk_pages(doc, pages);
+    (ppi, stopped)
 }
 
 /// [`effective_resolutions`], the images drawn or listed where `/DefaultGray` or `/DefaultRGB` is
@@ -1133,13 +1152,20 @@ pub(crate) fn run(
     progress: &mut dyn FnMut(Stage) -> bool,
 ) -> Result<(), OptimizeError> {
     let (ppi, mut defaults, read, stopped) = walk_pages(doc, pages);
+    IMAGE.with(|i| i.set((None, None)));
+    // (item 76, review: the walk's stop also keeps black-and-white RGB images from being packed to one bit, which was not said)
+    let downsamples = settings.color.downsample || settings.gray.downsample || settings.mono.downsample;
+    let packs_mono = settings.mono.compression != MonoCompression::Retain;
     if let Some(why) = stopped
-        && (settings.color.downsample || settings.gray.downsample || settings.mono.downsample)
+        && (downsamples || packs_mono)
         && !ppi.is_empty()
     {
-        pdfcraft_geom::limits::hit("optimize.resolution_unknown", || {
-            format!("no image was downsampled: the resolution each image is drawn at could not be measured, because {why}")
-        });
+        let what = match (downsamples, packs_mono) {
+            (true, true) => "no image was downsampled, and no black-and-white colour image packed to one bit",
+            (true, false) => "no image was downsampled",
+            _ => "no black-and-white colour image was packed to one bit",
+        };
+        pdfcraft_geom::limits::hit("optimize.resolution_unknown", || format!("{what}: how each image is drawn could not be measured, because {why}"));
     }
     // Black-and-white RGB becomes grey, which default colour spaces would draw otherwise: one used
     // where the walk didn't look may be drawn so.
@@ -1164,6 +1190,7 @@ pub(crate) fn run(
         }
         let obj = doc.get(r);
         let Object::Stream(s) = &*obj else { continue };
+        IMAGE.with(|i| i.set((Some(r.num), i.get().1)));
         report.images += 1;
         // Packed from more bits a sample, it is lossless at one bit, but the grey or colour
         // settings can make it smaller still (below).
@@ -1225,6 +1252,7 @@ pub(crate) fn run(
             doc.set(mr, Object::Stream(m));
         }
     }
+    IMAGE.with(|i| i.set((None, None)));
     if !progress(Stage::Images { done: total, total }) {
         return Err(OptimizeError::Cancelled);
     }
@@ -1254,7 +1282,9 @@ mod dimension_tests {
 
     #[test]
     fn pixel_reader_rejects_hostile_dimensions_before_decoding() {
-        for (width, height, channels) in [(-1, 1, 1), (0, 1, 1), (i64::from(u32::MAX) + 101, 1, 1), (80_000_001, 1, 1), (2, 2, usize::MAX)] {
+        for (width, height, channels) in
+            [(-1, 1, 1), (0, 1, 1), (i64::from(u32::MAX) + 101, 1, 1), (i64::from(u32::MAX), i64::from(u32::MAX), 1), (2, 2, usize::MAX)]
+        {
             let mut dict = Dict::new();
             dict.set(b"Width".to_vec(), Object::Int(width));
             dict.set(b"Height".to_vec(), Object::Int(height));

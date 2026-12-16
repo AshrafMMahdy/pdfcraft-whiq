@@ -1741,10 +1741,16 @@ fn text_box_font_size_changes_the_da_and_grows_the_box() {
     let grown = height(&doc);
     set_font_size(&mut doc, 0, t, 6.0, &meta("")).unwrap();
     assert!(height(&doc) >= grown, "the box never shrinks");
-    for bad in [0.0, 0.5, 401.0, f64::NAN, f64::INFINITY] {
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         assert!(matches!(set_font_size(&mut doc, 0, t, bad, &meta("")), Err(AnnotError::Invalid(_))), "{bad}");
     }
     assert_eq!(props(&doc, 0, t).unwrap().font_size, Some(6.0));
+    // any size above 0, as the text tools take it (item 76: 1–400 pt here alone)
+    for size in [0.5, 401.0] {
+        set_font_size(&mut doc, 0, t, size, &meta("")).unwrap();
+        assert_eq!(props(&doc, 0, t).unwrap().font_size, Some(size));
+    }
+    set_font_size(&mut doc, 0, t, 6.0, &meta("")).unwrap();
     let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [50.0, 50.0], icon: NoteIcon::Note }), &meta("t"));
     if let Ok(i) = note {
         assert!(set_font_size(&mut doc, 0, i, 12.0, &meta("")).is_err());

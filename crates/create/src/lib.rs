@@ -23,6 +23,11 @@ pub const LETTER: (f64, f64) = (612.0, 792.0);
 /// The largest page side PDF allows (ISO 32000-2 Annex C: 14 400 units).
 // AGREED LIMIT (owner, 2026-11-28): page side 14_400.0; GIF 1 << 24 px; TIFF/PNG decoded 2 << 30, total ×2; image extraction skips images over 100_000_000 px; re-encoded JPEG quality 92; photos over 64 << 20 px embedded unturned — convert from images; large photos not turned upright; huge images skipped by extraction — why: item 26 rule 5, "Timers, memory, and safety - agreed" — necessary because a damaged or hostile file must not exhaust the memory or time of the engine. [D38]
 const MAX_SIDE: f64 = 14_400.0;
+/// The smallest page side PDF allows (ISO 32000-2 Annex C: 3 units).
+// AGREED LIMIT (owner, 2026-11-28): 3 points — the smallest page side an image page is made with at a resolution asked; smaller is
+// refused, naming the resolutions that fit — why: item 26 rule 4, PDF's own figure (ISO 32000-2 Annex C; classified in item 76) —
+// necessary because a viewer may refuse or misdraw a smaller page.
+const MIN_SIDE: f64 = 3.0;
 
 fn add_page(doc: &mut Document, w: f64, h: f64, resources: Dict, content: Option<Vec<u8>>) -> Result<ObjRef, CreateError> {
     // `Document::new_empty` always has a page tree.
@@ -672,7 +677,8 @@ pub enum ImageResolution {
     /// Embedded resolution, falling back to 72 dpi when absent.
     #[default]
     Embedded,
-    /// Override both axes with a finite resolution between 1 and 1200 dpi.
+    /// Override both axes with a resolution above 0 that makes pages PDF allows (3 to 14,400 points a side; outside it is refused
+    /// naming the resolutions that fit).
     Dpi(f64),
 }
 
@@ -683,27 +689,70 @@ pub fn from_images(images: &[(String, Vec<u8>)]) -> Result<Document, CreateError
 
 /// Create image pages with embedded resolution or a fixed dpi (72 gives one point per pixel).
 pub fn from_images_with_resolution(images: &[(String, Vec<u8>)], resolution: ImageResolution) -> Result<Document, CreateError> {
-    // (item 76: any resolution above 0 — it was 1 to 1,200; a page the images make past PDF's 14,400 units is refused where it is made)
+    // (item 76: any resolution above 0 — it was 1 to 1,200; one that makes a page PDF does not allow is refused, naming those that fit)
     if let ImageResolution::Dpi(dpi) = resolution
         && (!dpi.is_finite() || dpi <= 0.0)
     {
         return Err(CreateError::Invalid(format!("image DPI {dpi} is not a resolution: send one above 0")));
     }
+    image_pages(images, |img| match resolution {
+        ImageResolution::Embedded => {
+            let (w, h) = (img.px.0 as f64 * 72.0 / img.dpi.0, img.px.1 as f64 * 72.0 / img.dpi.1);
+            // A huge image at its own resolution is made the largest page PDF allows, and said (item 76, review: without a word)
+            let k = (MAX_SIDE / w.max(h)).min(1.0);
+            if k < 1.0 {
+                pdfcraft_geom::limits::hit("create.image_page_side", || {
+                    format!(
+                        "an image at its own resolution makes a page past PDF's {MAX_SIDE} points a side ({w:.0} × {h:.0} pt): it was made {:.0} × {:.0} pt",
+                        w * k,
+                        h * k
+                    )
+                });
+            }
+            Ok((w * k, h * k))
+        }
+        ImageResolution::Dpi(dpi) => {
+            let (w, h) = (img.px.0 as f64 * 72.0 / dpi, img.px.1 as f64 * 72.0 / dpi);
+            // A resolution asked is used as asked: a page it makes outside PDF's 3 to 14,400 points a side is refused, with the
+            // resolutions that fit this image (item 76, review: it was shrunk to fit, and a page under 3 points made, without a word)
+            if w.max(h) > MAX_SIDE || w.min(h) < MIN_SIDE {
+                let (long, short) = (img.px.0.max(img.px.1) as f64, img.px.0.min(img.px.1) as f64);
+                let (lo, hi) = (long * 72.0 / MAX_SIDE, short * 72.0 / MIN_SIDE);
+                return Err(CreateError::Invalid(if lo <= hi {
+                    format!(
+                        "at {dpi} dpi a {} × {} pixel image makes a page of {w:.2} × {h:.2} points, outside PDF's {MIN_SIDE} to {MAX_SIDE} points \
+                         a side: send a resolution from {lo:.2} to {hi:.2} dpi",
+                        img.px.0, img.px.1
+                    )
+                } else {
+                    format!(
+                        "a {} × {} pixel image cannot make a page PDF allows at any one resolution ({MIN_SIDE} to {MAX_SIDE} points a side): \
+                         leave dpi out to use its own resolution",
+                        img.px.0, img.px.1
+                    )
+                }));
+            }
+            Ok((w, h))
+        }
+    })
+}
+
+/// One page per image, each the size given with it in points: print as image keeps the source pages' sizes this way, so a page
+/// drawn at a low resolution is not made larger by its pixels' rounding (item 76, review: 1 dpi made a letter page 648 points).
+pub fn from_images_sized(images: &[(String, Vec<u8>)], sizes: &[(f64, f64)]) -> Result<Document, CreateError> {
+    let mut sizes = sizes.iter();
+    image_pages(images, |_| sizes.next().copied().ok_or_else(|| CreateError::Invalid("an image has no page size".into())))
+}
+
+/// One page per image (each page of a TIFF), each page the size `size` gives it, the image filling it.
+fn image_pages(images: &[(String, Vec<u8>)], mut size: impl FnMut(&Embedded) -> Result<(f64, f64), CreateError>) -> Result<Document, CreateError> {
     if images.is_empty() {
         return Err(CreateError::Invalid("no images".into()));
     }
     let mut doc = Document::new_empty();
     let mut profiles = Vec::new();
     for img in images.iter().map(|(name, bytes)| embed(name, bytes, usize::MAX)).collect::<Result<Vec<_>, _>>()?.into_iter().flatten() {
-        let dpi = match resolution {
-            ImageResolution::Embedded => img.dpi,
-            ImageResolution::Dpi(dpi) => (dpi, dpi),
-        };
-        let (mut w, mut h) = (img.px.0 as f64 * 72.0 / dpi.0, img.px.1 as f64 * 72.0 / dpi.1);
-        // Keep huge images within the largest page PDF allows.
-        let k = (MAX_SIDE / w.max(h)).min(1.0);
-        w *= k;
-        h *= k;
+        let (w, h) = size(&img)?;
         let xr = add_image(&mut doc, img, &mut profiles);
         let mut xobj = Dict::new();
         xobj.set(b"Im0".to_vec(), Object::Ref(xr));

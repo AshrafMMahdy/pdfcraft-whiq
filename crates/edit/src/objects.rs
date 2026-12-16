@@ -319,8 +319,13 @@ fn checked_streams(doc: &Document, page: usize) -> Result<Vec<(Object, Vec<u8>)>
         let bytes = stream
             // The page's content within the agreed 128 MiB in all (item 76: one stream was also held to 64 MiB, a second figure;
             // and pages past 100,000 operations or 1,024 nested saves were refused, though the work is linear in them).
-            .decoded_within(remaining)
-            .map_err(|_| EditError::Invalid(too_large()))?;
+            // (a spent allowance is told from data that cannot be decoded: each said as it is)
+            .decoded_within_counted(remaining)
+            .map(|(v, _)| v)
+            .map_err(|(e, _)| match e {
+                pdfcraft_filters::FilterError::LimitExceeded(_) => EditError::Invalid(too_large()),
+                other => EditError::Invalid(format!("a page content stream cannot be decoded ({other}), so its objects cannot be selected together")),
+            })?;
         remaining = remaining.checked_sub(bytes.len()).ok_or_else(|| EditError::Invalid(too_large()))?;
         streams.push((object, bytes));
     }

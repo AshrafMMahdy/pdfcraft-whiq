@@ -107,13 +107,15 @@ fn bulk_property_arguments_are_strict_and_fail_without_any_edit() {
         json!({"doc": id, "fields": ["alpha", "beta"], "appearance": {"font": true}}),
         json!({"doc": id, "fields": ["alpha", "beta"], "appearance": {"unknown": true}}),
         json!({"doc": id, "fields": ["alpha", "beta"], "requred": true}),
-        json!({"doc": id, "fields": vec!["alpha"; 1001], "required": true}),
     ];
     for args in cases {
         assert!(matches!(a.call("form_set_props", &args), Err(ToolError::InvalidArgs(_))), "{args}");
         assert_eq!(bytes(&a, id), before, "{args}");
     }
     assert!(matches!(a.call("form_set_props", &json!({"doc": id, "fields": ["alpha", "missing"], "required": true})), Err(ToolError::Failed(_))));
+    // any number of fields (item 76: past 1,000 they were refused): 1,001 names are looked up, the missing ones named
+    let many: Vec<String> = (0..1001).map(|i| format!("f{i}")).collect();
+    assert!(matches!(a.call("form_set_props", &json!({"doc": id, "fields": many, "required": true})), Err(ToolError::Failed(_))));
     assert_eq!(bytes(&a, id), before);
     assert!(a.session().get(DocId(id)).unwrap().can_undo().is_none());
     std::fs::remove_dir_all(dir).unwrap();

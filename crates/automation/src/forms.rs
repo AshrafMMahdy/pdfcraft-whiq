@@ -22,7 +22,9 @@ fn format_arg(v: &Value) -> Result<Format> {
     let num = |k: &str, d: u64, most: u64| -> Result<u8> {
         match o.get(k) {
             None | Some(Value::Null) => Ok(d as u8),
-            Some(v) => v.as_u64().filter(|n| *n <= most).map(|n| n as u8).ok_or_else(|| bad(format!("format {k} must be a whole number from 0 to {most}"))),
+            Some(v) => {
+                v.as_u64().filter(|n| *n <= most).map(|n| n as u8).ok_or_else(|| bad(format!("format {k} must be a whole number from 0 to {most}")))
+            }
         }
     };
     let s = |k: &str| o.get(k).and_then(Value::as_str).map(str::to_owned);

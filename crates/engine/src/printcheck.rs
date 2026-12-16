@@ -164,7 +164,8 @@ fn inspect(doc: &Document) -> PrintReadiness {
         .collect();
     let model_pages = pdfcraft_model::pages(doc);
     let pages = page_reports(doc, &model_pages);
-    let (images, resolution_unknown) = image_reports(doc, &model_pages);
+    let (images, degenerate, (unwalked, why)) = image_reports(doc, &model_pages);
+    let resolution_unknown = degenerate + unwalked;
     let mut findings = Vec::new();
     // Without a TrimBox the trim, the bleed and the crop are the same box, so there is no bleed to
     // measure. That is a property of the document, not a fault on every page: report it once.
@@ -232,13 +233,25 @@ fn inspect(doc: &Document) -> PrintReadiness {
             page: None,
         });
     }
-    if resolution_unknown > 0 {
+    if degenerate > 0 {
         findings.push(Finding {
             id: "image-ppi-unknown",
             severity: "info",
             message: format!(
-                "The resolution of {resolution_unknown} image placement{} couldn't be measured (its placement matrix is degenerate or not finite).",
-                if resolution_unknown == 1 { "" } else { "s" }
+                "The resolution of {degenerate} image placement{} couldn't be measured (its placement matrix is degenerate or not finite).",
+                if degenerate == 1 { "" } else { "s" }
+            ),
+            page: None,
+        });
+    }
+    // (item 76, review: an image inside Form artwork the walk stopped short of was reported as a degenerate matrix)
+    if let Some(why) = why.filter(|_| unwalked > 0) {
+        findings.push(Finding {
+            id: "image-ppi-unknown",
+            severity: "info",
+            message: format!(
+                "The resolution of {unwalked} image{} drawn inside Form artwork couldn't be measured, because {why}.",
+                if unwalked == 1 { "" } else { "s" }
             ),
             page: None,
         });
@@ -270,10 +283,12 @@ fn page_reports(doc: &Document, pages: &[pdfcraft_model::Page]) -> Vec<PageBoxes
         .collect()
 }
 
-/// The images drawn on each page, and how many placements had no measurable resolution.
-fn image_reports(doc: &Document, pages: &[pdfcraft_model::Page]) -> (Vec<DrawnImage>, usize) {
+/// The images drawn on each page, how many placements had no measurable resolution (a degenerate matrix), and how many inside
+/// Form artwork were not measured, with why the walk stopped.
+fn image_reports(doc: &Document, pages: &[pdfcraft_model::Page]) -> (Vec<DrawnImage>, usize, (usize, Option<&'static str>)) {
     let mut out = Vec::new();
     let mut unknown = 0usize;
+    let (mut unwalked, mut why) = (0usize, None);
     let mut seen = std::collections::HashSet::new();
     for (i, page) in pages.iter().enumerate() {
         let page_no = (i + 1) as u32;
@@ -295,19 +310,25 @@ fn image_reports(doc: &Document, pages: &[pdfcraft_model::Page]) -> (Vec<DrawnIm
         }
         // Images drawn inside a form XObject are not listed above. Their resolution is the
         // smallest use on this page, which is what the optimizer already measures.
-        for (object, ppi) in pdfcraft_optimize::effective_resolutions(doc, &[page.obj]) {
+        let (resolutions, stopped) = pdfcraft_optimize::effective_resolutions_why(doc, &[page.obj]);
+        for (object, ppi) in resolutions {
             if seen.contains(&(page_no, object)) {
                 continue;
             }
             if !ppi.is_finite() {
-                unknown = unknown.saturating_add(1);
+                if stopped.is_some() {
+                    unwalked = unwalked.saturating_add(1);
+                    why = why.or(stopped);
+                } else {
+                    unknown = unknown.saturating_add(1);
+                }
                 continue;
             }
             out.push(DrawnImage { page: page_no, name: format!("object {object}"), ppi, pixels: [0, 0], size_mm: [0.0, 0.0] });
         }
     }
     out.sort_by(|a, b| a.page.cmp(&b.page).then(a.name.cmp(&b.name)).then(a.ppi.total_cmp(&b.ppi)));
-    (out, unknown)
+    (out, unknown, (unwalked, why))
 }
 
 /// The effective resolution of a raster placement, `None` for Form artwork. Not finite (NaN)

@@ -23,10 +23,10 @@ fn emu(pt: f64, default_pt: f64) -> i64 {
     let v = (pt * 12700.0).round();
     let kept = v.clamp(914400.0, 51206400.0);
     if kept != v {
-        crate::note(format!(
-            "a page side of {pt:.0} pt is outside PowerPoint's slide sizes (1 to 56 inches, 72 to 4,032 pt), so the slide side is {:.0} pt",
-            kept / 12700.0
-        ));
+        // one note for every such page, not one a size (item 76, review)
+        crate::note(
+            "a page side outside PowerPoint's slide sizes (1 to 56 inches, 72 to 4,032 pt) was made the nearest size a slide may have".to_string(),
+        );
     }
     kept as i64
 }
@@ -39,7 +39,7 @@ fn emu(pt: f64, default_pt: f64) -> i64 {
 // must not overflow the slide's running position (a PDF page is at most 200 inches, so no real item comes near it).
 const MAX_ITEM_EMU: i64 = 1_000_000_000;
 
-/// Points to EMU for a height or gap, clamped to `0..=MAX_ITEM_EMU` (NaN reads as 0); a clamp is said.
+/// Points to EMU for a height, gap or width, clamped to `0..=MAX_ITEM_EMU` (NaN reads as 0); a clamp is said.
 fn height_emu(pt: f64) -> i64 {
     let v = pt * 12700.0;
     // Clamped to 0..=MAX_ITEM_EMU before the cast, so it cannot truncate or wrap.
@@ -54,7 +54,7 @@ fn height_emu(pt: f64) -> i64 {
 }
 
 fn too_tall() {
-    crate::note("an item taller than about 1,094 inches (a damaged size in the PDF) was made that tall on its slide".to_string());
+    crate::note("an item larger than about 1,094 inches (a damaged size in the PDF) was made that large on its slide".to_string());
 }
 
 /// A formatted DrawingML text run (`<a:r>`); `font` its typeface family, set when there is one (WHIQ item 79.6).
@@ -64,7 +64,8 @@ fn run_drawingml(text: &str, size: f64, bold: bool, italic: bool, color: [f64; 3
         let v = (size * 100.0).round();
         let kept = v.clamp(100.0, 400000.0);
         if kept != v {
-            crate::note(format!("a text size of {size} pt is outside PowerPoint's 1 to 4,000 pt, so it was written as {} pt", kept / 100.0));
+            // one note for every such run, not one a size (item 76, review: the raw number, once for each)
+            crate::note("a text size outside PowerPoint's 1 to 4,000 pt was written at the nearest size it allows".to_string());
         }
         kept as i64
     } else {

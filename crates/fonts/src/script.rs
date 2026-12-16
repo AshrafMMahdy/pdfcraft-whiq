@@ -207,10 +207,20 @@ pub fn script_missing(text: &str) -> Option<char> {
 /// skipped (check [`script_missing`] first where nobody sees a preview). Over-limit input returns
 /// an empty outline instead of a silently truncated signature.
 pub fn script_outline(text: &str) -> ScriptOutline {
+    script_outline_checked(text).unwrap_or_default()
+}
+
+/// Why `text` cannot be drawn as a typed signature (past 256 characters, or past 262,144 points of outline), in words naming the bound;
+/// `None` when it can. A caller that answers someone checks this first, so an over-limit signature is refused, never drawn empty.
+pub fn script_refusal(text: &str) -> Option<String> {
+    script_outline_checked(text).err()
+}
+
+fn script_outline_checked(text: &str) -> Result<ScriptOutline, String> {
     if text.chars().take(MAX_SIGNATURE_CHARS + 1).count() > MAX_SIGNATURE_CHARS {
-        return ScriptOutline::default();
+        return Err(format!("a typed signature is at most {MAX_SIGNATURE_CHARS} characters; send a shorter text"));
     }
-    let Ok(font) = FontRef::new(FONT) else { return ScriptOutline::default() };
+    let Ok(font) = FontRef::new(FONT) else { return Ok(ScriptOutline::default()) };
     let loc = LocationRef::default();
     let metrics = font.metrics(Size::unscaled(), loc);
     let scale = 1.0 / metrics.units_per_em.max(1) as f64;
@@ -253,9 +263,9 @@ pub fn script_outline(text: &str) -> ScriptOutline {
     }
     pen.close();
     if pen.too_complex {
-        return ScriptOutline::default();
+        return Err("the typed signature's outline passes 262,144 points; send a shorter text".to_string());
     }
-    ScriptOutline { contours: pen.contours, width: pen.dx, ascent: metrics.ascent as f64 * scale, descent: metrics.descent as f64 * scale }
+    Ok(ScriptOutline { contours: pen.contours, width: pen.dx, ascent: metrics.ascent as f64 * scale, descent: metrics.descent as f64 * scale })
 }
 
 #[cfg(test)]

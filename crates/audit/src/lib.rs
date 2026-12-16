@@ -73,17 +73,17 @@ pub struct AuditFinding {
 pub enum AuditError {
     #[error("page {0}: {1}")]
     Text(usize, String),
-    #[error("content walk exceeded the operator bound")]
+    #[error("a page draws more than 2,000,000 operators (Form artwork counted each time it is drawn), so the audit could not show it clean")]
     TooManyOps,
     #[error("Form artwork nests more than 32 levels deep (or draws itself), so the audit could not show the page clean")]
     TooDeep,
-    #[error("content walk entered more form XObjects than the audit follows")]
+    #[error("a page enters Form artwork more than 50,000 times, so the audit could not show it clean")]
     TooManyForms,
     #[error("page has a malformed /Annots entry")]
     BadAnnots,
-    #[error("page has more covers and text lines than the audit compares")]
+    #[error("a page has more covers and text lines than the audit compares (50,000,000 comparisons a page), so it could not be shown clean")]
     TooManyComparisons,
-    #[error("covered text exceeds the audit's report budget")]
+    #[error("the covered text found would pass this process's memory budget: the audit stops rather than report part of it")]
     TooMuchOutput,
     #[error(transparent)]
     Cos(#[from] pdfcraft_cos::CosError),
@@ -108,7 +108,7 @@ const COVER_CONTRAST: f64 = 3.0;
 /// still reported but their `covered_text` is empty: the audit hands out no text that copying
 /// would refuse.
 pub fn audit_redactions(doc: &Document) -> Result<Vec<AuditFinding>, AuditError> {
-    audit(doc, Limits::DEFAULT)
+    audit(doc, Limits::standard())
 }
 
 /// Work and output bounds for one audit.
@@ -125,7 +125,13 @@ impl Limits {
     /// Every cover is compared with every line of its page, and each finding repeats the text
     /// it covers, so both grow with the square of the content: a few megabytes of covers over
     /// one long line would otherwise take hours and gigabytes.
-    const DEFAULT: Limits = Limits { comparisons: 50_000_000, covered_text: 64 << 20 };
+    // AGREED LIMIT (owner, 2026-11-28): 50,000,000 cover-against-line comparisons a page in the hidden-text audit — past them the audit
+    // fails, naming it, never reports the page clean — why: item 26 rule 5 (classified in item 76) — necessary because each cover is
+    // compared with every line, so a damaged page of many costs their square. The covered text reported is held to the memory budget
+    // (item 76, review: it was 64 MiB of its own).
+    fn standard() -> Limits {
+        Limits { comparisons: 50_000_000, covered_text: pdfcraft_cos::memory::budget_bytes() }
+    }
 }
 
 /// The work and report the audit has spent against its [`Limits`].

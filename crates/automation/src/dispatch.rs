@@ -510,18 +510,12 @@ impl Automation {
             "text_font_import" => {
                 let page = self.page(&a)?;
                 let path = self.resolve(a.str("path")?, false)?;
-                let file = std::fs::File::open(&path).map_err(failed)?;
-                use std::io::Read;
-                let mut bytes = Vec::new();
-                // (item 76: within this process's memory budget — it was 16 MiB, which refused real CJK fonts)
-                let most = pdfcraft_cos::memory::budget();
-                file.take(most.saturating_add(1)).read_to_end(&mut bytes).map_err(failed)?;
-                pdfcraft_cos::memory::fits(
-                    bytes.len() as u64,
-                    "the font file",
-                    "use a smaller font file, or start the engine with a larger --max-memory-mb",
-                )
-                .map_err(ToolError::InvalidArgs)?;
+                // (the file's size is looked at before it is read: a font past the 16 MiB PdfCraft embeds is refused in words, never read in whole)
+                let len = std::fs::metadata(&path).map_err(failed)?.len();
+                if len > pdfcraft_fonts::pdf::MAX_SFNT as u64 {
+                    return Err(ToolError::InvalidArgs(pdfcraft_fonts::embedding::too_large_font(len)));
+                }
+                let bytes = std::fs::read(&path).map_err(failed)?;
                 let before: Vec<_> = self.doc(&a)?.text_editor_fonts(page).into_iter().map(|f| f.resource).collect();
                 let mut out = self.apply(&a, Edit::RegisterTextFont { page, bytes: Arc::new(bytes) })?;
                 let added = self

@@ -519,7 +519,10 @@ fn apply_to(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, Redac
             let annots = annots_of(doc, &p.dict);
             let kept: Vec<Object> = annots
                 .iter()
-                .filter(|a| a.as_ref().is_some() || !doc.resolve(a).as_dict().and_then(|d| d.reference(b"Parent")).is_some_and(|f| deleted_fields.contains(&f)))
+                .filter(|a| {
+                    a.as_ref().is_some()
+                        || !doc.resolve(a).as_dict().and_then(|d| d.reference(b"Parent")).is_some_and(|f| deleted_fields.contains(&f))
+                })
                 .cloned()
                 .collect();
             if kept.len() != annots.len() {

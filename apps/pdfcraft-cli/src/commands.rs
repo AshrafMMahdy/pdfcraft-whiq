@@ -407,6 +407,12 @@ pub(crate) fn render(args: &[String]) -> Result<(), CliError> {
                 let _ =
                     writeln!(std::io::stderr().lock(), "warning: page {page}: a colour that could not be computed was painted in a fallback colour");
             }
+            pdfcraft_render::RenderWarning::ImageUndrawn => {
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "warning: page {page}: an image could not be drawn (its data is damaged, or it is past the renderer's 268,435,456 pixels for one image) and was left out"
+                );
+            }
         }
     }
     Ok(())

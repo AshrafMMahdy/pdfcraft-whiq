@@ -90,85 +90,89 @@ fn sub(doc: &Document, d: &Dict, key: &[u8]) -> Option<Dict> {
 /// The most name-tree nodes one count reads.
 const NAME_TREE_NODE_BUDGET: usize = 100_000;
 
-/// Entries of a name tree (`/Names` leaves, `/Kids` recursion). Each indirect node is read once,
-/// however many `/Kids` arrays list it, so shared or cyclic kids cost one step per node rather
-/// than one per path. Every `/Kids` entry the walk does not descend into (a repeated reference or
-/// a non-dictionary) costs a step as well, so a long `/Kids` array of repeats cannot outrun the
-/// budget. Depth and a total step budget bound the rest.
+/// Entries of a name tree (`/Names` leaves, `/Kids` below). Each indirect node is read once, however many `/Kids` arrays list it, so
+/// shared or cyclic kids cost one step per node rather than one per path. Every `/Kids` entry the walk does not descend into (a
+/// repeated reference or a non-dictionary) costs a step as well, so a long `/Kids` array of repeats cannot outrun the budget. The walk
+/// keeps its own stack (item 76: it recursed, held to 32 levels, and a deeper tree counted as empty without a word); the agreed node
+/// budget (D40) is said when it stops the count.
 fn name_tree_len(doc: &Document, node: &Dict) -> usize {
-    let (mut seen, mut visited) = (std::collections::HashSet::new(), 0);
-    name_tree_len_seen(doc, node, 0, &mut seen, &mut visited)
-}
-
-fn name_tree_len_seen(doc: &Document, node: &Dict, depth: usize, seen: &mut std::collections::HashSet<ObjRef>, visited: &mut usize) -> usize {
-    *visited = visited.saturating_add(1);
-    if depth > 32 || *visited > NAME_TREE_NODE_BUDGET {
-        return 0;
+    // A node's own names, then its kids in order, one cursor per open `/Kids` array (any depth: item 76); every kid listed costs a
+    // step, a repeat too, so the walk ends at the budget wherever the steps go.
+    fn take(doc: &Document, node: &Dict, n: &mut usize, stack: &mut Vec<(Vec<Object>, usize)>) {
+        *n = n.saturating_add(node.get(b"Names").and_then(|v| doc.resolve(v).as_array().map(|a| a.len() / 2)).unwrap_or(0));
+        if let Some(kids) = node.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()) {
+            stack.push((kids, 0));
+        }
     }
-    let leaves = node.get(b"Names").and_then(|n| doc.resolve(n).as_array().map(|a| a.len() / 2)).unwrap_or(0);
-    let mut n = leaves;
-    let kids = node.get(b"Kids").map(|k| doc.resolve(k));
-    for k in kids.as_deref().and_then(Object::as_array).map_or(&[][..], Vec::as_slice) {
-        if *visited > NAME_TREE_NODE_BUDGET {
+    let mut seen = std::collections::HashSet::new();
+    let (mut visited, mut n) = (1usize, 0usize);
+    let mut stack: Vec<(Vec<Object>, usize)> = Vec::new();
+    take(doc, node, &mut n, &mut stack);
+    while let Some((kids, next)) = stack.last_mut() {
+        let Some(kid) = kids.get(*next).cloned() else {
+            stack.pop();
+            continue;
+        };
+        *next += 1;
+        visited = visited.saturating_add(1);
+        if visited > NAME_TREE_NODE_BUDGET {
+            budget_hit("name tree", n);
             break;
         }
-        let held;
-        let kid = match k {
-            Object::Ref(r) if !seen.insert(*r) => None,
-            Object::Ref(r) => {
-                held = doc.get(*r);
-                held.as_dict()
-            }
-            other => other.as_dict(),
-        };
         match kid {
-            Some(kid) => n = n.saturating_add(name_tree_len_seen(doc, kid, depth + 1, seen, visited)),
-            None => *visited = visited.saturating_add(1),
+            Object::Ref(r) if !seen.insert(r) => {}
+            Object::Ref(r) => {
+                if let Some(d) = doc.get(r).as_dict() {
+                    take(doc, d, &mut n, &mut stack);
+                }
+            }
+            other => {
+                if let Some(d) = other.as_dict() {
+                    take(doc, d, &mut n, &mut stack);
+                }
+            }
         }
     }
     n
 }
 
+/// A count of hidden information stopped by its agreed budget (D40): said, so a count is never read as all there is.
+fn budget_hit(what: &str, counted: usize) {
+    pdfcraft_geom::limits::hit("redact.hidden_count", || {
+        format!("a {what} is larger than the 100,000 items a count reads (D40): at least {counted} were counted, and there may be more")
+    });
+}
+
 /// The most distinct outline items one count reads, over all levels together.
 const OUTLINE_ITEM_BUDGET: usize = 100_000;
 
-fn outline_len(doc: &Document, first: Option<&Object>, depth: usize) -> usize {
-    let (mut seen, mut counted) = (std::collections::HashSet::new(), 0);
-    outline_len_seen(doc, first, depth, &mut seen, &mut counted)
-}
-
-/// Counts an outline level and everything below it, each item once. `seen` holds the indirect items
-/// already counted, and `counted` every item counted so far, inline ones included, which the total
-/// budget applies to. An item that two others name (as `/First` or `/Next`) is counted where the walk
-/// first reaches it, and a level stops at an item already seen, because the walk that reached that
-/// item counts the rest of its level. A hostile outline therefore costs one step per item, not 2^n
-/// steps for n levels of shared children. The depth limit of 64 only matters for outlines nested that
-/// deep: an item first reached through a deeper path is not visited again from a shallower one, so
-/// items nested beyond the limit may stay uncounted.
-fn outline_len_seen(
-    doc: &Document,
-    first: Option<&Object>,
-    depth: usize,
-    seen: &mut std::collections::HashSet<ObjRef>,
-    counted: &mut usize,
-) -> usize {
-    let mut n = 0;
-    let mut cur = first.cloned();
-    let mut guard = 0;
-    while let Some(o) = cur {
-        guard += 1;
-        if guard > 100_000 || depth > 64 || *counted >= OUTLINE_ITEM_BUDGET {
-            break;
+/// Counts an outline level and everything below it, each item once. An indirect item already seen ends its level (the walk that reached
+/// it counts the rest), so a hostile outline costs one step per item, not 2^n steps for n levels of shared children. The walk keeps its
+/// own stack (item 76: it recursed, held to 64 levels and 100,000 items a level, and items past them stayed uncounted without a word); the
+/// agreed item budget (D40) is said when it stops the count.
+fn outline_len(doc: &Document, first: Option<&Object>, _depth: usize) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    let mut n = 0usize;
+    let mut levels: Vec<Object> = first.cloned().into_iter().collect();
+    while let Some(start) = levels.pop() {
+        let mut cur = Some(start);
+        while let Some(o) = cur {
+            if n >= OUTLINE_ITEM_BUDGET {
+                budget_hit("bookmark outline", n);
+                return n;
+            }
+            if let Object::Ref(r) = &o
+                && !seen.insert(*r)
+            {
+                break;
+            }
+            let Some(d) = doc.resolve(&o).as_dict().cloned() else { break };
+            n += 1;
+            if let Some(child) = d.get(b"First") {
+                levels.push(child.clone());
+            }
+            cur = d.get(b"Next").cloned();
         }
-        if let Object::Ref(r) = &o
-            && !seen.insert(*r)
-        {
-            break;
-        }
-        let Some(d) = doc.resolve(&o).as_dict().cloned() else { break };
-        *counted += 1;
-        n += 1 + outline_len_seen(doc, d.get(b"First"), depth + 1, seen, counted);
-        cur = d.get(b"Next").cloned();
     }
     n
 }
@@ -463,8 +467,8 @@ pub fn scan(doc: &Document) -> Vec<(Hidden, usize)> {
     let count_sub = |s: &[u8]| annots.iter().filter(|a| crate::subtype(doc, a).as_deref() == Some(s)).count();
     let names = sub(doc, &cat, b"Names").unwrap_or_default();
     let owned_keys: Vec<&[u8]> = OWNED.iter().map(|o| o.1).collect();
-    // A graph nested too deeply to walk counts as holding everything, so the removal runs and
-    // refuses it.
+    // (the walk of owners follows references on its own stack, and direct objects nest at most 128 deep (D8): it does not fail since item 76
+    // took away its depth refusal; were it ever to, every category would count as held, so the removal runs and says what it found)
     let held = owners(doc, &owned_keys).map_or_else(|_| vec![1; OWNED.len()], |o| o.0);
     let owned = |h: Hidden| OWNED.iter().position(|o| o.0 == h).and_then(|i| held.get(i)).copied().unwrap_or(0);
     let mut doc2 = doc.clone();
@@ -502,7 +506,10 @@ pub fn scan(doc: &Document) -> Vec<(Hidden, usize)> {
                     count_sub(b"Link")
                         + usize::from(cat.get(b"OpenAction").is_some_and(|a| doc.resolve(a).as_dict().is_some()))
                         + owned(Hidden::LinksActionsScripts)
-                        + annots.iter().filter(|a| !a.contains(b"AA") && crate::subtype(doc, a).as_deref() == Some(b"Widget") && a.contains(b"A")).count()
+                        + annots
+                            .iter()
+                            .filter(|a| !a.contains(b"AA") && crate::subtype(doc, a).as_deref() == Some(b"Widget") && a.contains(b"A"))
+                            .count()
                         + sub(doc, &names, b"JavaScript").map_or(0, |t| name_tree_len(doc, &t))
                 }
                 Hidden::PrivateData => owned(Hidden::PrivateData),

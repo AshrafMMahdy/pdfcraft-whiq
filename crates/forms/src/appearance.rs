@@ -113,7 +113,7 @@ pub fn text_box(doc: &Document, f: &Field, w: &Widget) -> TextBox {
     let wd = wobj.as_dict().cloned().unwrap_or_default();
     let (page_w, page_h) = ((w.rect[2] - w.rect[0]).max(1.0), (w.rect[3] - w.rect[1]).max(1.0));
     let place = placement(mk_rotation(doc, &wd), page_w, page_h);
-    let da = parse_da(wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text())).as_deref().unwrap_or(&f.da));
+    let da = parse_da(wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text())).as_deref().unwrap_or(&f.da)).drawn();
     let pad = 2.0 + border_width(doc, &wd);
     let multiline = f.has(flags::MULTILINE);
     TextBox {
@@ -280,6 +280,24 @@ pub struct Da {
     pub color: String,
 }
 
+impl Da {
+    /// The appearance a field is drawn with: a size past [`MAX_FONT_PT`] drawn at it, and said (a read keeps the file's own size:
+    /// item 76, review — the note came with every read of the field's look).
+    pub fn drawn(mut self) -> Da {
+        if self.size > MAX_FONT_PT {
+            pdfcraft_geom::limits::hit("forms.da_size", || {
+                format!(
+                    "a form field's font size of {} pt is past the {MAX_FONT_PT} pt a field is drawn at most; it was drawn at {MAX_FONT_PT} pt",
+                    self.size
+                )
+            });
+            self.size = MAX_FONT_PT;
+        }
+        self
+    }
+}
+
+/// The default appearance string `da` as the file has it (see [`Da::drawn`] for the one a field is drawn with).
 pub fn parse_da(da: &str) -> Da {
     let toks: Vec<&str> = da.split_whitespace().collect();
     let mut out = Da { font: "Helv".into(), size: 0.0, color: "0 g".into() };
@@ -288,12 +306,6 @@ pub fn parse_da(da: &str) -> Da {
             "Tf" if i >= 2 => {
                 out.font = toks[i - 2].trim_start_matches('/').to_string();
                 out.size = toks[i - 1].parse::<f64>().ok().filter(|s| s.is_finite() && *s >= 0.0).unwrap_or(0.0);
-                if out.size > MAX_FONT_PT {
-                    pdfcraft_geom::limits::hit("forms.da_size", || {
-                        format!("a form field's font size of {} pt is past the 300 pt a field is drawn at most; it was drawn at 300 pt", out.size)
-                    });
-                    out.size = MAX_FONT_PT;
-                }
             }
             "g" if i >= 1 && toks[i - 1].parse::<f64>().is_ok() => out.color = format!("{} g", toks[i - 1]),
             "rg" if i >= 3 && toks[i - 3..i].iter().all(|x| x.parse::<f64>().is_ok()) => out.color = format!("{} rg", toks[i - 3..i].join(" ")),
@@ -385,7 +397,7 @@ fn dr_font(doc: &Document, name: &str) -> Option<(Object, FontText)> {
 /// `/DA` leaves it to the viewer (0). Returns the content operators, the font resource (name and
 /// object), and the first character drawn as `?` because the font can't show it.
 pub(crate) fn button_caption(doc: &Document, da: &str, caption: &str, width: f64, height: f64, auto: f64) -> (Vec<u8>, String, Object, Option<char>) {
-    let da = parse_da(da);
+    let da = parse_da(da).drawn();
     let (name, font, enc) = match dr_font(doc, &da.font).filter(|(_, enc)| enc.can_encode(caption)) {
         Some((o, enc)) => (da.font.clone(), o, enc),
         None => ("Helv".to_string(), helvetica(), FontText::WinAnsi),
@@ -686,7 +698,7 @@ fn top_index(doc: &Document, wd: &Dict, field: Option<&Dict>) -> usize {
 
 /// The rows of a list box whose field's `/DA` is `f_da`, in widget `wd`.
 pub(crate) fn list_rows_of(doc: &Document, f_da: &str, field: Option<&Dict>, wd: &Dict) -> ListRows {
-    let da = parse_da(wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text())).as_deref().unwrap_or(f_da));
+    let da = parse_da(wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text())).as_deref().unwrap_or(f_da)).drawn();
     let size = if da.size > 0.0 { da.size } else { 12.0 };
     ListRows { top: top_index(doc, wd, field), inset: 2.0 + border_width(doc, wd), row: size * 1.15, size }
 }
@@ -771,7 +783,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
     let (page_w, page_h) = ((w.rect[2] - w.rect[0]).max(1.0), (w.rect[3] - w.rect[1]).max(1.0));
     let place = placement(mk_rotation(doc, &wd), page_w, page_h);
     let (width, height) = (place.layout_w, place.layout_h);
-    let da = parse_da(wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text())).as_deref().unwrap_or(&f.da));
+    let da = parse_da(wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text())).as_deref().unwrap_or(&f.da)).drawn();
     let text: String = if f.kind == FieldKind::Combo {
         values.iter().map(|v| f.options.iter().find(|(e, _)| e == v).map_or(v.clone(), |(_, d)| d.clone())).collect::<Vec<_>>().join(", ")
     } else {
@@ -940,7 +952,7 @@ pub fn check_box_states(doc: &mut Document, w: &Widget, kind: FieldKind, on_name
     let (width, height) = (place.layout_w, place.layout_h);
     let (frame_c, _) = frame(doc, &wd, width, height);
     let style = crate::author::CheckStyle::of_widget(doc, &wd, kind);
-    let da = parse_da(wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text())).as_deref().unwrap_or(f_da));
+    let da = parse_da(wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text())).as_deref().unwrap_or(f_da)).drawn();
     let mut form = |content: String| -> Object {
         let mut d = Dict::new();
         d.set(b"Type".to_vec(), Object::name("XObject"));
@@ -1080,7 +1092,7 @@ pub(crate) fn button_state_shown(doc: &Document, f: &Field, w: &Widget, on: bool
             .and_then(|ch| u8::try_from(u32::from(ch)).ok())
             .filter(|&code| dingbats.width(code) > 0.0)
             .unwrap_or(if f.kind == FieldKind::Radio { b'l' } else { b'4' });
-        let da = parse_da(wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text())).as_deref().unwrap_or(&f.da));
+        let da = parse_da(wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text())).as_deref().unwrap_or(&f.da)).drawn();
         // The glyph's advance and (about) its height, in ems.
         let (advance, tall) = (dingbats.width(code) / 1000.0, 0.75);
         let room = |side: f64| (side - 2.0 * bw - 2.0).max(1.0);
@@ -1153,6 +1165,14 @@ mod tests {
         assert_eq!(parse_da("/Cour 9 Tf 0 0 0 1 k").color, "0 0 0 1 k");
         assert_eq!(parse_da("garbage").font, "Helv");
         assert_eq!(stroke_op("1 0 0 rg"), "1 0 0 RG");
+    }
+
+    /// Item 76 (review): a file's size past 300 pt is read as the file has it, and drawn at 300 pt with a note.
+    #[test]
+    fn a_large_field_size_is_read_whole_and_drawn_at_the_most() {
+        assert_eq!(parse_da("/Helv 500 Tf 0 g").size, 500.0);
+        assert_eq!(parse_da("/Helv 500 Tf 0 g").drawn().size, MAX_FONT_PT);
+        assert!(pdfcraft_geom::limits::take().iter().any(|n| n.contains("font size of 500 pt is past the 300 pt")));
     }
 
     #[test]

@@ -14,8 +14,8 @@ pub fn page_refs(doc: &Document) -> Result<Vec<ObjRef>, AnnotError> {
 /// Depth-first walk over the leaf pages under `top`. It keeps one cursor per open `/Kids` array,
 /// never one entry per child, so a child listed many times or shared between nodes is skipped by
 /// the seen check without being queued first (`pdfcraft_model::pages` walks the same way).
-/// Cycles end at the seen check, a `/Kids` array object shared by several nodes is read once,
-/// and at most a million nodes and four million `/Kids` entries are read.
+/// Cycles end at the seen check, and a `/Kids` array object shared by several nodes is read once, so every node and entry of the
+/// file is read at most once.
 pub(crate) struct PageWalk<'a> {
     doc: &'a Document,
     seen: std::collections::HashSet<ObjRef>,
@@ -54,8 +54,10 @@ impl Iterator for PageWalk<'_> {
                 // A `/Kids` array object shared by several nodes is read under the first: under
                 // the others it would only list nodes already seen.
                 Some(Object::Ref(array)) if d.name(b"Type") != Some(b"Page") => {
-                    if self.seen.insert(*array) {
-                        self.pending.push((self.doc.get(*array), 0));
+                    // (only an array is remembered: a damaged `/Kids` naming a page must not hide that page)
+                    let kids = self.doc.get(*array);
+                    if kids.as_array().is_some() && self.seen.insert(*array) {
+                        self.pending.push((kids, 0));
                     }
                 }
                 Some(kids) if d.name(b"Type") != Some(b"Page") => self.pending.push((self.doc.resolve(kids), 0)),

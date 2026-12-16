@@ -12,6 +12,7 @@ workspace = true
 pdfcraft-annot = { workspace = true }
 pdfcraft-cos = { workspace = true }
 pdfcraft-content = { workspace = true }
+pdfcraft-filters = { workspace = true }
 pdfcraft-fonts = { workspace = true }
 # WHIQ (item 26 rule 5): a bound hit while editing is said in the answer.
 pdfcraft-geom = { workspace = true }

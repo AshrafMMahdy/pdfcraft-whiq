@@ -1,28 +1,50 @@
 //! Bounded path extraction and snapping in PDF user space, including nested Form XObjects.
 use crate::{Point, Result, check_points, distance, invalid};
-use pdfcraft_content::{Matrix, parse};
+use pdfcraft_content::Matrix;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 use serde::Serialize;
 use std::collections::HashSet;
 
-/// What one segment holds while snapping: its two ends (32 bytes) and its two snap targets (32 bytes).
-const BYTES_PER_SEGMENT: usize = 64;
+/// What one segment holds while snapping, counted twice for its lists' growth: its two ends (32 bytes), its two end targets (32)
+/// and its midpoint (16) (item 76, review: 64 left out the midpoint and the growth).
+const SEGMENT_HELD: usize = 2 * 80;
 
 /// The most segments a page's geometry holds: what fits in this process's memory budget (item 76: it was 20,000, which cut snapping
-/// on a dense drawing). Past it, extraction stops and the geometry says `truncated`.
+/// on a dense drawing). Past it, extraction stops and the geometry says `truncated`. While a page is read, the content decoded and
+/// held is taken from it first ([`Walker::room`]).
 fn max_segments() -> usize {
-    pdfcraft_cos::memory::budget_bytes() / BYTES_PER_SEGMENT
+    pdfcraft_cos::memory::budget_bytes() / SEGMENT_HELD
 }
 
-/// Endpoints and midpoints together, across the whole page.
-fn max_targets() -> usize {
-    max_segments().saturating_mul(2)
-}
-
-/// The most content decoded for one page's geometry, in all: the memory budget (item 76: it was 16 MiB).
+/// The most content decoded for one page's geometry, in all: the memory budget (item 76: it was 16 MiB). A bound on the work; what
+/// is held at once is counted with the geometry against the budget ([`Walker::room`]).
 fn max_bytes() -> usize {
     pdfcraft_cos::memory::budget_bytes()
 }
+
+/// Stop reading a page's drawing and say why, once a call (item 76, review: the answer had only `truncated`).
+fn cut(truncated: &mut bool, key: &'static str, why: impl FnOnce() -> String) {
+    *truncated = true;
+    pdfcraft_geom::limits::hit(key, || {
+        format!("a page's drawing was read only in part ({}): snapping and the export's table lines use what was read", why())
+    });
+}
+
+/// Why reading stopped when the memory budget was spent.
+fn past_memory() -> String {
+    format!(
+        "its lines and content need more than this process's {} memory budget ({})",
+        pdfcraft_cos::memory::mb(pdfcraft_cos::memory::budget()),
+        pdfcraft_cos::memory::budget_source()
+    )
+}
+
+/// Box pairs a page's fills are tested in to tell a ring (a box holding another of the same path) from a fill.
+// AGREED LIMIT (owner, 2026-11-28): 1,000,000 box pairs tested a page to tell rings from fills — past them the boxes left are not read
+// as fills (a table's cell shading left out of the export), and the answer says so — why: item 26 rule 5 (classified in item 76), the
+// figure of the export's other pairwise tests (bullets, overlays) — necessary because each box of a path is tested against every other,
+// so a damaged path of many boxes costs their square.
+const RING_TESTS: usize = 1_000_000;
 /// WHIQ (item 79.6): a subpath of straight lines (its corners in user space, as drawn) that is a box square to the axes — four
 /// corners, or five with the last back on the first, each side level or upright in turn — as `[x0, y0, x1, y1]`, and the way it
 /// turns (as `re`'s box is told apart from a ring's hole).
@@ -181,13 +203,10 @@ impl Geometry {
         }
         Ok(best)
     }
-    fn targets(&self) -> usize {
-        self.endpoints.len().saturating_add(self.midpoints.len())
-    }
     /// Whether the segment was accepted (finite, non-degenerate and within the cap).
     fn segment(&mut self, a: Point, b: Point) -> bool {
         if self.segments.len() >= max_segments() {
-            self.truncated = true;
+            cut(&mut self.truncated, "measure.geometry_memory", past_memory);
             return false;
         }
         if check_points(&[a, b]).is_ok() && distance(a, b) > 1e-9 {
@@ -196,12 +215,8 @@ impl Geometry {
         }
         false
     }
-    /// Snap targets are recorded only for accepted geometry, and are capped.
+    /// Snap targets are recorded only for accepted geometry (their memory is counted with the segment's).
     fn target(&mut self, ends: [Point; 2], mid: Point) {
-        if self.targets() >= max_targets() {
-            self.truncated = true;
-            return;
-        }
         self.endpoints.extend(ends);
         self.midpoints.push(mid);
     }
@@ -213,7 +228,7 @@ impl Geometry {
     fn curve(&mut self, points: [Point; 4], depth: usize) {
         let [a, b, c, d] = points;
         if self.segments.len() >= max_segments() {
-            self.truncated = true;
+            cut(&mut self.truncated, "measure.geometry_memory", past_memory);
             return;
         }
         if depth >= 12 || distance(b, nearest(b, a, d)).max(distance(c, nearest(c, a, d))) <= 0.2 {
@@ -240,6 +255,10 @@ struct Walker<'a> {
     geometry: Geometry,
     seen: HashSet<ObjRef>,
     bytes: usize,
+    /// Decoded content held now (a form's while its caller's is still held).
+    held: usize,
+    /// Box pairs tested for rings so far ([`RING_TESTS`]).
+    ring_tests: usize,
     streams: usize,
     /// WHIQ (item 75): the fill colour and its space a form starts with (its caller's).
     fill_in: (Option<[f64; 3]>, Space),
@@ -259,8 +278,15 @@ impl Walker<'_> {
         // snap geometry, and 256 nearby segments tested for crossings at one point — past them the geometry says `truncated` (or
         // `intersection_limited`) — why: item 26 rule 5 (classified in item 76) — necessary because each level is a recursion frame, a
         // Form drawn again is read again, and crossings grow as the square of the segments tested.
-        if depth >= 32 || self.streams >= 4096 || self.geometry.truncated {
-            self.geometry.truncated = true;
+        if self.geometry.truncated {
+            return Ok(());
+        }
+        if depth >= 32 {
+            cut(&mut self.geometry.truncated, "measure.geometry_depth", || "Form artwork nested more than 32 deep".into());
+            return Ok(());
+        }
+        if self.streams >= 4096 {
+            cut(&mut self.geometry.truncated, "measure.geometry_streams", || "more than 4,096 content streams".into());
             return Ok(());
         }
         let o = self.doc.resolve(object);
@@ -270,9 +296,9 @@ impl Walker<'_> {
             for part in arr {
                 let s = self.doc.resolve(part);
                 if let Object::Stream(s) = s.as_ref() {
-                    let remaining = max_bytes().saturating_sub(self.bytes).saturating_sub(joined.len());
+                    let remaining = self.decodable().saturating_sub(joined.len());
                     if remaining == 0 {
-                        self.geometry.truncated = true;
+                        cut(&mut self.geometry.truncated, "measure.geometry_memory", past_memory);
                         break;
                     }
                     // An undecodable part is skipped; the parts before it still snap.
@@ -286,27 +312,95 @@ impl Walker<'_> {
                     }
                 }
             }
-            return self.ops(&joined, resources, initial, depth);
+            return self.held_while(joined.len(), |w| w.ops(&joined, resources, initial, depth));
         }
         let Object::Stream(stream) = o.as_ref() else { return Ok(()) };
-        let remaining = max_bytes().saturating_sub(self.bytes);
+        let remaining = self.decodable();
         if remaining == 0 {
-            self.geometry.truncated = true;
+            cut(&mut self.geometry.truncated, "measure.geometry_memory", past_memory);
             return Ok(());
         }
         match stream.decoded_within(remaining) {
-            Ok(data) => self.ops(&data, resources, initial, depth),
+            Ok(data) => self.held_while(data.len(), |w| w.ops(&data, resources, initial, depth)),
             Err(_) => {
                 self.decode_failed(remaining);
                 Ok(())
             }
         }
     }
+    /// Content that may still be decoded: within the work bound ([`max_bytes`]) and what the memory budget has left beside the
+    /// content and geometry already held.
+    fn decodable(&self) -> usize {
+        let held = self.held.saturating_add(self.geometry.segments.len().saturating_mul(SEGMENT_HELD));
+        max_bytes().saturating_sub(self.bytes).min(pdfcraft_cos::memory::budget_bytes().saturating_sub(held))
+    }
+    /// The segments the geometry may hold now: the memory budget less the content held.
+    fn room(&self) -> usize {
+        pdfcraft_cos::memory::budget_bytes().saturating_sub(self.held) / SEGMENT_HELD
+    }
+    /// `f` run while `len` bytes of decoded content are held.
+    fn held_while(&mut self, len: usize, f: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        self.held = self.held.saturating_add(len);
+        let r = f(self);
+        self.held = self.held.saturating_sub(len);
+        r
+    }
     /// A tolerant decode fails on an unsupported filter or once it has produced `remaining` bytes,
     /// so a failure uses up the byte budget: repeating a failing stream cannot repeat that work.
     fn decode_failed(&mut self, remaining: usize) {
         self.geometry.unreadable = self.geometry.unreadable.saturating_add(1);
         self.bytes = self.bytes.saturating_add(remaining);
+    }
+    /// The boxes of a path filled in `colour` (`even_odd` by its rule), less those in a ring: a box holding another of the same path
+    /// is a ring with it (even-odd, or turning the other way under nonzero), whose frame is filled, not its inside.
+    fn fill_boxes(&mut self, boxes: &[([f64; 4], bool)], even_odd: bool, colour: [f64; 3]) {
+        let inside = |i: &[f64; 4], o: &[f64; 4]| i != o && i[0] >= o[0] && i[1] >= o[1] && i[2] <= o[2] && i[3] <= o[3];
+        // under nonzero, boxes that all turn one way make no ring: nothing to test
+        let mixed = even_odd || boxes.windows(2).any(|w| w[0].1 != w[1].1);
+        let pairs = boxes.len().saturating_mul(boxes.len());
+        let ring: Vec<bool> = if !mixed {
+            vec![false; boxes.len()]
+        } else if self.ring_tests.saturating_add(pairs) > RING_TESTS {
+            let left = boxes.len();
+            pdfcraft_geom::limits::hit("measure.ring_tests", || {
+                format!(
+                    "a page fills more boxes in one path than are told from rings ({RING_TESTS} pairs tested a page): {left} filled boxes \
+                     were not read as fills (their shading is left out of the export)"
+                )
+            });
+            vec![true; left]
+        } else {
+            self.ring_tests += pairs;
+            boxes.iter().map(|(r, t)| boxes.iter().any(|(o, u)| (inside(r, o) || inside(o, r)) && (even_odd || t != u))).collect()
+        };
+        for ((r, _), ring) in boxes.iter().zip(ring) {
+            if !ring {
+                self.geometry.fills.push((*r, colour.map(|v| v.clamp(0.0, 1.0))));
+            }
+        }
+    }
+    /// The closing edges a paint adds to `path`: every open subpath for a fill (stroke-only `S` leaves them open), the last one for
+    /// `s`. `false` when the memory budget stopped the reading.
+    fn close_painted(&mut self, paint: &str, path: &mut Geometry, closures: &mut Vec<[Point; 2]>, current: Option<Point>, start: Option<Point>) -> bool {
+        if matches!(paint, "f" | "F" | "f*" | "B" | "B*" | "b" | "b*") {
+            if !remember_close(closures, current, start) {
+                cut(&mut self.geometry.truncated, "measure.geometry_memory", past_memory);
+                return false;
+            }
+            // Filling implicitly closes every open subpath, not just the last one.
+            for [a, b] in closures.drain(..) {
+                if self.geometry.segments.len().saturating_add(path.segments.len()) >= self.room() {
+                    cut(&mut path.truncated, "measure.geometry_memory", past_memory);
+                    break;
+                }
+                path.edge(a, b);
+            }
+        } else if paint == "s"
+            && let (Some(a), Some(b)) = (current, start)
+        {
+            path.edge(a, b);
+        }
+        true
     }
     fn ops(&mut self, data: &[u8], resources: &Dict, initial: Matrix, depth: usize) -> Result<()> {
         self.bytes = self.bytes.saturating_add(data.len());
@@ -332,11 +426,10 @@ impl Walker<'_> {
             let (x, y) = m.apply(x, y);
             [x, y]
         };
-        for op in parse(data).ops {
-            if self.geometry.segments.len().saturating_add(path.segments.len()) >= max_segments()
-                || self.geometry.targets().saturating_add(path.targets()) >= max_targets()
-            {
-                self.geometry.truncated = true;
+        // streamed, not parsed whole first (item 76, review: the parsed operators held many times the content)
+        for op in pdfcraft_content::ops(data) {
+            if self.geometry.segments.len().saturating_add(path.segments.len()) >= self.room() {
+                cut(&mut self.geometry.truncated, "measure.geometry_memory", past_memory);
                 break;
             }
             match String::from_utf8_lossy(&op.op).as_ref() {
@@ -346,7 +439,7 @@ impl Walker<'_> {
                         stack.push(matrix);
                     } else {
                         // Later transforms can't be tracked reliably; keep what was found.
-                        self.geometry.truncated = true;
+                        cut(&mut self.geometry.truncated, "measure.geometry_saves", || "more than 256 nested saves (q)".into());
                         break;
                     }
                 }
@@ -362,7 +455,7 @@ impl Walker<'_> {
                 "m" => {
                     if let Some([x, y]) = op.nums::<2>() {
                         if !remember_close(&mut closures, current, start) {
-                            self.geometry.truncated = true;
+                            cut(&mut self.geometry.truncated, "measure.geometry_memory", past_memory);
                             break;
                         }
                         let p = point(matrix, x, y);
@@ -452,7 +545,7 @@ impl Walker<'_> {
                             boxes.push(([a[0].min(c[0]), a[1].min(c[1]), a[0].max(c[0]), a[1].max(c[1])], turn));
                         }
                         if !remember_close(&mut closures, current, start) {
-                            self.geometry.truncated = true;
+                            cut(&mut self.geometry.truncated, "measure.geometry_memory", past_memory);
                             break;
                         }
                         let a = point(matrix, x, y);
@@ -469,44 +562,15 @@ impl Walker<'_> {
                 "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
                     boxes.extend(corners.take().and_then(|c| square_box(&c)));
                     let paint = String::from_utf8_lossy(&op.op);
-                    if paint != "S" && paint != "s" {
-                        if let Some(colour) = fill.filter(|c| c.iter().all(|v| v.is_finite())) {
-                            // a box holding another of the same path is a ring with it (even-odd, or turning the other way
-                            // under nonzero): the frame is filled, not the inside, so neither is a fill of what lies within
-                            let even_odd = paint.ends_with('*');
-                            let inside = |i: &[f64; 4], o: &[f64; 4]| i != o && i[0] >= o[0] && i[1] >= o[1] && i[2] <= o[2] && i[3] <= o[3];
-                            let ring: Vec<bool> = boxes
-                                .iter()
-                                .map(|(r, t)| boxes.iter().any(|(o, u)| (inside(r, o) || inside(o, r)) && (even_odd || t != u)))
-                                .collect();
-                            for ((r, _), ring) in boxes.iter().zip(ring) {
-                                if !ring {
-                                    self.geometry.fills.push((*r, colour.map(|v| v.clamp(0.0, 1.0))));
-                                }
-                            }
-                        }
+                    if paint != "S"
+                        && paint != "s"
+                        && let Some(colour) = fill.filter(|c| c.iter().all(|v| v.is_finite()))
+                    {
+                        self.fill_boxes(&boxes, paint.ends_with('*'), colour);
                     }
                     boxes.clear();
-                    if matches!(paint.as_ref(), "f" | "F" | "f*" | "B" | "B*" | "b" | "b*") {
-                        if !remember_close(&mut closures, current, start) {
-                            self.geometry.truncated = true;
-                            break;
-                        }
-                        // Filling implicitly closes every open subpath, not just the last one.
-                        // Stroke-only S leaves its open subpaths unchanged.
-                        for [a, b] in closures.drain(..) {
-                            if self.geometry.segments.len().saturating_add(path.segments.len()) >= max_segments()
-                                || self.geometry.targets().saturating_add(path.targets()) >= max_targets()
-                            {
-                                path.truncated = true;
-                                break;
-                            }
-                            path.edge(a, b);
-                        }
-                    } else if paint == "s"
-                        && let (Some(a), Some(b)) = (current, start)
-                    {
-                        path.edge(a, b);
+                    if !self.close_painted(&paint, &mut path, &mut closures, current, start) {
+                        break;
                     }
                     self.geometry.segments.append(&mut path.segments);
                     self.geometry.endpoints.append(&mut path.endpoints);
@@ -581,8 +645,16 @@ pub fn geometry(doc: &Document, page_index: usize) -> Result<Geometry> {
     let resources = p.dict.get(b"Resources").map(|o| doc.resolve(o));
     let empty = Dict::new();
     let resources = resources.as_ref().and_then(|o| o.as_dict()).unwrap_or(&empty);
-    let mut walker =
-        Walker { doc, geometry: Geometry::default(), seen: HashSet::new(), bytes: 0, streams: 0, fill_in: (Some([0.0; 3]), Space::Gray) };
+    let mut walker = Walker {
+        doc,
+        geometry: Geometry::default(),
+        seen: HashSet::new(),
+        bytes: 0,
+        held: 0,
+        ring_tests: 0,
+        streams: 0,
+        fill_in: (Some([0.0; 3]), Space::Gray),
+    };
     // Extraction is lenient: limits and unreadable streams are reported in the geometry.
     if let Some(contents) = p.dict.get(b"Contents") {
         walker.walk(contents, resources, Matrix::IDENTITY, 0)?;

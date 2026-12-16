@@ -3,7 +3,7 @@
 //! The writer refuses mixed content and existing tags. Each text object becomes a paragraph,
 //! which can then be retagged with the existing tag-property tool after human review.
 
-use pdfcraft_content::{Op, parse, serialize_ops};
+use pdfcraft_content::{Op, serialize_ops};
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 
 const MAX_PAGES: usize = 1_000;
@@ -46,7 +46,7 @@ fn past_budget(index: usize) -> AutoTagError {
     unsupported(
         index,
         format!(
-            "its decoded content is past this process's {} memory budget ({})",
+            "its decoded content is past what one read holds (1 GiB a stream, D7, within this process's {} memory budget, {}); nothing was tagged: tag this page another way, or start the engine with a larger --max-memory-mb",
             pdfcraft_cos::memory::mb(pdfcraft_cos::memory::budget()),
             pdfcraft_cos::memory::budget_source()
         ),
@@ -72,16 +72,24 @@ fn content_bytes(doc: &Document, page: &pdfcraft_model::Page, index: usize) -> R
             return Err(past_budget(index));
         }
         let chain = stream.filters();
+        // (one stream within D7's 1 GiB as every stream is, and the page within the budget; a spent allowance is told from data that cannot be decoded)
         let decoded = if chain.is_empty() {
             if stream.raw.len() > remaining {
                 return Err(past_budget(index));
             }
             stream.raw.to_vec()
         } else {
-            pdfcraft_filters::decode(&chain, &stream.raw, remaining)
-                .map_err(|e| unsupported(index, format!("content cannot be decoded strictly: {e}")))?
+            pdfcraft_filters::decode(&chain, &stream.raw, remaining.min(pdfcraft_cos::MAX_DECODED)).map_err(|e| match e {
+                pdfcraft_filters::FilterError::LimitExceeded(_) => past_budget(index),
+                other => unsupported(index, format!("its content cannot be decoded: {other}")),
+            })?
         };
-        all.extend_from_slice(&decoded);
+        // (the first piece is taken as it is, the others joined: never a second copy of a one-stream page)
+        if all.is_empty() {
+            all = decoded;
+        } else {
+            all.extend_from_slice(&decoded);
+        }
         all.push(b' ');
     }
     Ok(all)
@@ -201,13 +209,21 @@ fn plan(doc: &Document) -> Result<Vec<Plan>, AutoTagError> {
             return Err(unsupported(index, "annotations need separate structure tags"));
         }
         let bytes = content_bytes(doc, page, index)?;
-        let parsed = parse(&bytes);
-        if parsed.skipped > 0 || parsed.ops.len() > MAX_OPERATORS {
-            return Err(unsupported(index, "content has malformed or too many operators"));
+        // (read one operator at a time and refused at the 100,001st, D49: never every operator of a page held first and counted after)
+        let mut reader = pdfcraft_content::ops(&bytes);
+        let mut ops = Vec::new();
+        for op in reader.by_ref() {
+            if ops.len() == MAX_OPERATORS {
+                return Err(unsupported(index, "its content has more than 100,000 operators, the most auto-tag reads a page (D49)"));
+            }
+            ops.push(op);
         }
-        let spans = text_spans(&parsed.ops, index)?;
+        if reader.skipped() > 0 {
+            return Err(unsupported(index, "its content has bytes that are not operators or operands (malformed content)"));
+        }
+        let spans = text_spans(&ops, index)?;
         total = total.saturating_add(spans.len());
-        out.push(Plan { page: page.obj, ops: parsed.ops, spans });
+        out.push(Plan { page: page.obj, ops, spans });
     }
     if total == 0 {
         return Err(AutoTagError::NoText);

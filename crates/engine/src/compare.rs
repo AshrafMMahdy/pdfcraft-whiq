@@ -463,11 +463,10 @@ impl crate::Document {
         });
         let Some(renderer) = renderer.as_mut() else { return Err("the document could not be written to render its pages".into()) };
         let Some(info) = self.info.pages.get(i) else { return Ok(None) };
-        // as OCR reads it: the scan's own resolution, at most OCR's; a page with no picture (words drawn as shapes) is measured as
-        // if shrunk to a sheet, as OCR measures a scan larger than one
-        let native = crate::ocr::native_scale(self, i);
-        let scale = crate::ocr::read_scale(native, info, crate::ocr::OcrSettings::default().dpi)
-            * if native.is_none() { crate::ocr::sheet_fit(info) } else { 1.0 };
+        // as OCR reads it (the same scale): the scan's own resolution, at most OCR's; OCR's for a page with no picture (words
+        // drawn as shapes). A page past the renderer's agreed 64,000,000 pixels is drawn smaller, as every render is (item 76,
+        // review: this page alone was still shrunk to A4, as OCR no longer is)
+        let scale = crate::ocr::read_scale(crate::ocr::native_scale(self, i), info, crate::ocr::OcrSettings::default().dpi);
         let shot = crate::guard(|| renderer.render(pdfcraft_render::RenderRequest { page: i, scale, ..Default::default() }))?;
         match shot.error {
             Some(e) => Err(e),

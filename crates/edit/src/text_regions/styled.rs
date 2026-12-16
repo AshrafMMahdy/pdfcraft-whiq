@@ -321,11 +321,16 @@ fn validated_ranges<'a>(draft: &str, style: &'a BlockStyle) -> Result<Vec<&'a Ra
         range.range.start >= range.range.end
             || draft.get(range.range.clone()).is_none()
             || [range.size, range.char_spacing, range.scale].iter().flatten().any(|value| !value.is_finite())
-            || range.size.is_some_and(|value| value <= 0.0 || value > 14_400.0)
+            // any size above 0, as the other text tools take it (item 76: it was held to 14,400 pt here alone)
+            || range.size.is_some_and(|value| value <= 0.0)
             || range.color.is_some_and(|color| color.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)))
     });
-    if ranges.len() > 1024 || invalid_range || ranges.windows(2).any(|pair| pair[0].range.end > pair[1].range.start) {
-        return Err(EditError::Invalid("text style ranges must be disjoint UTF-8 boundaries with finite formatting (at most 1024 ranges)".into()));
+    // any number of ranges (item 76, review: 1,024 were refused here after the request reader stopped refusing more — sorted once,
+    // they cost n log n)
+    if invalid_range || ranges.windows(2).any(|pair| pair[0].range.end > pair[1].range.start) {
+        return Err(EditError::Invalid(
+            "text style ranges must be disjoint UTF-8 boundaries with finite formatting (a size above 0, colours from 0 to 1)".into(),
+        ));
     }
     Ok(ranges)
 }
@@ -391,7 +396,14 @@ fn paragraph_geometry(doc: &Document, page: &pdfcraft_model::Page, block: &TextB
     } else {
         block.rect[2] - block.rect[0]
     };
-    Ok((dx, dy, style.width.unwrap_or(natural).clamp(1.0, 14_400.0)))
+    // a width asked is used as asked, above 0 (item 76: it was held to 1–14,400 pt without a word); the paragraph's own is at least
+    // 1 pt, so a block with no width still wraps its words one to a line
+    let width = match style.width {
+        Some(w) if w <= 0.0 => return Err(EditError::Invalid(format!("the paragraph's width must be above 0 points, not {w}"))),
+        Some(w) => w,
+        None => natural.max(1.0),
+    };
+    Ok((dx, dy, width))
 }
 
 type WrappedStyledRows = (StyledRows, RowRanges, Vec<usize>, Vec<bool>, Vec<usize>);

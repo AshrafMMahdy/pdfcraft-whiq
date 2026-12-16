@@ -105,8 +105,8 @@ fn positioned(page: &Page) -> bool {
         .map(|im| (im.rect, None))
         .chain(page.blocks.iter().enumerate().filter(|(_, b)| b.size >= 2.0 * body).map(|(i, b)| (b.rect, Some(i))));
     // Bound the pairwise test on hostile pages (many overlays times many blocks): past the
-    // budget, keep the default flowing layout.
-    let mut budget: usize = 1_000_000;
+    // budget, keep the default flowing layout (the figure agreed with the bullet tests: `flow::BULLET_BUDGET`'s mark names both).
+    let mut budget: usize = crate::flow::BULLET_BUDGET;
     for (r, own) in overlays {
         for (i, b) in page.blocks.iter().enumerate() {
             if budget == 0 {

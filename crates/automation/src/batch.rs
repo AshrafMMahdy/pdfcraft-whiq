@@ -259,15 +259,17 @@ fn publish(target: &Path, bytes: &[u8]) -> Result<PathBuf> {
     temp.write_all(bytes).map_err(failed)?;
     temp.as_file().sync_all().map_err(failed)?;
     let stem = target.file_stem().ok_or_else(|| failed("output has no stem"))?.to_string_lossy();
-    for n in 1u64.. {
+    // the first free name: "name.pdf", then "name (2).pdf" and on (any number: item 76, the stale "all 10000 … occupied" went)
+    let mut n = 1u64;
+    loop {
         let candidate = if n == 1 { target.to_path_buf() } else { dir.join(format!("{stem} ({n}).pdf")) };
         match temp.persist_noclobber(&candidate) {
             Ok(_) => return Ok(candidate),
             Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists || candidate.symlink_metadata().is_ok() => temp = e.file,
             Err(e) => return Err(failed(e.error)),
         }
+        n += 1;
     }
-    Err(failed("all 10000 output names are occupied"))
 }
 
 #[cfg(test)]

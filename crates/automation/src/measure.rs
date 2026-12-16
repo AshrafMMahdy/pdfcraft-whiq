@@ -138,6 +138,14 @@ impl Automation {
         let adjacent = self.doc(a)?.measurement_to_user(page, [at[0] + tolerance, at[1]]).map_err(failed)?;
         let tolerance = measure::distance([x, y], adjacent);
         let intersection_limited = options.intersections && geometry.intersection_limited([x, y], tolerance);
+        if intersection_limited {
+            // said (item 76, review: a bare flag)
+            pdfcraft_geom::limits::hit("measure.snap_crossings", || {
+                "more than 256 lines pass within the snap tolerance of the point: crossings were looked for among 256 of them (a smaller \
+                 tolerance tests every line near the point)"
+                    .to_string()
+            });
+        }
         let hit = geometry.snap([x, y], tolerance, options).map_err(failed)?;
         let snap = hit
             .map(|s| -> Result<Value> {

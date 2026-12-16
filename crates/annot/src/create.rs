@@ -371,7 +371,8 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
             if matches!(new.shape, Shape::Typewriter { .. }) {
                 d.set(b"IT".to_vec(), Object::name("FreeTextTypeWriter"));
             }
-            let size = if font_size.is_finite() && *font_size > 0.0 { font_size.clamp(1.0, 400.0) } else { 12.0 };
+            // (item 76: any size above 0, as the text tools take it — it was held to 1-400 pt without a word; the callers refuse a size that is not one)
+            let size = if font_size.is_finite() && *font_size > 0.0 { *font_size } else { 12.0 };
             let [r, g, b] = style.color.map(|x| x.clamp(0.0, 1.0));
             d.set(b"DA".to_vec(), PdfString::literal(format!("{} {} {} rg /Helv {} Tf", n(r), n(g), n(b), n(size)).into_bytes()));
             d.set(b"Q".to_vec(), Object::Int(0));
@@ -426,7 +427,7 @@ fn set_redaction_properties(dict: &mut Dict, style: &Style, quads: &[[f64; 8]], 
     if !overlay.is_empty() {
         dict.set(b"OverlayText".to_vec(), PdfString::text(overlay));
         let [r, g, b] = look.color.map(|x| x.clamp(0.0, 1.0));
-        let size = if look.size > 0.0 { look.size.min(400.0) } else { 0.0 };
+        let size = if look.size > 0.0 { look.size } else { 0.0 }; // (any size: it was held to 400 pt without a word, item 76)
         dict.set(b"DA".to_vec(), PdfString::literal(format!("{} {} {} rg /{} {} Tf", n(r), n(g), n(b), look.font.resource(), n(size)).into_bytes()));
         dict.set(b"Q".to_vec(), Object::Int(look.align.min(2) as i64));
         if look.repeat {

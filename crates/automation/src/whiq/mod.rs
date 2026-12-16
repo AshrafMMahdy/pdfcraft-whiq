@@ -467,11 +467,7 @@ fn handle_message(shared: &Arc<Shared>, tx: &mpsc::Sender<Work>, msg: Value) {
         "tools/call" => {
             let params = msg.get("params").cloned().unwrap_or(Value::Null);
             let Some(raw) = params.get("name").and_then(Value::as_str) else {
-                shared.send_error(
-                    &id,
-                    -32602,
-                    WhiqError::new(code::INVALID_REQUEST, "tools/call needs a name", "send params {name, arguments}"),
-                );
+                shared.send_error(&id, -32602, WhiqError::new(code::INVALID_REQUEST, "tools/call needs a name", "send params {name, arguments}"));
                 return;
             };
             let token = params.pointer("/_meta/progressToken").cloned();
@@ -527,7 +523,10 @@ fn call(shared: &Arc<Shared>, tx: &mpsc::Sender<Work>, id: Value, raw: &str, arg
     if let Some(def) = defs::find(&name)
         && let Err(m) = contract::check_arguments(&name, def.get("inputSchema").unwrap_or(&Value::Null), &args)
     {
-        return shared.reply(&id, WhiqError::new(code::INVALID_ARGUMENT, m, "send the argument as the tool's schema (tools/list) describes it").result(&warnings));
+        return shared.reply(
+            &id,
+            WhiqError::new(code::INVALID_ARGUMENT, m, "send the argument as the tool's schema (tools/list) describes it").result(&warnings),
+        );
     }
     args.extend(hooks);
     lock(&shared.state).calls += 1;
@@ -755,9 +754,13 @@ fn job_status(shared: &Shared, id: Option<&Value>) -> Value {
     };
     let Some(n) = parse_job(v).filter(|n| st.jobs.contains_key(n)) else {
         let ids: Vec<String> = st.jobs.keys().map(|k| job_name(*k)).collect();
-        return WhiqError::new(code::NOT_FOUND, format!("no job {v} (a finished job is forgotten once 500 newer ones have run)"), "job_status without job_id lists the jobs of this process")
-            .with("closest", json!(ids.iter().rev().take(contract::CLOSEST).collect::<Vec<_>>()))
-            .result(&[]);
+        return WhiqError::new(
+            code::NOT_FOUND,
+            format!("no job {v} (a finished job is forgotten once 500 newer ones have run)"),
+            "job_status without job_id lists the jobs of this process",
+        )
+        .with("closest", json!(ids.iter().rev().take(contract::CLOSEST).collect::<Vec<_>>()))
+        .result(&[]);
     };
     let Some(j) = st.jobs.get(&n) else { return ok_result(&json!({}), &[]) };
     let mut s = job_summary(n, j);
@@ -798,7 +801,14 @@ fn cancel(shared: &Shared, id: Option<&Value>) -> Value {
     let target = match id.filter(|v| !v.is_null()) {
         Some(v) => match parse_job(v).filter(|n| st.jobs.contains_key(n)) {
             Some(n) => Some(n),
-            None => return WhiqError::new(code::NOT_FOUND, format!("no job {v} (a finished job is forgotten once 500 newer ones have run)"), "job_status without job_id lists the jobs of this process").result(&[]),
+            None => {
+                return WhiqError::new(
+                    code::NOT_FOUND,
+                    format!("no job {v} (a finished job is forgotten once 500 newer ones have run)"),
+                    "job_status without job_id lists the jobs of this process",
+                )
+                .result(&[]);
+            }
         },
         None => st.running,
     };
@@ -854,7 +864,9 @@ fn server_status(shared: &Shared) -> Value {
         "calls": calls,
         "busy_replies": busy,
         "limits": {
-            "max_answer_chars": answer_cap::MAX_ANSWER_CHARS, "max_memory_mb": s.max_memory_mb, "busy_after_ms": s.busy_after_ms,
+            "max_answer_chars": answer_cap::MAX_ANSWER_CHARS, "max_memory_mb": s.max_memory_mb,
+            // the budget every in-memory limit is a share of, and where it comes from (item 76, review: only the flag was shown)
+            "memory_budget_bytes": pdfcraft_cos::memory::budget(), "memory_budget_source": pdfcraft_cos::memory::budget_source(), "busy_after_ms": s.busy_after_ms,
             "job_after_ms": s.job_after_ms, "open_job_bytes": s.open_job_bytes, "idle_evict_secs": s.idle_evict_secs, "old_copies": !s.no_old_copies,
             "checkpoint_edits": s.checkpoint_edits, "checkpoint_secs": s.checkpoint_secs,
         },
@@ -958,7 +970,10 @@ fn worker_loop(auto: Automation, settings: Arc<Settings>, shared: &Shared, rx: &
                                 if let Value::Object(r) = answer_cap::listed(r, "answer", settings.write_root.as_deref()) {
                                     o.extend(r);
                                 }
-                                o.insert("files_replaced_note".into(), json!("files this server wrote earlier were written again in place (no OLD_ copy of its own output)"));
+                                o.insert(
+                                    "files_replaced_note".into(),
+                                    json!("files this server wrote earlier were written again in place (no OLD_ copy of its own output)"),
+                                );
                             }
                         }
                         // (item 26, rules 2 and 3: a reading tool pages by size; any other tool lists 25 of a long list with its total and

@@ -165,8 +165,19 @@ fn metadata(doc: &Document) -> Option<String> {
     let cat = catalog(doc);
     let m = doc.resolve(cat.get(b"Metadata")?);
     match &*m {
-        // Within this process's memory budget (item 76: it was 8 MiB, and a larger packet counted as missing).
-        Object::Stream(s) => s.decoded_within(pdfcraft_cos::memory::budget_bytes()).ok().map(|b| String::from_utf8_lossy(&b).into_owned()),
+        // Within this process's memory budget (item 76: it was 8 MiB, and a larger packet counted as missing); one that cannot be
+        // decoded counts as missing, and is said (item 76, review: it was not)
+        Object::Stream(s) => match s.decoded_within(pdfcraft_cos::memory::budget_bytes()) {
+            Ok(b) => Some(String::from_utf8_lossy(&b).into_owned()),
+            Err(e) => {
+                pdfcraft_geom::limits::hit("preflight.xmp_unread", || {
+                    format!(
+                        "the document's XMP metadata could not be decoded ({e}): it was read as missing, so the standards it claims are not known"
+                    )
+                });
+                None
+            }
+        },
         _ => None,
     }
 }

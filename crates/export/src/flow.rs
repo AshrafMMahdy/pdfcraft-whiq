@@ -49,11 +49,17 @@ const BULLET_GAP: f64 = 3.0;
 // Word export decides whether a page keeps its layout — past them the bullets left read as text, or the page flows, and the answer says
 // so — why: item 26 rule 5 (classified in item 76) — necessary because each test pairs blocks, so a damaged page of many blocks costs
 // their square.
-const BULLET_BUDGET: usize = 1_000_000;
+pub(crate) const BULLET_BUDGET: usize = 1_000_000;
 
-/// Takes a step from `budget`: whether there was one left.
+/// Takes a step from `budget`: whether there was one left (when none is, the export says so, once).
 fn step(budget: &mut usize) -> bool {
-    budget.checked_sub(1).map(|left| *budget = left).is_some()
+    let left = budget.checked_sub(1).map(|left| *budget = left).is_some();
+    if !left {
+        crate::note(format!(
+            "a page has more bullets and text blocks than are matched ({BULLET_BUDGET} tests a page): the bullets left read as text"
+        ));
+    }
+    left
 }
 
 /// Whether two boxes ([x0, y0, x1, y1]) share a line: they overlap vertically by more than half
@@ -118,15 +124,7 @@ pub(crate) fn bullet_items(blocks: &[Block]) -> Vec<(usize, usize)> {
             .unwrap_or_default()
             .iter()
             .take_while(|(x, _)| *x <= a.rect[2] + BULLET_GAP * a.size)
-            .take_while(|_| {
-                let left = step(&mut budget);
-                if !left {
-                    crate::note(format!(
-                        "a page has more bullets and text blocks than are matched ({BULLET_BUDGET} tests a page): the bullets left read as text"
-                    ));
-                }
-                left
-            })
+            .take_while(|_| step(&mut budget))
             .filter(|(_, bi)| *bi != ai)
             .filter_map(|(_, bi)| blocks.get(*bi).map(|b| (*bi, b)))
             .find(|(_, b)| beside(b));

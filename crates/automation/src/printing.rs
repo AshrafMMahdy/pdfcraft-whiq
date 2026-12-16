@@ -194,7 +194,8 @@ impl Automation {
         // `grayscale` is also asked for.
         let raster = if a.opt_bool("as_image")?.unwrap_or(false) {
             let dpi = a.opt_num("dpi")?.unwrap_or(300.0);
-            // (item 76: any resolution above 0 — it was 72 to 600; a page past the renderer's agreed pixel bound prints at less, said)
+            // (item 76: any resolution above 0 — it was 72 to 600; a page past the renderer's agreed pixel bound prints at less, said in
+            // the answer's warnings; each picture keeps its page's size)
             if !dpi.is_finite() || dpi <= 0.0 {
                 return Err(bad("dpi must be above 0 (300 when left out)"));
             }

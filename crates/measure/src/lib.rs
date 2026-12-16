@@ -343,19 +343,139 @@ fn validate_geometry(kind: Kind, points: &[Point]) -> Result<()> {
     if points.windows(2).any(|p| matches!(p,[a,b] if distance(*a,*b)<1e-6)) {
         return Err(invalid("adjacent measurement vertices must be distinct"));
     }
-    if kind == Kind::Area {
-        for (i, (a, b)) in points.iter().zip(points.iter().cycle().skip(1)).take(points.len()).enumerate() {
-            for (j, (c, d)) in points.iter().zip(points.iter().cycle().skip(1)).take(points.len()).enumerate().skip(i + 2) {
-                if i == 0 && j + 1 == points.len() {
-                    continue;
-                }
-                if snap::intersection(*a, *b, *c, *d).is_some() {
-                    return Err(invalid("area boundary must not intersect itself"));
-                }
+    if kind == Kind::Area && crosses_itself(points) {
+        return Err(invalid("area boundary must not intersect itself"));
+    }
+    Ok(())
+}
+
+/// An edge of a closed boundary, its ends ordered left to right (bottom to top when upright), for [`crosses_itself`].
+#[derive(Clone, Copy, Debug)]
+struct Edge {
+    l: Point,
+    r: Point,
+    id: usize,
+}
+
+/// Which side of the line through `a` and `b` the point `c` is on (0: on it).
+fn orient(a: Point, b: Point, c: Point) -> f64 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+/// Whether segments `a`–`b` and `c`–`d` share a point: crossing, touching, or overlapping along a line.
+pub(crate) fn segments_meet(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let on = |p: Point, q: Point, r: Point| r[0] >= p[0].min(q[0]) && r[0] <= p[0].max(q[0]) && r[1] >= p[1].min(q[1]) && r[1] <= p[1].max(q[1]);
+    let (d1, d2, d3, d4) = (orient(c, d, a), orient(c, d, b), orient(a, b, c), orient(a, b, d));
+    if ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0)) && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0)) {
+        return true;
+    }
+    (d1 == 0.0 && on(c, d, a)) || (d2 == 0.0 && on(c, d, b)) || (d3 == 0.0 && on(a, b, c)) || (d4 == 0.0 && on(a, b, d))
+}
+
+/// Whether edges `i` and `j` of the closed boundary through `points` meet where they should not: anywhere, for edges that are not
+/// neighbours; past their shared corner, for neighbours (one folding back over the other).
+pub(crate) fn edges_meet(points: &[Point], i: usize, j: usize) -> bool {
+    let n = points.len();
+    let at = |k: usize| points[k % n];
+    let (i, j) = (i.min(j), i.max(j));
+    // neighbours share a corner: `v`, between `u` (the end of one) and `w` (the end of the other)
+    let shared = if j == i + 1 {
+        Some((at(i), at(j), at(j + 1)))
+    } else if i == 0 && j == n - 1 {
+        Some((at(j), at(0), at(1)))
+    } else {
+        None
+    };
+    match shared {
+        Some((u, v, w)) => orient(v, u, w) == 0.0 && (u[0] - v[0]) * (w[0] - v[0]) + (u[1] - v[1]) * (w[1] - v[1]) > 0.0,
+        None => segments_meet(at(i), at(i + 1), at(j), at(j + 1)),
+    }
+}
+
+impl Edge {
+    /// Its height where it passes `x` (an upright edge's foot).
+    fn y_at(&self, x: f64) -> f64 {
+        let (l, r) = (self.l, self.r);
+        if r[0] == l[0] || x <= l[0] {
+            l[1]
+        } else if x >= r[0] {
+            r[1]
+        } else {
+            l[1] + (r[1] - l[1]) * (x - l[0]) / (r[0] - l[0])
+        }
+    }
+    fn slope(&self) -> f64 {
+        if self.r[0] == self.l[0] { f64::INFINITY } else { (self.r[1] - self.l[1]) / (self.r[0] - self.l[0]) }
+    }
+}
+
+impl PartialEq for Edge {
+    fn eq(&self, o: &Self) -> bool {
+        self.id == o.id
+    }
+}
+impl Eq for Edge {}
+impl PartialOrd for Edge {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+/// Bottom to top where both edges are, from the later of their left ends: an order that holds while no two edges cross, as the
+/// sweep needs (two that cross are found before the sweep passes where they do).
+impl Ord for Edge {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        if self.id == o.id {
+            return std::cmp::Ordering::Equal;
+        }
+        let x = self.l[0].max(o.l[0]);
+        self.y_at(x).total_cmp(&o.y_at(x)).then(self.slope().total_cmp(&o.slope())).then(self.id.cmp(&o.id))
+    }
+}
+
+/// Whether the closed boundary through `points` crosses, touches or overlaps itself ([`edges_meet`]): the test of every pair of
+/// edges, made as a sweep across the boundary that tests only edges next to each other (Shamos and Hoey), so it takes n log n steps,
+/// not n² (item 76, review: a boundary of 500,000 corners took hours once its 2,048-corner limit was gone). An edge that overlaps
+/// another along a line, or folds back over its neighbour, now counts too (the test of every pair let them through, and the sweep
+/// needs them found to keep its order).
+fn crosses_itself(points: &[Point]) -> bool {
+    use std::ops::Bound::{Excluded, Unbounded};
+    let n = points.len();
+    let edges: Vec<Edge> = (0..n)
+        .map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % n]);
+            let (l, r) = if (a[0], a[1]) <= (b[0], b[1]) { (a, b) } else { (b, a) };
+            Edge { l, r, id: i }
+        })
+        .collect();
+    let meet = |e: &Edge, o: &Edge| edges_meet(points, e.id, o.id);
+    // each edge's left end (0) and right end (1), left to right, a start before an end at the same point
+    let mut events: Vec<(Point, u8, usize)> = edges.iter().flat_map(|e| [(e.l, 0, e.id), (e.r, 1, e.id)]).collect();
+    events.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]).then(a.0[1].total_cmp(&b.0[1])).then(a.1.cmp(&b.1)));
+    let mut active = std::collections::BTreeSet::new();
+    for (_, end, id) in events {
+        let e = edges[id];
+        if end == 0 {
+            active.insert(e);
+            let below = active.range(..e).next_back();
+            let above = active.range((Excluded(e), Unbounded)).next();
+            if below.is_some_and(|o| meet(&e, o)) || above.is_some_and(|o| meet(&e, o)) {
+                return true;
+            }
+        } else {
+            let below = active.range(..e).next_back().copied();
+            let above = active.range((Excluded(e), Unbounded)).next().copied();
+            if !active.remove(&e) {
+                // (a rounding that ordered it apart from where it was put: found by its number)
+                active.retain(|o: &Edge| o.id != id);
+            }
+            if let (Some(b), Some(a)) = (below, above)
+                && meet(&b, &a)
+            {
+                return true;
             }
         }
     }
-    Ok(())
+    false
 }
 fn text(d: &Dict, k: &[u8]) -> String {
     d.get(k).and_then(Object::as_string).map(PdfString::to_text).unwrap_or_default()

@@ -71,7 +71,7 @@ pub(crate) fn xfa_sync_datasets(
 }
 
 /// What a document whose form script ran away is told.
-pub(crate) const XFA_SCRIPTS_OFF: &str = "A script of this form ran longer than PdfCraft lets one run (3 s for a click, 1 s for a script run without one, and 100,000 loop turns or 64 nested calls for those) and was abandoned; the form's scripts are off for this document (reopen it to run them again)";
+pub(crate) const XFA_SCRIPTS_OFF: &str = "A script of this form ran longer than PdfCraft lets one run (3 s for a click, 1 s for a script run without one) and was abandoned; the form's scripts are off for this document (reopen it to run them again)";
 
 /// Add `new` to `list` (no repeats; every one — item 76: past 50 a document's warnings were dropped without a word).
 pub(crate) fn note_warnings(list: &mut Vec<String>, new: &[String]) {

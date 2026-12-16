@@ -41,10 +41,7 @@ pub fn thousands(n: usize) -> String {
 /// The bounds hit since the last call, worded, and forgotten.
 pub fn take() -> Vec<String> {
     let mut m = HIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    std::mem::take(&mut *m)
-        .into_values()
-        .map(|(s, n)| if n > 1 { format!("{s} ({n} times)") } else { s })
-        .collect()
+    std::mem::take(&mut *m).into_values().map(|(s, n)| if n > 1 { format!("{s} ({n} times)") } else { s }).collect()
 }
 
 #[cfg(test)]

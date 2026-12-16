@@ -1,8 +1,8 @@
 use super::ast::{Expr, Stmt};
 use super::value::{Val, is_numeric_text, num_text};
 use super::{
-    CALLS_TOO_DEEP, Flow, Func, HashMap, HashSet, Interp, LIST_TOO_LONG, LOOPED_TOO_MUCH, MAX_LIST, Message, MessageButtons, MessageIcon, R, Rc,
-    TOO_DEEP, XfaEffect, child_named, clip, descendants_named, instances, reset_names, resolve_som,
+    Flow, Func, HashMap, HashSet, Interp, LIST_TOO_LONG, MAX_LIST, Message, MessageButtons, MessageIcon, R, Rc, XfaEffect, child_named, clip,
+    descendants_named, instances, reset_names, resolve_som,
 };
 
 impl Interp<'_> {
@@ -13,7 +13,7 @@ impl Interp<'_> {
         self.depth += 1;
         if self.depth > self.max_depth {
             self.depth -= 1;
-            return Err(TOO_DEEP.into());
+            return Err(self.too_deep());
         }
         let r = self.eval_inner(e);
         self.depth -= 1;
@@ -174,7 +174,7 @@ impl Interp<'_> {
 
     fn call_user(&mut self, f: &Func, vals: Vec<Val>) -> R<Val> {
         if self.scopes.len() > self.max_depth {
-            return Err(CALLS_TOO_DEEP.into());
+            return Err(self.calls_too_deep());
         }
         let mut scope = HashMap::new();
         for (i, p) in f.params.iter().enumerate() {
@@ -463,7 +463,7 @@ impl Interp<'_> {
         self.depth += 1;
         if self.depth > self.max_depth {
             self.depth -= 1;
-            return Err(TOO_DEEP.into());
+            return Err(self.too_deep());
         }
         let r = self.block_inner(body);
         self.depth -= 1;
@@ -621,7 +621,7 @@ impl Interp<'_> {
 
     fn iterate(&mut self) -> R<()> {
         if self.loops_left == 0 {
-            return Err(LOOPED_TOO_MUCH.into());
+            return Err(self.looped_too_much());
         }
         self.loops_left -= 1;
         Ok(())

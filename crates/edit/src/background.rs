@@ -6,13 +6,12 @@ use pdfcraft_cos::{Dict, Document};
 
 use crate::{EditError, Rgb};
 
-/// How deep `q` may nest while looking for the background (deeper saves are not tracked).
-// AGREED LIMIT (owner, 2026-11-28): 64 nested saves (`q`) and 64 clipping rectangles tracked while looking for the colour behind text —
-// past them the background counts as unknown, never guessed — why: item 26 rule 5 (classified in item 76) — necessary because each save
-// copies the clip, so a hostile stream would grow memory as their product; PDF's own nesting limit is 28 (ISO 32000-1 Annex C).
-const MAX_SAVES: usize = 64;
-
 /// How many clipping rectangles are kept; past that the clip counts as unknown.
+// AGREED LIMIT (owner, 2026-11-28): 64 clipping rectangles tracked while looking for the page's background colour — past them the
+// background counts as unknown, never guessed, and the answer says so — why: item 26 rule 5 (classified in item 76) — necessary because
+// a save that follows each clip copies the list, so a hostile stream would cost the square of its clips. (Saves themselves nest to any
+// depth: a level shares its clip list rather than copying it — item 76, review: the 64 saves it was held to then guessed the colour
+// of an inner level.)
 const MAX_CLIPS: usize = 64;
 
 /// A rectangle as it lands on the page: its four corners in page space, in order. Under a
@@ -40,7 +39,7 @@ struct State {
     plain: bool,
     /// The clip, as the rectangles it is the intersection of, in page space; `None` when a clip
     /// that isn't one rectangle was set (its area can't be told).
-    clip: Option<Vec<Quad>>,
+    clip: Option<std::rc::Rc<Vec<Quad>>>,
 }
 
 /// The page's background colour: the colour of the first thing its content paints, when that is
@@ -57,9 +56,8 @@ pub fn page_background(doc: &Document, page: usize) -> Result<Option<Rgb>, EditE
     let pieces = Pieces::join(&streams.iter().map(|(_, d)| d.as_slice()).collect::<Vec<_>>());
     let ops = pieces.parse().ops;
 
-    let mut st = State { ctm: Matrix::IDENTITY, space: Space::Gray, fill: Some([0.0; 3]), alpha: 1.0, plain: true, clip: Some(Vec::new()) };
+    let mut st = State { ctm: Matrix::IDENTITY, space: Space::Gray, fill: Some([0.0; 3]), alpha: 1.0, plain: true, clip: Some(Default::default()) };
     let mut saved: Vec<State> = Vec::new();
-    let mut lost_saves = 0usize;
     // The path being built: its rectangles in page space, and whether it has anything else.
     // Each rectangle of the current path: its box on the page, and whether it winds
     // counterclockwise there (its width and height and the CTM's determinant agree in sign).
@@ -68,17 +66,9 @@ pub fn page_background(doc: &Document, page: usize) -> Result<Option<Rgb>, EditE
     let mut clip_pending = false;
     for op in &ops {
         match op.op.as_slice() {
-            b"q" => {
-                if saved.len() < MAX_SAVES {
-                    saved.push(st.clone());
-                } else {
-                    lost_saves = lost_saves.saturating_add(1);
-                }
-            }
+            b"q" => saved.push(st.clone()),
             b"Q" => {
-                if lost_saves > 0 {
-                    lost_saves -= 1;
-                } else if let Some(s) = saved.pop() {
+                if let Some(s) = saved.pop() {
                     st = s;
                 }
             }
@@ -117,8 +107,17 @@ pub fn page_background(doc: &Document, page: usize) -> Result<Option<Rgb>, EditE
             b"n" => {
                 if clip_pending {
                     st.clip = match (st.clip.take(), rects.as_slice(), curved) {
-                        (Some(mut c), [(r, _)], false) if c.len() < MAX_CLIPS => {
-                            c.push(*r);
+                        (Some(c), [(_, _)], false) if c.len() >= MAX_CLIPS => {
+                            pdfcraft_geom::limits::hit("edit.background_clips", || {
+                                format!(
+                                    "a page set more than {MAX_CLIPS} clipping rectangles before it painted anything: its background colour \
+                                     was not read, so the export has no page colour"
+                                )
+                            });
+                            None
+                        }
+                        (Some(mut c), [(r, _)], false) => {
+                            std::rc::Rc::make_mut(&mut c).push(*r);
                             Some(c)
                         }
                         _ => None,

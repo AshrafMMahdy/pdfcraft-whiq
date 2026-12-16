@@ -267,8 +267,8 @@ pub(crate) fn remove_unused(doc: &mut Document, pages: &[ObjRef], progress: &mut
             }
             Data::Unknown => {
                 pdfcraft_geom::limits::hit("optimize.unused_unknown", || {
-                    "unused image and Form names were not removed from page resources: a content stream could not be decoded, so their \
-                     use could not be ruled out"
+                    "unused image and Form names were not removed from page resources: a stream could not be read the way a viewer \
+                     reads it (encrypted, external, filtered unclearly or damaged), so their use could not be ruled out"
                         .to_string()
                 });
                 return Ok(0);

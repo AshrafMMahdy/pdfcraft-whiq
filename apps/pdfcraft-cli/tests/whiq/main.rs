@@ -1680,8 +1680,11 @@ fn item26_wrong_input_refused_and_every_answer_within_the_rule() {
     let raw = s.raw("render", json!({"document": doc, "dpi": "150"}));
     assert_eq!(raw["isError"], true, "{raw}");
     assert!(raw.to_string().contains("send it without quotes"), "{raw}");
-    let raw = s.raw("render", json!({"document": doc, "dpi": 5000}));
-    assert!(raw.to_string().contains("must be 1200 or less"), "{raw}");
+    // any resolution above 0 (item 76: past 1,200 it was refused; the renderer's agreed pixel bound draws a page asked larger at less)
+    let raw = s.raw("render", json!({"document": doc, "dpi": 0}));
+    assert!(raw.to_string().contains("`dpi` must be more than 0"), "{raw}");
+    let raw = s.raw("render", json!({"document": doc, "dpi": 5000, "format": "png"}));
+    assert_ne!(raw["isError"], true, "a dpi past 1,200 is drawn");
     let raw = s.raw("new", json!({"pages": 0}));
     assert!(raw.to_string().contains("`pages` 0 makes no document") || raw.to_string().contains("must be 1 or more"), "{raw}");
     let raw = s.raw("execute", json!({"document": doc, "command": "search", "params": {"query": "x".repeat(300_000)}}));

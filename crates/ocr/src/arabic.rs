@@ -102,8 +102,9 @@ impl Frame {
             if u.y.abs() > 1e-6 { -u.x / u.y } else { 0.0 }
         };
         // Pages are turned upright before they are read; more than this is not a line's slope.
-        // WHIQ (item 76): a reading bound, not a limit on work: nothing is left out. Deskew straightens a page to within 15°
-        // (±0.27), so a steeper fitted slope is noise among the words, and the line is read at the steepest real slope instead.
+        // AGREED LIMIT (owner, 2026-11-28): a fitted line slope of ±0.27 (15°) at most when an Arabic line's box is measured — a steeper
+        // one is read at 15° — why: item 26 rule 4, Deskew's own figure (a page is straightened to within 15° before it is read;
+        // classified in item 76) — necessary because a steeper fitted slope is noise among the words: nothing is left out.
         let slope = if slope.is_finite() { slope.clamp(-0.27, 0.27) } else { 0.0 };
         let n = (1.0 + slope * slope).sqrt();
         let across = [1.0 / n, slope / n];

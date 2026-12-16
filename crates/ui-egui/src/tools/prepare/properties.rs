@@ -81,7 +81,11 @@ pub(crate) fn body(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::theme::Toke
                         }
                         ui.add_enabled(
                             !auto,
-                            egui::DragValue::new(&mut d.font_size).range(2.0..=100.0).clamp_existing_to_range(false).speed(0.25).suffix(" pt"),
+                            egui::DragValue::new(&mut d.font_size)
+                                .range(0.0..=pdfcraft_engine::form_appearance::MAX_FONT_PT)
+                                .clamp_existing_to_range(false)
+                                .speed(0.25)
+                                .suffix(" pt"),
                         );
                     });
                     ui.end_row();

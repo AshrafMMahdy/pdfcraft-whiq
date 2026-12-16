@@ -73,7 +73,7 @@ pub(crate) trait Structure {
     }
 
     // Match lopdf's font-resource precedence: a page's direct resources, then its
-    // indirect resources and ancestors. Stop cycles and excessive inheritance depth.
+    // indirect resources and ancestors. A cycle stops where a node is seen again (any depth: item 76).
     fn get_page_fonts(&self, page: ObjectId) -> Result<BTreeMap<Vec<u8>, &Dictionary>> {
         let mut resources = Vec::new();
         let mut current = Some(page);

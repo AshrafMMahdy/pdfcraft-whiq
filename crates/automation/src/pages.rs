@@ -369,6 +369,9 @@ pub(crate) fn render_warning_text(warning: pdfcraft_render::RenderWarning) -> &'
     match warning {
         RenderWarning::ContentTruncated => "content past the page's safety budget was skipped",
         RenderWarning::ColourFallback => "a colour that could not be computed was painted in a fallback colour",
+        RenderWarning::ImageUndrawn => {
+            "an image could not be drawn (its data is damaged, or it is past the renderer's 268,435,456 pixels for one image) and was left out"
+        }
     }
 }
 
