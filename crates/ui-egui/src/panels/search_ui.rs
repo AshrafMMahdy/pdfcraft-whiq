@@ -61,20 +61,31 @@ pub(crate) fn panel(ui: &mut egui::Ui, t: &Tokens, view: &mut DocView, pages: us
     ui.add_space(4.0);
     let mut go = None;
     let mut last_page = None;
-    for (i, (p, range)) in find.matches.iter().enumerate().take(2000) {
+    // Every match is listed (item 76: the list stopped at 2,000 without a word). Each result takes two lines at most, so its
+    // height is known before it is built: one scrolled out of sight only takes its place, and a long list costs the rows shown.
+    let font = FontId::new(12.5, egui::FontFamily::Proportional);
+    let row_h = 2.0 * ui.fonts_mut(|f| f.row_height(&font)) + 2.0 * ui.spacing().button_padding.y;
+    for (i, (p, range)) in find.matches.iter().enumerate() {
         if last_page != Some(*p) {
             ui.add_space(4.0);
             ui.label(egui::RichText::new(crate::i18n::fmt(tl!("Page {label}"), &[("label", &(p + 1).to_string())])).small().color(t.text_faint));
             last_page = Some(*p);
         }
-        let Some(text) = view.texts.get(p) else { continue };
+        let w = ui.available_width();
+        if !ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(w, row_h))) {
+            ui.allocate_space(egui::vec2(w, row_h));
+            continue;
+        }
+        let Some(text) = view.texts.get(p) else {
+            ui.allocate_space(egui::vec2(w, row_h));
+            continue;
+        };
         let n = text.glyphs.len();
         let before = text.text_of(range.start.saturating_sub(CONTEXT)..range.start.min(n));
         let hit = text.text_of(range.start.min(n)..range.end.min(n));
         let after = text.text_of(range.end.min(n)..(range.end + CONTEXT).min(n));
         let flat = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
         let mut job = LayoutJob::default();
-        let font = FontId::new(12.5, egui::FontFamily::Proportional);
         let plain = TextFormat { font_id: font.clone(), color: t.text_muted, ..Default::default() };
         job.append(&format!("…{} ", flat(before)), 0.0, plain.clone());
         job.append(
@@ -88,9 +99,10 @@ pub(crate) fn panel(ui: &mut egui::Ui, t: &Tokens, view: &mut DocView, pages: us
             },
         );
         job.append(&format!(" {}…", flat(after)), 0.0, plain);
-        job.wrap.max_width = ui.available_width();
+        job.wrap.max_width = w;
+        job.wrap.max_rows = 2;
         let selected = find.current == Some(i);
-        let resp = ui.add(egui::Button::selectable(selected, job).wrap()).on_hover_text(tl!("Go to this result"));
+        let resp = ui.add_sized([w, row_h], egui::Button::selectable(selected, job).wrap()).on_hover_text(tl!("Go to this result"));
         if resp.clicked() {
             go = Some(i);
         }

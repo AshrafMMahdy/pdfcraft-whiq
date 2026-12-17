@@ -146,7 +146,8 @@ pub enum CanvasAction {
     CopyImageFile(usize, usize),
 }
 
-/// How many custom colours the "Recent colours" row keeps.
+// AGREED LIMIT (owner, 2026-11-28): 5 — the custom colours the "Recent colours" row keeps, the oldest leaving it — why: item 26 rule 3, a
+// screen's list (classified in item 76): one row of swatches, as Acrobat's and Office's recent colours are — arbitrary by agreement.
 pub(super) const RECENT_CUSTOM: usize = 5;
 
 /// Return the stable egui id for the recent custom-colour palette.

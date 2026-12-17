@@ -9,8 +9,9 @@ use pdfcraft_engine::{DocId, Edit};
 use crate::theme::{self, Tokens};
 use crate::{PdfCraftApp, widgets};
 
-/// The levels offered: deeper outlines are rare, and each level needs a style of its own.
-const LEVELS: usize = 4;
+/// The levels offered: the bookmark tool's agreed 9 (D37), so the dialog and the agent's tool make the same outlines
+/// (item 76: the dialog offered 4).
+const LEVELS: usize = 9;
 
 /// What the dialog shows and what has been chosen in it.
 #[derive(Debug, Default)]
@@ -45,7 +46,15 @@ impl PdfCraftApp {
         }
         let styles = self.session.get(id).map(|d| d.text_styles()).unwrap_or_default();
         let first = (styles.len() > 1).then_some(0);
-        self.text_style_draft = TextStyleDraft { doc: Some(id), styles, levels: [first, None, None, None] };
+        self.text_style_draft = TextStyleDraft {
+            doc: Some(id),
+            styles,
+            levels: {
+                let mut l = [None; LEVELS];
+                l[0] = first;
+                l
+            },
+        };
         self.dialog = Some(crate::Dialog::BookmarksFromTextStyles);
     }
 }

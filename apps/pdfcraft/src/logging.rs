@@ -27,6 +27,9 @@ use log::LevelFilter;
 
 /// The current log file's name inside the log directory.
 pub const LOG_FILE: &str = "pdfcraft.log";
+// AGREED LIMIT (owner, 2026-11-28): 2 old logs, 16 MiB a log, 512 records before the log file is known — the app's own log — why: item 26
+// rule 5, "Timers, memory, and safety - agreed" (classified in item 76) — necessary because a log that is never cut would fill the disk
+// (a runaway warning), and records kept in memory before the settings folder is known would grow without end.
 /// How many previous logs are kept (`pdfcraft.1.log` … `pdfcraft.<KEEP>.log`).
 pub const KEEP: usize = 2;
 /// The log file stops growing past this size (a runaway warning can't fill the disk).

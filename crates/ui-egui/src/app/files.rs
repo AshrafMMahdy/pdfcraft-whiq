@@ -323,7 +323,10 @@ impl PdfCraftApp {
             macos_association::repair(std::path::Path::new(&p));
             self.recent.retain(|r| r.path != p);
             self.recent.insert(0, RecentFile { name: name.to_string(), path: p, pages, size });
-            self.recent.truncate(12);
+            // AGREED LIMIT (owner, 2026-11-28): 100 — the recent files kept, newest first; an older one leaves the list — why: item 26 rule 4,
+            // the original app's own figure (classified in item 76; it was 12) — necessary because Acrobat's Recent list holds at most 100
+            // (Preferences > Documents), and File > Open Recent is its menu.
+            self.recent.truncate(100);
         }
         // What the form's scripts said while it opened (messages, errors) shows now, not with
         // the next edit.

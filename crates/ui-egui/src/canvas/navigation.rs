@@ -84,10 +84,8 @@ impl DocView {
         if page != self.current {
             // The view history (Previous view / Next view).
             if self.back.last() != Some(&self.current) {
+                // every view since the document opened (item 76: the oldest went past 200, without a word)
                 self.back.push(self.current);
-                if self.back.len() > 200 {
-                    self.back.remove(0);
-                }
             }
             self.forward.clear();
         }

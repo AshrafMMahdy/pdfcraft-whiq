@@ -11,18 +11,18 @@ use std::time::SystemTime;
 
 use crate::PdfCraftApp;
 
-/// At most this many folders can be pinned.
-pub const MAX_PINNED: usize = 8;
+// AGREED LIMIT (owner, 2026-11-28): 8 shown, 100 listed — Home shows a folder's 8 newest PDFs until "Show more", which shows its 100
+// newest and says "The newest 100 of N PDFs"; the folder itself holds the rest (Open) — why: item 26 rule 3, a screen's list (classified in
+// item 76) — arbitrary by agreement. (Every folder can be pinned, every entry of a folder is read, and a path of any length the system takes
+// is pinned: item 76, they stopped at 8 folders, 20,000 entries — the PDFs after them left out without a word — and 4,096 characters.)
 /// Home shows this many of a folder's newest PDFs until "Show more" is clicked.
 pub const SHOWN: usize = 8;
-/// A folder's listing keeps at most this many PDFs (its newest).
+/// A folder's listing keeps this many PDFs (its newest), and says how many it has.
 pub const MAX_LISTED: usize = 100;
-/// Directory entries read per folder, so a huge folder can't stall the scan.
-const MAX_ENTRIES: usize = 20_000;
-/// While Home shows, the folders are listed again at most this often (seconds).
+// AGREED LIMIT (owner, 2026-11-28): 5 s — while Home shows, the pinned folders are listed again at most this often, on one worker (a listing
+// still running is not started twice) — why: item 26 rule 5, "Timers, memory, and safety - agreed" (classified in item 76) — necessary
+// because a synced folder (OneDrive, iCloud Drive, Dropbox) does not reliably report its changes, so Home looks again.
 const RESCAN_SECS: f64 = 5.0;
-/// Longest folder path accepted, from the picker or from settings.
-const MAX_PATH_CHARS: usize = 4096;
 
 /// A PDF in a pinned folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,16 +69,13 @@ impl PinnedFolders {
         self.listings.iter().find(|l| l.folder == folder)
     }
 
-    /// Restore pinned folders from settings: absolute paths only, without duplicates, at most
-    /// [`MAX_PINNED`]. Settings are untrusted, so anything else is ignored. A folder that is
+    /// Restore pinned folders from settings: absolute paths only, without duplicates. Settings
+    /// are untrusted, so anything else is ignored. A folder that is
     /// missing right now is kept (a synced drive may be offline) and shown as unavailable.
     pub(crate) fn restore(&mut self, value: &serde_json::Value) {
         let Some(items) = value.as_array() else { return };
         let mut folders = Vec::new();
         for folder in items.iter().filter_map(serde_json::Value::as_str).filter_map(clean) {
-            if folders.len() >= MAX_PINNED {
-                break;
-            }
             if !folders.contains(&folder) {
                 folders.push(folder);
             }
@@ -94,7 +91,7 @@ impl PinnedFolders {
 /// can't be one.
 fn clean(path: &str) -> Option<String> {
     let path = path.trim();
-    if path.is_empty() || path.chars().count() > MAX_PATH_CHARS || path.contains('\0') {
+    if path.is_empty() || path.contains('\0') {
         return None;
     }
     let trimmed = path.trim_end_matches(['/', '\\']);
@@ -109,7 +106,7 @@ pub fn list(folder: &str) -> FolderListing {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return FolderListing { folder: folder.to_string(), files, total: 0, unavailable: true };
     };
-    for entry in entries.flatten().take(MAX_ENTRIES) {
+    for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
         if name.starts_with('.') || !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
@@ -205,10 +202,6 @@ impl PdfCraftApp {
         if self.pinned.folders.contains(&folder) {
             self.notify_fmt("{folder} is already pinned to Home", &[("folder", &name)]);
             return true;
-        }
-        if self.pinned.folders.len() >= MAX_PINNED {
-            self.notify_fmt("You can pin up to {n} folders. Unpin one first.", &[("n", &MAX_PINNED.to_string())]);
-            return false;
         }
         self.pinned.folders.push(folder);
         self.pinned.stale = true;
@@ -426,15 +419,15 @@ mod tests {
             serde_json::json!(""),
             serde_json::json!(format!("{a}/")),
             serde_json::json!(a.clone()),
-            serde_json::json!("x".repeat(MAX_PATH_CHARS + 1)),
+            serde_json::json!("x".repeat(5000)),
         ];
         items.extend(many.iter().map(|f| serde_json::json!(f)));
         p.restore(&serde_json::Value::Array(items));
-        assert_eq!(p.folders.len(), MAX_PINNED);
+        assert_eq!(p.folders.len(), 21, "every pinned folder is kept (a relative path is not one)");
         assert_eq!(p.folders.first(), Some(&a), "trailing separator trimmed, duplicate dropped");
         assert!(p.folders.iter().all(|f| std::path::Path::new(f).is_absolute()));
         p.restore(&serde_json::json!("not a list"));
-        assert_eq!(p.folders.len(), MAX_PINNED, "garbage keeps what is there");
+        assert_eq!(p.folders.len(), 21, "garbage keeps what is there");
     }
 
     #[test]

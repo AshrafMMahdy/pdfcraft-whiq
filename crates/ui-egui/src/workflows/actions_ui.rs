@@ -29,14 +29,15 @@ pub struct RunProgress {
 }
 
 /// Keep each desktop result, including when input basenames repeat or an earlier run already
-/// used the name. The search is bounded and never falls back to an occupied destination.
+/// used the name. The search goes on until a free name is found (a folder holds finitely many files; item 76: it gave up at
+/// 10,000) and never falls back to an occupied destination.
 #[cfg(not(target_arch = "wasm32"))]
 fn write_result(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
     use std::io::{Error, ErrorKind};
     let source = std::path::Path::new(name);
     let filename = source.file_name().ok_or_else(|| Error::from(ErrorKind::InvalidInput))?;
     let stem = source.file_stem().unwrap_or(filename).to_string_lossy();
-    for number in 1..=10_000 {
+    for number in 1u64.. {
         let path = if number == 1 {
             dir.join(filename)
         } else {
@@ -55,7 +56,7 @@ fn write_result(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::io::Res
             Err(e) => return Err(e),
         }
     }
-    Err(Error::from(ErrorKind::AlreadyExists))
+    unreachable!("the names run out only after u64::MAX files")
 }
 
 impl PdfCraftApp {

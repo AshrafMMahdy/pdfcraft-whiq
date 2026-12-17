@@ -227,6 +227,8 @@ mod portal {
     }
 
     async fn watch_inner(shared: &Shared) -> zbus::Result<()> {
+        // AGREED LIMIT (owner, 2026-11-28): 5 s — a D-Bus call for the desktop's light or dark theme; without an answer the theme stays as
+        // it is — why: item 26 rule 5 (classified in item 76) — necessary because a portal that never answers would hold the watcher.
         let connection = zbus::connection::Builder::session()?.method_timeout(std::time::Duration::from_secs(5)).build().await?;
         watch_connection(shared, connection).await
     }

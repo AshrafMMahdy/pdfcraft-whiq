@@ -35,6 +35,9 @@ use uds_windows::{UnixListener, UnixStream};
 
 use pdfcraft_ui_egui::{OsEvent, OsEventsFn};
 
+// AGREED LIMIT (owner, 2026-11-28): 1 MiB, 5 s — a second launch handing its files to the running app: one line of JSON read, and each side's
+// wait — why: item 26 rule 5 (classified in item 76) — necessary because the channel is open to any local process, and a launch whose
+// running app does not answer opens its own window instead of waiting for ever.
 /// Longest request read: one line of JSON, far longer than any real list of paths.
 #[cfg_attr(not(any(windows, all(unix, not(target_os = "macos")))), allow(dead_code))]
 const MAX_REQUEST: u64 = 1 << 20;

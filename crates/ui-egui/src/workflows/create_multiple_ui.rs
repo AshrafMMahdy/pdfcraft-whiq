@@ -57,7 +57,8 @@ impl PdfCraftApp {
             let base = crate::files::file_stem_from_user(stem(&name));
             let base = if base.is_empty() { "document" } else { &base };
             let mut output = None;
-            for number in 1..10_000 {
+            // until a free name (item 76: it gave up at 10,000 and said only "no unused output name")
+            for number in 1u64.. {
                 let filename = if number == 1 { format!("{base}.pdf") } else { format!("{base} ({number}).pdf") };
                 let candidate = dir.as_ref().map(|d| d.join(&filename));
                 if !used.contains(&filename.to_lowercase()) && !candidate.as_ref().is_some_and(|path| path.exists()) {

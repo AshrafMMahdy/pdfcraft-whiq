@@ -7,22 +7,25 @@ use std::collections::HashSet;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-// A configured directory may contain unrelated files or symlink cycles. Bound the walk.
-const MAX_ENTRIES: usize = 32_768;
+// A configured directory may contain unrelated files or symlink cycles: each directory and config is visited once (by its canonical
+// path), so the walk ends on any tree; every entry is read (item 76: the walk stopped at 32,768 entries and 256 configs, and a font past
+// them was never found, without a word).
+// AGREED LIMIT (owner, 2026-11-28): includes 16 deep; a config file of 1 MiB — the fontconfig includes followed (recursively) and the size of
+// one config read; past them it is skipped and logged — why: item 26 rule 5 (classified in item 76) — necessary because the includes are
+// followed by recursion (a deeper chain could exhaust the stack) and a config is read whole; fontconfig's own files are a few KiB.
 const MAX_DEPTH: usize = 16;
-const MAX_CONFIGS: usize = 256;
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 #[derive(Default)]
 struct Directories {
     dirs: Vec<PathBuf>,
     seen: HashSet<PathBuf>,
-    entries: usize,
 }
 
 impl Directories {
     fn include(&mut self, path: &Path, depth: usize) {
-        if depth > MAX_DEPTH || self.seen.len() >= MAX_CONFIGS {
+        if depth > MAX_DEPTH {
+            log::warn!("interface font directories: {} is included more than {MAX_DEPTH} levels deep; not read", path.display());
             return;
         }
         let Ok(canonical) = path.canonicalize() else { return };
@@ -34,10 +37,6 @@ impl Directories {
             let Ok(entries) = std::fs::read_dir(path) else { return };
             let mut configs = Vec::new();
             for entry in entries {
-                if self.entries >= MAX_ENTRIES {
-                    break;
-                }
-                self.entries += 1;
                 let Ok(entry) = entry else { continue };
                 // Fontconfig directory includes accept digit-prefixed *.conf only.
                 let name = entry.file_name();
@@ -59,6 +58,7 @@ impl Directories {
         let Ok(file) = std::fs::File::open(path) else { return };
         let mut bytes = Vec::new();
         if file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > MAX_CONFIG_BYTES {
+            log::warn!("interface font directories: {} is not read (unreadable, or larger than {MAX_CONFIG_BYTES} bytes)", path.display());
             return;
         }
         let Ok(xml) = String::from_utf8(bytes) else { return };
@@ -72,7 +72,7 @@ impl Directories {
         for part in parts {
             use fontconfig_parser::{ConfigPart, DirPrefix};
             match part {
-                ConfigPart::Dir(dir) if self.dirs.len() < MAX_ENTRIES => self.dirs.push(dir.calculate_path(path)),
+                ConfigPart::Dir(dir) => self.dirs.push(dir.calculate_path(path)),
                 ConfigPart::ResetDirs => self.dirs.clear(),
                 ConfigPart::Include(mut include) => {
                     // The dependency's default include prefix hardcodes /etc/fonts.
@@ -103,29 +103,21 @@ pub(super) fn font_files(config_path: &Path) -> Vec<PathBuf> {
     // Missing or malformed configuration must not prevent the ordinary fallback paths.
     let mut config = Directories::default();
     config.include(config_path, 0);
-    let mut pending: Vec<_> = config.dirs.into_iter().map(|dir| (dir, 0)).collect();
+    let mut pending: Vec<_> = config.dirs;
     let mut seen = HashSet::new();
     let mut files = Vec::new();
-    let mut remaining = MAX_ENTRIES;
-    while let Some((dir, depth)) = pending.pop() {
+    while let Some(dir) = pending.pop() {
         let Ok(canonical) = dir.canonicalize() else { continue };
         if !seen.insert(canonical) {
             continue;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries {
-            if remaining == 0 {
-                files.sort();
-                return files;
-            }
-            remaining -= 1;
             let Ok(entry) = entry else { continue };
             let path = entry.path();
             // Follow links to fonts and directories, but visit each directory only once.
             if path.is_dir() {
-                if depth < MAX_DEPTH {
-                    pending.push((path, depth + 1));
-                }
+                pending.push(path);
             } else if path.extension().is_some_and(|ext| ext == "ttf" || ext == "ttc") && path.is_file() {
                 files.push(path);
             }
@@ -262,16 +254,17 @@ mod tests {
     }
 
     #[test]
-    fn wide_include_directories_are_bounded() {
+    fn wide_include_directories_are_read_whole() {
+        // (item 76: a config past the 256th was not read, so a font it named was never found)
         let fixture = Fixture::new();
         fixture.font();
         std::fs::create_dir(fixture.0.join("conf.d")).unwrap();
         let config = fixture.config("fonts.conf", "<include>conf.d</include>");
-        for n in 0..MAX_CONFIGS {
+        for n in 0..300 {
             fixture.config(&format!("conf.d/{n:04}-empty.conf"), "");
         }
         fixture.config("conf.d/9999-fonts.conf", &format!("<dir>{}</dir>", fixture.0.join("fonts").display()));
-        assert!(font_files(&config).is_empty());
+        assert!(!font_files(&config).is_empty());
     }
 
     #[test]
@@ -312,7 +305,8 @@ mod tests {
     }
 
     #[test]
-    fn deeply_nested_directories_are_bounded() {
+    fn deeply_nested_directories_are_read_to_the_bottom() {
+        // (item 76: a font more than 16 folders down was never found; the walk visits each folder once, so it ends on any tree)
         let fixture = Fixture::new();
         let mut dir = fixture.0.join("fonts");
         std::fs::create_dir(&dir).unwrap();
@@ -322,8 +316,11 @@ mod tests {
             dir.push("nested");
             std::fs::create_dir(&dir).unwrap();
         }
-        std::fs::write(dir.join("DejaVuSans.ttf"), b"dummy").unwrap();
+        let deep = dir.join("DejaVuSans.ttf");
+        std::fs::write(&deep, b"dummy").unwrap();
         let config = fixture.config("fonts.conf", &format!("<dir>{}</dir>", fixture.0.join("fonts").display()));
-        assert_eq!(font_files(&config), vec![shallow]);
+        let mut want = vec![shallow, deep];
+        want.sort();
+        assert_eq!(font_files(&config), want);
     }
 }

@@ -128,7 +128,8 @@ impl RedactPrefs {
             d.use_overlay = b;
         }
         if let Some(t) = v["overlay"].as_str() {
-            d.overlay = t.chars().take(1000).collect();
+            // (the overlay text as it was saved: item 76, it was cut at 1,000 characters without a word)
+            d.overlay = t.to_owned();
         }
         if let Some(b) = v["use_code"].as_bool() {
             d.use_code = b;
@@ -221,6 +222,9 @@ impl Default for SearchDraft {
 }
 
 /// The largest word list file Import list accepts.
+// AGREED LIMIT (owner, 2026-11-28): 1 MiB — a word list file Import list reads, refused past it in words — why: the agreed word list (D40,
+// 1,000 entries of 256 characters) always fits (1,000 × 256 × 4 bytes of UTF-8 is 1,024,000 bytes), so this refuses only a file that could
+// never be a list before it is read into memory — necessary because of D40 (classified in item 76).
 pub(crate) const MAX_WORD_LIST_BYTES: usize = 1 << 20;
 
 /// A box being drawn with the Redact tool: (page, start).

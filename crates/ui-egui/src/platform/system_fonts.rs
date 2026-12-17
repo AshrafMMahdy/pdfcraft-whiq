@@ -16,12 +16,14 @@ use egui::FontData;
 #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
 mod fontconfig;
 
+// AGREED LIMIT (owner, 2026-11-28): 32 MiB, 96 MiB for a Chinese face — a system font file read whole as the interface's last fallback;
+// a larger one is passed over for the next candidate and logged — why: item 26 rule 5 (classified in item 76) — necessary because the file
+// is held whole in memory for the life of the window, and a font path is still untrusted input; Chinese system faces are big collections
+// (PingFang, STHeiti). (Every face of a collection is tried: item 76, only the first 16 were.)
 /// Larger files are not read: a font path is still untrusted input.
 const MAX_BYTES: u64 = 32 << 20;
 /// Chinese system faces are big collections (PingFang, STHeiti), so they get a higher cap.
 const MAX_HAN_BYTES: u64 = 96 << 20;
-/// Faces tried in a collection (`.ttc`).
-const MAX_FACES: u32 = 16;
 /// Arabic letter alef: the face must have it to be worth loading for Arabic script.
 const PROBE: char = '\u{0627}';
 /// Devanagari letter ka: the face must have it to cover Hindi.
@@ -426,7 +428,11 @@ fn unix_candidates(files: &[&str], installed: &[PathBuf]) -> Vec<PathBuf> {
 
 fn read(path: &Path, probe: char, max: u64) -> Option<Arc<FontData>> {
     let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > max {
+    if !meta.is_file() {
+        return None;
+    }
+    if meta.len() > max {
+        log::warn!("interface font fallback: {} is passed over: {} bytes, past the {max} read for an interface font", path.display(), meta.len());
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
@@ -441,7 +447,12 @@ fn read(path: &Path, probe: char, max: u64) -> Option<Arc<FontData>> {
 /// so a face accepted here is one it can load.
 fn face_with(bytes: &[u8], c: char) -> Option<u32> {
     use skrifa::MetadataProvider as _;
-    (0..MAX_FACES).find(|&index| skrifa::FontRef::from_index(bytes, index).is_ok_and(|font| font.charmap().map(c).is_some()))
+    // every face the file holds (a collection says how many)
+    let faces = match skrifa::raw::FileRef::new(bytes) {
+        Ok(skrifa::raw::FileRef::Collection(c)) => c.len(),
+        _ => 1,
+    };
+    (0..faces).find(|&index| skrifa::FontRef::from_index(bytes, index).is_ok_and(|font| font.charmap().map(c).is_some()))
 }
 
 #[cfg(test)]
@@ -565,19 +576,19 @@ mod tests {
         assert_eq!(face_with(inter, HANGUL_PROBE), None);
     }
 
-    /// Retune tripwires, deliberately separate from `the_macos_devanagari_list_is_apples_layout` below: these assert that three
+    /// Retune tripwires, deliberately separate from `the_macos_devanagari_list_is_apples_layout` below: these assert that two
     /// constants still hold the values this module's contract depends on. They cannot fail on their
     /// own — they exist so that editing one is a decision someone has to make twice. Each was
     /// checked by deleting the pin and watching the matching regression go green again: raising
     /// `MAX_BYTES` above Arial Unicode's ~23 MB, swapping the Devanagari probe for Arabic `U+0627`
-    /// (which that face also covers, so every other test stays green), and cutting `MAX_FACES` to 1.
+    /// (which that face also covers, so every other test stays green); `MAX_FACES` is gone (item 76: every face is tried).
     /// The oracle in the macOS test below also depends on all three, and it is conditional on
     /// installation — so on CI these are the only guard.
     #[test]
     fn the_load_constants_are_the_documented_contract() {
         assert_eq!(MAX_BYTES, 32 << 20, "the non-Han installed-face size cap is this module's contract (Arial Unicode is ~23 MB)");
         assert_eq!(DEVANAGARI_PROBE, '\u{0915}', "Devanagari ka is what the Hindi candidates are probed for, not another script's letter");
-        assert_eq!(MAX_FACES, 16, "how deep into a .ttc collection the loader looks; the macOS oracle trusts this depth");
+        // (every face of a .ttc collection is tried since item 76, so the old tripwire on how deep the loader looked is gone)
     }
 
     /// The macOS Devanagari list, exactly: families best first, each tried in the system folder

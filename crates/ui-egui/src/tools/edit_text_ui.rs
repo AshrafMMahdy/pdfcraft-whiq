@@ -141,7 +141,8 @@ pub(crate) fn forget_typing_before(ctx: &egui::Context, id: egui::Id, doc: pdfcr
 /// last: egui's history keeps only the text and the caret.
 type AlignHistory = Vec<(String, Vec<Vec<Option<pdfcraft_engine::TextAlign>>>)>;
 const ALIGN_HISTORY: &str = "aligns-by-text";
-/// As many texts as egui's own history keeps.
+// AGREED LIMIT (owner, 2026-11-28): 100 — the texts whose alignments Undo brings back — why: item 26 rule 4 (classified in item 76) —
+// necessary because egui's text box keeps 100 undo steps: an alignment kept for a text Undo can no longer reach would never be used.
 const ALIGN_HISTORY_LEN: usize = 100;
 
 /// The page text box `id` went from `before` to `after` through its own typing (typing, Undo or

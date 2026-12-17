@@ -7,6 +7,8 @@
 //! is read once at launch through `defaults`; the user's own choice in Preferences, once saved,
 //! wins over it. Other systems have no such setting, and the preference starts off there.
 
+// AGREED LIMIT (owner, 2026-11-28): 500 ms — a system query at launch (macOS `defaults`, Linux `gsettings`); launch goes on without its
+// answer, at the default — why: item 26 rule 5 (classified in item 76) — necessary because a query that never answers would hold the window.
 /// How long `defaults` may take before launch goes on without it.
 #[cfg(target_os = "macos")]
 const TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);

@@ -48,6 +48,8 @@ pub(crate) fn ui(args: &[String]) -> Result<(), CliError> {
 }
 
 /// Most a control file may hold. The app writes under 100 bytes.
+// AGREED LIMIT (owner, 2026-11-28): 64 KiB — the control file `pdfcraft-cli ui` reads (the app writes under 100 bytes) — why: item 26 rule 5
+// (classified in item 76) — necessary because the file is read whole and a stray large file in its place must not be.
 const CONTROL_FILE_MAX: u64 = 64 * 1024;
 
 const CONTROL_FILE_ADVICE: &str =

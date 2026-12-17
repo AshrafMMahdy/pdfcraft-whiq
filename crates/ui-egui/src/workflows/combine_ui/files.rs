@@ -252,7 +252,8 @@ pub(super) fn assess(bytes: &Arc<Vec<u8>>, password: Option<&str>) -> Result<Ass
             tl!("Protected: the combined file won't keep its security settings").to_string()
         });
     }
-    notes.extend(warnings.into_iter().take(5));
+    // every warning the file gave (item 76: five were kept, the rest left out without a word)
+    notes.extend(warnings);
     Ok(Assessed { pages, sizes, problem, lock, notes })
 }
 

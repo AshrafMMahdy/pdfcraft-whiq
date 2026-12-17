@@ -89,13 +89,8 @@ impl PageSelectionInput {
         ui.horizontal(|ui| {
             let label = tl!("Selected pages");
             let width = (ui.available_width() - 32.0).max(40.0);
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut self.text)
-                    .id(id)
-                    .desired_width(width)
-                    .char_limit(16_384)
-                    .hint_text(current.saturating_add(1).to_string()),
-            );
+            let field =
+                ui.add(egui::TextEdit::singleline(&mut self.text).id(id).desired_width(width).hint_text(current.saturating_add(1).to_string()));
             field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), label));
             commit = ui.is_enabled() && !cancel && field.lost_focus();
             let pick = crate::icons::button(ui, "chevron-down", 26.0, false, tl!("Select pages"));

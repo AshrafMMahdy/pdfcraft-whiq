@@ -297,7 +297,7 @@ fn new_bookmarks_from_text_styles_from_the_bookmark_options() {
     };
     open(&mut h);
     assert_eq!(h.state().dialog, Some(pdfcraft_ui_egui::Dialog::BookmarksFromTextStyles));
-    assert_eq!(h.state().text_style_draft.levels, [Some(0), None, None, None], "the largest style is offered for level 1");
+    assert_eq!(h.state().text_style_draft.levels, [Some(0), None, None, None, None, None, None, None, None], "the largest style is offered for level 1; nine levels, as the tool takes");
     // Cancel: nothing made.
     h.get_by_label("Cancel").click();
     h.run_steps(2);
@@ -314,7 +314,7 @@ fn new_bookmarks_from_text_styles_from_the_bookmark_options() {
     h.run_steps(2);
     h.get_by_label("Helvetica-Bold, 14 pt, bold · “Background” (1 line)").click();
     h.run_steps(2);
-    assert_eq!(h.state().text_style_draft.levels, [Some(0), Some(1), None, None]);
+    assert_eq!(h.state().text_style_draft.levels, [Some(0), Some(1), None, None, None, None, None, None, None]);
     h.get_by_label("Create").click();
     h.run_steps(3);
     assert_eq!(h.state().dialog, None);

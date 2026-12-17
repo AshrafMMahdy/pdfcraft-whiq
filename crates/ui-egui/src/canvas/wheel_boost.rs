@@ -20,6 +20,9 @@ const MAX_TICKS: u32 = 13;
 /// Extra ticks retained beyond the ceiling. They absorb a few slow events
 /// before the visible multiplier starts to fall.
 const HYSTERESIS_TICKS: u32 = 4;
+// AGREED LIMIT (owner, 2026-11-28): 8,192 points a frame, 10 units an event — the scroll one frame of wheel input can apply — why: item 26
+// rule 5 (classified in item 76) — necessary because a driver's burst (or a hostile event) must not throw the view across the document in
+// one frame; the rest of a long scroll arrives in the frames after it.
 /// Maximum scroll applied from one frame of coarse input, in points per axis.
 /// Each event is clamped first; this caps the sum.
 pub(crate) const MAX_FRAME_POINTS: f32 = 8192.0;

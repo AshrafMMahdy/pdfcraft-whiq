@@ -142,17 +142,29 @@ pub(crate) fn panel(ui: &mut egui::Ui, t: &Tokens, state: &Option<CompareState>,
         }
     });
     ui.separator();
-    for (i, ch) in c.changes.iter().enumerate().filter(|_| s.show_text).take(2000) {
+    // Every change is listed (item 76: the list stopped at 2,000 without a word). Each row is one line of kind and page and
+    // one line of text, so its height is known before it is built: a row scrolled out of sight only takes its place.
+    let small = ui.fonts_mut(|f| f.row_height(&egui::TextStyle::Small.resolve(ui.style())));
+    let body = ui.fonts_mut(|f| f.row_height(&egui::TextStyle::Body.resolve(ui.style())));
+    let row_h = small + body + 2.0 * ui.spacing().button_padding.y + ui.spacing().item_spacing.y;
+    for (i, ch) in c.changes.iter().enumerate().filter(|_| s.show_text) {
+        let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::hover());
+        if !ui.is_rect_visible(row) {
+            continue;
+        }
         let text = match ch.kind {
             Kind::Replaced => format!("\"{}\" → \"{}\"", ch.old.text, ch.new.text),
             Kind::Inserted => format!("+ \"{}\"", ch.new.text),
             Kind::Deleted => format!("− \"{}\"", ch.old.text),
         };
         let selected = s.selected == Some(i);
-        let r = ui.push_id(i, |ui| {
+        let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        cell.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        let r = cell.push_id(i, |ui| {
             ui.horizontal(|ui| {
-                let (bar, _) = ui.allocate_exact_size(egui::vec2(4.0, 34.0), egui::Sense::hover());
-                ui.painter().rect_filled(bar, egui::CornerRadius::same(2), colour(ch.kind));
+                // the kind's colour as a small dot (a solid strip down the left edge is not the platform's design language)
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter().circle_filled(dot.center(), 4.0, colour(ch.kind));
                 ui.vertical(|ui| {
                     ui.label(
                         egui::RichText::new(crate::i18n::fmt(

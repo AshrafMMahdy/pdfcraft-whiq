@@ -8,6 +8,8 @@
 //! The scale is egui's zoom factor: `pixels_per_point` grows with it, so page rasters, which are
 //! rendered at `pixels_per_point` (`canvas::render_scale`), stay one texel per screen pixel.
 
+// AGREED LIMIT (owner, 2026-11-28): 50%–300% — the interface size a setting or the control channel may set (Preferences offers 75%–300%); a
+// system text scale outside it is drawn at 100% — why: item 26 rule 4, the app's own sizes (classified in item 76) — arbitrary by agreement.
 /// The smallest and largest interface sizes, as factors.
 pub const MIN: f32 = 0.5;
 pub const MAX: f32 = 3.0;

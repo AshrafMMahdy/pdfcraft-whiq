@@ -30,6 +30,9 @@ struct Limits {
     max_lingering: usize,
 }
 
+// AGREED LIMIT (owner, 2026-11-28): 10 s to authenticate, 8 waiting, 30 s a write, 1 s and 8 lingering; a 4 KiB line before `auth` — the
+// desktop's control channel (the platform driving the app) — why: item 26 rule 5, "Timers, memory, and safety - agreed" (classified in item
+// 76) — necessary because the channel listens on the machine: a client that never authenticates or never reads must not hold the app.
 #[cfg(not(target_arch = "wasm32"))]
 const LIMITS: Limits = Limits {
     auth_deadline: std::time::Duration::from_secs(10),

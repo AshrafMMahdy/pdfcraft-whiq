@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use pdfcraft_ui_egui::PdfCraftApp;
-use pdfcraft_ui_egui::folders_ui::{MAX_PINNED, SHOWN};
+use pdfcraft_ui_egui::folders_ui::SHOWN;
 
 /// A one-page PDF.
 const FIXTURE: &[u8] = b"%PDF-1.7
@@ -224,17 +224,16 @@ fn a_long_pdf_name_is_cut_before_its_date_and_size() {
 }
 
 #[test]
-fn pinning_is_limited_and_never_duplicates() {
+fn pinning_has_no_count_and_never_duplicates() {
     let mut app = PdfCraftApp::new();
     app.set_option("language", "en").unwrap();
     assert!(!app.pin_folder("relative/scans"), "a relative path is refused");
     let root = if cfg!(windows) { "C:\\" } else { "/" };
-    let folders: Vec<String> = (0..MAX_PINNED).map(|i| Path::new(root).join(format!("pinned-{i}")).to_string_lossy().into_owned()).collect();
+    // (item 76: pinning stopped at 8 folders)
+    let folders: Vec<String> = (0..20).map(|i| Path::new(root).join(format!("pinned-{i}")).to_string_lossy().into_owned()).collect();
     for f in &folders {
         assert!(app.pin_folder(f));
     }
     assert!(app.pin_folder(&folders[0]), "pinning again is fine");
-    assert_eq!(app.pinned.folders.len(), MAX_PINNED, "and adds nothing");
-    assert!(!app.pin_folder(&Path::new(root).join("one-too-many").to_string_lossy()));
-    assert!(app.toast.as_ref().is_some_and(|(m, _)| m.contains("Unpin one first")), "the user is told");
+    assert_eq!(app.pinned.folders.len(), 20, "and adds nothing");
 }

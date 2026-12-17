@@ -166,7 +166,8 @@ impl MarksDraft {
     }
 }
 
-/// How many runs of pages a message lists before it stops with "…".
+// AGREED LIMIT (owner, 2026-11-28): 8 — the runs of pages a message lists before "and N more pages"; the pages are the document's
+// own — why: item 26 rule 3, a screen's list (classified in item 76; it stopped with "…" and no count) — arbitrary by agreement.
 const LISTED_PAGE_RUNS: usize = 8;
 
 /// After Remove background: the pages (0-based, ascending) whose own white backdrop stays off,
@@ -184,10 +185,15 @@ pub(crate) fn backdrops_left_off_message(pages: &[usize]) -> String {
 fn pages_phrase(pages: &[usize], one: &str, many: &str) -> String {
     // `count` 0 never matches a list that isn't empty, so the list is always written out.
     let runs = crate::combine_ui::range_of(pages, 0);
-    let mut parts: Vec<&str> = runs.split(", ").take(LISTED_PAGE_RUNS + 1).collect();
-    if parts.len() > LISTED_PAGE_RUNS {
-        parts.truncate(LISTED_PAGE_RUNS);
-        parts.push("…");
+    let all: Vec<&str> = runs.split(", ").collect();
+    let mut parts: Vec<String> = all.iter().take(LISTED_PAGE_RUNS).map(|s| (*s).to_owned()).collect();
+    if all.len() > LISTED_PAGE_RUNS {
+        // the pages in the runs not listed, counted
+        let listed: usize = all[..LISTED_PAGE_RUNS]
+            .iter()
+            .map(|r| r.split_once('-').map_or(1, |(a, b)| a.parse::<usize>().unwrap_or(0).abs_diff(b.parse().unwrap_or(0)) + 1))
+            .sum();
+        parts.push(crate::i18n::fmt(tl!("and {n} more"), &[("n", &pages.len().saturating_sub(listed).to_string())]));
     }
     let template = if pages.len() == 1 { one } else { many };
     crate::i18n::fmt(template, &[("pages", &parts.join(", "))])
@@ -906,7 +912,10 @@ mod tests {
         assert_eq!(phrase(&[0, 1, 2, 5]), "Pages 1-3, 6");
         assert_eq!(phrase(&[0, 1]), "Pages 1-2", "a whole document is still listed");
         let every_other: Vec<usize> = (0..40).step_by(2).collect();
-        assert_eq!(phrase(&every_other), "Pages 1, 3, 5, 7, 9, 11, 13, 15, …", "a long list stops");
+        assert_eq!(phrase(&every_other), "Pages 1, 3, 5, 7, 9, 11, 13, 15, and 12 more", "a long list stops and counts the rest");
+        let mut tail = vec![0, 2, 4, 6, 8, 10, 12, 14];
+        tail.extend(20..30);
+        assert_eq!(phrase(&tail), "Pages 1, 3, 5, 7, 9, 11, 13, 15, and 10 more", "a run past the list counts every page in it");
         let runs: Vec<usize> = (0..LISTED_PAGE_RUNS * 2).step_by(2).collect();
         assert_eq!(phrase(&runs), "Pages 1, 3, 5, 7, 9, 11, 13, 15", "exactly the limit: no …");
     }

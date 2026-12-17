@@ -22,6 +22,9 @@ pub(crate) enum Edge {
 
 /// How many of a frame's presses and releases are kept. A frame holds one or two (a click, a
 /// double-click in a slow frame), but one after a stall can hold any number.
+// AGREED LIMIT (owner, 2026-11-28): 8 — the presses and releases of one frame the pages act on, the latest kept — why: item 26 rule 5
+// (classified in item 76) — necessary because a frame after a stall can hold any number, and replaying them all would click through the
+// page the user is no longer looking at.
 const MAX_EDGES: usize = 8;
 
 /// One frame's pointer, as the pages see it.

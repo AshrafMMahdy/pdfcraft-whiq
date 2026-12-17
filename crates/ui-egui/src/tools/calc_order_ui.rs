@@ -28,12 +28,11 @@ const LINK_LATE: Color32 = Color32::from_rgb(0xA8, 0x64, 0x00);
 const LINK_LOOP: Color32 = Color32::from_rgb(0xC2, 0x26, 0x2E);
 const STEP: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x42);
 const ROW: f32 = 46.0;
-/// Links kept at most: a formula reading a group reads every field under it.
-const MAX_LINKS: usize = 20_000;
-/// Names a sentence lists before it stops with "…".
+// AGREED LIMIT (owner, 2026-11-28): 6 names, 3 fields — the names a card's sentence gives ("and N more") and the fields a card names one by
+// one (then "N more formulas …"); every field and link stays in the order and the diagram — why: item 26 rule 3, a screen's list (classified in
+// item 76) — arbitrary by agreement. (The links drawn and the loop cards shown are every one: item 76, they stopped at 20,000 and 5 unsaid.)
+/// Names a sentence lists before "and N more".
 const MAX_NAMES: usize = 6;
-/// Loop cards shown at most.
-const MAX_LOOPS: usize = 5;
 /// Fields a card names one by one: too early, or reading fields the form doesn't have.
 const MAX_LISTED: usize = 3;
 
@@ -212,7 +211,7 @@ fn rows(calculated: &[CalculatedField], form: &[FormField]) -> Vec<Row> {
 }
 
 /// The links between the form's fields (`names`): a formula's read name finds the field of that
-/// name and the fields under it, as the calculation looks values up. At most [`MAX_LINKS`].
+/// name and the fields under it, as the calculation looks values up. Every one.
 fn links(calculated: &[CalculatedField], mut names: Vec<&str>) -> Vec<Link> {
     names.sort_unstable();
     names.dedup();
@@ -226,9 +225,6 @@ fn links(calculated: &[CalculatedField], mut names: Vec<&str>) -> Vec<Link> {
             let same = names.get(exact..).unwrap_or_default().iter().take_while(|n| **n == read.as_str());
             let below = names.get(under..).unwrap_or_default().iter().take_while(|n| n.starts_with(&prefix));
             for &from in same.chain(below) {
-                if out.len() >= MAX_LINKS {
-                    return out;
-                }
                 if !seen.insert(from) {
                     continue;
                 }
@@ -284,12 +280,16 @@ fn loops(calculated: &[CalculatedField]) -> Vec<Vec<&str>> {
     groups.into_iter().map(|(_, names)| names).collect()
 }
 
-/// Names in a sentence: "a, b and c", cut with "…" after [`MAX_NAMES`].
+/// Names in a sentence: "a, b and c"; past [`MAX_NAMES`], "a, b, … f and 4 more".
 fn names(list: &[&str]) -> String {
     match list {
         [] => String::new(),
         [one] => (*one).to_owned(),
-        _ if list.len() > MAX_NAMES => format!("{}, …", list.iter().take(MAX_NAMES).copied().collect::<Vec<_>>().join(", ")),
+        _ if list.len() > MAX_NAMES => format!(
+            "{} {}",
+            list.iter().take(MAX_NAMES).copied().collect::<Vec<_>>().join(", "),
+            crate::i18n::fmt(tl!("and {n} more"), &[("n", &(list.len() - MAX_NAMES).to_string())])
+        ),
         [rest @ .., last] => crate::i18n::fmt(tl!("{names} and {last}"), &[("names", &rest.join(", ")), ("last", *last)]),
     }
 }
@@ -565,7 +565,7 @@ fn cards(ui: &mut egui::Ui, t: &Tokens, pal: &Palette, order: &CalculationOrder,
             }
         });
     }
-    for members in loops.iter().take(MAX_LOOPS) {
+    for members in &loops {
         let (fill, edge, title, text) = pal.looped;
         ui.add_space(6.0);
         card(ui, fill, edge, |ui| {
@@ -1050,7 +1050,7 @@ mod tests {
         assert_eq!(names(&["a"]), "a");
         assert_eq!(names(&["a", "b"]), "a and b");
         assert_eq!(names(&["a", "b", "c"]), "a, b and c");
-        assert_eq!(names(&["1", "2", "3", "4", "5", "6", "7"]), "1, 2, 3, 4, 5, 6, …");
+        assert_eq!(names(&["1", "2", "3", "4", "5", "6", "7"]), "1, 2, 3, 4, 5, 6 and 1 more");
     }
 
     fn link(from: &str, to: &str, tone: Tone) -> Link {
@@ -1089,10 +1089,10 @@ mod tests {
     }
 
     #[test]
-    fn links_stop_at_the_cap() {
-        let names: Vec<String> = (0..MAX_LINKS + 10).map(|k| format!("g.{k}")).collect();
+    fn every_link_is_kept() {
+        let names: Vec<String> = (0..20_010).map(|k| format!("g.{k}")).collect();
         let calculated = [field("sum", &["g"], vec![])];
-        assert_eq!(links(&calculated, names.iter().map(String::as_str).collect()).len(), MAX_LINKS);
+        assert_eq!(links(&calculated, names.iter().map(String::as_str).collect()).len(), 20_010);
     }
 
     #[test]

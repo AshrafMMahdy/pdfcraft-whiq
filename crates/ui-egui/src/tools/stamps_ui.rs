@@ -10,6 +10,9 @@ use crate::theme::{self, Tokens};
 use crate::{Dialog, PdfCraftApp, QuickTool, widgets};
 
 /// Stamp files larger than this aren't kept in the library (it lives in the app's settings).
+// AGREED LIMIT (owner, 2026-11-28): 4 MiB — a stamp file kept in the stamp library, refused past it in words naming the size; a settings file
+// holding a larger one (not written by this app) is read without it — why: item 26 rule 5 (classified in item 76) — necessary because the
+// library is kept inside the settings, which are read whole at every launch.
 pub const MAX_STAMP_BYTES: usize = 4 << 20;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

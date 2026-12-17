@@ -6,6 +6,8 @@
 //! anything but a sensible number counts as no scaling. Other systems scale the whole display
 //! instead, which already reaches egui as `pixels_per_point`.
 
+// AGREED LIMIT (owner, 2026-11-28): 500 ms — the system's text scale asked at launch; launch goes on at 100% without it — why: item 26
+// rule 5 (classified in item 76) — necessary because a query that never answers would hold the window.
 /// How long `gsettings` may take before launch goes on without it.
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
 const TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
