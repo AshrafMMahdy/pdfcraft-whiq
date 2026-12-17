@@ -6481,9 +6481,11 @@ fn xfa_data_import_adds_and_removes_rows_of_a_dynamic_form() {
     // More rows than the layout shows: the document says so.
     let rows: String = (0..60).map(|i| format!("<row><item>r{i}</item><amount>1</amount></row>")).collect();
     let file = format!("<form><page1><qty>1</qty><table>{rows}</table></page1></form>");
+    let _ = pdfcraft_geom::limits::take();
     s.apply(id, Edit::ImportData { name: "many.xml".into(), bytes: Arc::new(file.into_bytes()) }).unwrap();
-    let out = s.take_js_output(id);
-    assert!(out.errors.iter().chain(out.console.iter()).any(|l| l.contains("60 rows")), "{out:?}");
+    // (item 76: said through the one record of bounds hit, which the server puts in the answer and the desktop in its notice)
+    let said = pdfcraft_geom::limits::take();
+    assert!(said.iter().any(|l| l.contains("50 of its 60 instances")), "{said:?}");
     // A file with one row takes the others away.
     let file = "<form><page1><qty>1</qty><table><row><item>only</item><amount>7</amount></row></table></page1></form>";
     s.apply(id, Edit::ImportData { name: "one.xml".into(), bytes: Arc::new(file.as_bytes().to_vec()) }).unwrap();

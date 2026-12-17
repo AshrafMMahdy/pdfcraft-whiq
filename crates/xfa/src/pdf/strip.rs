@@ -82,8 +82,7 @@ pub fn xfa_shape(doc: &Document) -> Option<XfaShape> {
     Some(XfaShape { needs_rendering, has_fields, laid_out: acro.contains(LAYOUT_KEY) })
 }
 
-/// Most field dictionaries walked for their private keys.
-const MAX_STRIP_FIELDS: usize = 1_000_000;
+// (every field dictionary is walked for its private keys, each once: item 76, the walk stopped at 1,000,000 without a word)
 
 /// Take the XFA out of a document, leaving what every viewer shows: the pages as laid out
 /// and, when the fields were kept, an ordinary AcroForm. The packets (template, data and
@@ -127,12 +126,26 @@ pub fn strip(doc: &mut Document) -> Result<Stripped, XfaError> {
             // One XDP: the packets it holds are the envelope's children.
             let text = s.decoded_within(64 << 20).ok().and_then(|b| crate::packets::decode(&b)).map(|(t, _)| t).unwrap_or_default();
             let opts = roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: 1_000_000, ..Default::default() };
-            if crate::xml_nesting_depth(&text) <= crate::MAX_XML_DEPTH
-                && let Ok(parsed) = roxmltree::Document::parse_with_options(&text, opts)
-            {
+            let parsed = if crate::xml_nesting_depth(&text) <= crate::MAX_XML_DEPTH {
+                roxmltree::Document::parse_with_options(&text, opts).ok()
+            } else {
+                None
+            };
+            if parsed.is_none() && !text.is_empty() {
+                pdfcraft_geom::limits::hit("xfa.strip_packets", || {
+                    "the XFA packets removed could not be listed by name (their XML is too deep or holds more than 1,000,000 nodes); they were removed all the same".into()
+                });
+            }
+            if let Some(parsed) = parsed {
                 let root = parsed.root_element();
                 if root.tag_name().name() == "xdp" {
-                    out.packets.extend(root.children().filter(|c| c.is_element()).map(|c| c.tag_name().name().to_string()).take(32));
+                    let names: Vec<String> = root.children().filter(|c| c.is_element()).map(|c| c.tag_name().name().to_string()).collect();
+                    if names.len() > 32 {
+                        pdfcraft_geom::limits::hit("xfa.strip_packets", || {
+                            format!("the XDP held {} packets; the first 32 are named, and every one was removed", names.len())
+                        });
+                    }
+                    out.packets.extend(names.into_iter().take(32));
                 } else {
                     out.packets.push(root.tag_name().name().to_string());
                 }
@@ -152,7 +165,7 @@ pub fn strip(doc: &mut Document) -> Result<Stripped, XfaError> {
     let mut seen = std::collections::HashSet::new();
     let mut todo: Vec<ObjRef> = Vec::new();
     for r in fields.iter().filter_map(Object::as_ref) {
-        if seen.insert(r) && seen.len() <= MAX_STRIP_FIELDS {
+        if seen.insert(r) {
             todo.push(r);
         }
     }
@@ -176,7 +189,7 @@ pub fn strip(doc: &mut Document) -> Result<Stripped, XfaError> {
         }
         if let Some(kids) = d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()) {
             for k in kids.iter().filter_map(Object::as_ref) {
-                if seen.insert(k) && seen.len() <= MAX_STRIP_FIELDS {
+                if seen.insert(k) {
                     todo.push(k);
                 }
             }
@@ -271,7 +284,6 @@ pub fn existing_layout(doc: &Document) -> Option<crate::Report> {
         .unwrap_or_default()
         .iter()
         .filter_map(|w| w.as_string().map(|s| s.to_text()))
-        .take(100)
         .collect();
     Some(crate::Report {
         pages: mark.int(b"Pages").unwrap_or(0).clamp(0, 100_000) as usize,

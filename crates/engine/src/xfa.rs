@@ -348,8 +348,8 @@ impl<'a, 'b> Runner<'a, 'b> {
             if live.truncated && !self.truncated_warned {
                 self.truncated_warned = true;
                 self.error(format!(
-                    "The form has more than {} objects or 20000 scripted events; its scripts see only the first ones",
-                    pdfcraft_xfa::MAX_FORM_NODES
+                    "The form has more than {} objects, 20,000 scripted events or 64 MiB of scripts; its scripts see only the first ones (D48)",
+                    pdfcraft_geom::limits::thousands(pdfcraft_xfa::MAX_FORM_NODES)
                 ));
             }
             self.cached = Some(live);

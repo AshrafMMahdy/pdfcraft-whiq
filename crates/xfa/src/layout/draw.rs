@@ -5,11 +5,21 @@ use super::{
     Subform, Value, XfaError, data_path, text,
 };
 
+/// Content past the drawing depth is not drawn: said (item 76: it was left off the page without a word).
+fn not_drawn() {
+    pdfcraft_geom::limits::hit("xfa.draw_depth", || {
+        format!(
+            "content of the XFA form nested more than {MAX_DEPTH} levels deep (positioned subforms count two) was not drawn (a bound against damaged forms)"
+        )
+    });
+}
+
 impl Layouter<'_> {
     // ───────────────────────────────────────────────────────────────────────── drawing
 
     pub(super) fn draw_row(&mut self, row: &Subform, cols: &[f64], rect: Rect, ctx: &Ctx, depth: usize, sib: usize) -> Result<(), XfaError> {
         if depth > MAX_DEPTH {
+            not_drawn();
             return Ok(());
         }
         if let Some(b) = &row.common.border {
@@ -40,6 +50,7 @@ impl Layouter<'_> {
 
     pub(super) fn draw_node(&mut self, node: &Node, rect: Rect, ctx: &Ctx, depth: usize, sib: usize) -> Result<(), XfaError> {
         if depth > MAX_DEPTH {
+            not_drawn();
             return Ok(());
         }
         let c = node.common();

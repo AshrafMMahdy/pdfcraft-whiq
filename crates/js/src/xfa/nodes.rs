@@ -168,6 +168,13 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
             break;
         }
     }
+    if !rest.is_empty() && !cur.is_empty() && depth >= MAX_DEPTH {
+        // (item 76: past 64 segments the walk stopped and gave the node it had reached, a wrong one)
+        pdfcraft_geom::limits::hit("js.som_depth", || {
+            format!("a form script's SOM expression with more than {MAX_DEPTH} steps found nothing (a bound against runaway scripts)")
+        });
+        return Vec::new();
+    }
     cur
 }
 

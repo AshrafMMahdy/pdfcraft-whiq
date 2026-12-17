@@ -41,7 +41,13 @@ pub fn measure(s: &str) -> Option<f64> {
         "pc" => 12.0,
         _ => return None,
     };
-    Some((v * k).clamp(-100_000.0, 100_000.0))
+    let pt = v * k;
+    if pt.abs() > 100_000.0 {
+        pdfcraft_geom::limits::hit("xfa.measure", || {
+            "a measurement of the XFA form past 100,000 points (35 m) was drawn at 100,000 (a bound against damaged forms)".into()
+        });
+    }
+    Some(pt.clamp(-100_000.0, 100_000.0))
 }
 
 /// The attribute `name` of `n` read as a measurement in points (see [`measure`]); `None`
@@ -54,7 +60,33 @@ fn attr_measure(n: XmlNode, name: &str) -> Option<f64> {
 /// 1% and 1000%; `None` when it isn't a positive number.
 fn scale(v: &str) -> Option<f64> {
     let v: f64 = v.trim().trim_end_matches('%').trim().parse().ok()?;
-    (v.is_finite() && v > 0.0).then(|| (v / 100.0).clamp(0.01, 10.0))
+    (v.is_finite() && v > 0.0).then(|| {
+        if !(1.0..=1000.0).contains(&v) {
+            pdfcraft_geom::limits::hit("xfa.h_scale", || {
+                "a horizontal text scale of the XFA form outside 1%–1000% was drawn at the nearest of them".into()
+            });
+        }
+        (v / 100.0).clamp(0.01, 10.0)
+    })
+}
+
+/// A font size the layout draws within 1–300 points (the agreed form-field text size), said when the form's own is outside it.
+fn font_size_said(size: f64) {
+    if !(1.0..=300.0).contains(&size) {
+        pdfcraft_geom::limits::hit("xfa.font_size", || {
+            "a font size of the XFA form under 1 or over 300 points was drawn at the nearest of them".into()
+        });
+    }
+}
+
+/// A content area's side within its page (1 point to the page's side), said when the form's own is outside it.
+fn fit_area(v: f64, page: f64) -> f64 {
+    if !(1.0..=page).contains(&v) {
+        pdfcraft_geom::limits::hit("xfa.content_area", || {
+            "a content area of the XFA form larger than its page (or under 1 point) was drawn to fit the page".into()
+        });
+    }
+    v.clamp(1.0, page)
 }
 
 /// The first child element of `n` named `name` (by local name, in any namespace).
@@ -92,6 +124,9 @@ fn text_of(n: XmlNode) -> String {
             s.push_str(t);
             if s.len() > MAX_TEXT {
                 s.truncate(s.char_indices().take_while(|(i, _)| *i < MAX_TEXT).last().map_or(0, |(i, c)| i + c.len_utf8()));
+                pdfcraft_geom::limits::hit("xfa.text", || {
+                    "a text of the XFA form (a value, a list item, a script, a picture clause or a message) longer than 1 MiB was cut there; a script cut so may not run as written (a bound against damaged forms)".into()
+                });
                 break;
             }
         }
@@ -116,7 +151,16 @@ fn parse_color(n: Option<XmlNode>) -> Option<Color> {
 fn parse_edge(n: XmlNode) -> Edge {
     Edge {
         presence: Presence::parse(n.attribute("presence")),
-        thickness: attr_measure(n, "thickness").unwrap_or(0.5).max(0.0),
+        thickness: {
+            let t = attr_measure(n, "thickness").unwrap_or(0.5).max(0.0);
+            // (drawn within 0.1–20 points, a field's border within 0.1–12: said where the form's own is outside them)
+            if t > 12.0 || (t > 0.0 && t < 0.1) {
+                pdfcraft_geom::limits::hit("xfa.thickness", || {
+                    "a line or border of the XFA form thinner than 0.1 point or thicker than 12 (a field's border) or 20 points (other lines) was drawn at the nearest of them".into()
+                });
+            }
+            t
+        },
         color: parse_color(child(n, "color")).unwrap_or(Color::BLACK),
         stroke: match n.attribute("stroke") {
             Some("dashed" | "dashDot" | "dashDotDot") => Stroke::Dashed,
@@ -175,7 +219,7 @@ fn parse_font(n: Option<XmlNode>) -> FontSpec {
     let Some(n) = n else { return FontSpec::default() };
     FontSpec {
         typeface: n.attribute("typeface").map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
-        size: attr_measure(n, "size").filter(|s| *s > 0.0),
+        size: attr_measure(n, "size").filter(|s| *s > 0.0).inspect(|s| font_size_said(*s)),
         bold: n.attribute("weight").map(|w| w == "bold"),
         italic: n.attribute("posture").map(|p| p == "italic"),
         underline: n.attribute("underline").map(|u| u != "0"),
@@ -216,7 +260,15 @@ fn parse_common(n: XmlNode) -> Common {
         border: parse_border(child(n, "border")),
         font: parse_font(child(n, "font")),
         para: parse_para(child(n, "para")),
-        col_span: n.attribute("colSpan").and_then(|c| c.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 64),
+        col_span: {
+            let span = n.attribute("colSpan").and_then(|c| c.trim().parse::<usize>().ok()).unwrap_or(1);
+            if span > 64 {
+                pdfcraft_geom::limits::hit("xfa.col_span", || {
+                    "a table cell of the XFA form spanning more than 64 columns was drawn across 64".into()
+                });
+            }
+            span.clamp(1, 64)
+        },
     }
 }
 
@@ -244,7 +296,7 @@ fn parse_rich(body: XmlNode) -> RichText {
                 "font-weight" => s.bold = Some(v == "bold" || v.parse::<u32>().is_ok_and(|w| w >= 600)),
                 "font-style" => s.italic = Some(v == "italic" || v == "oblique"),
                 "text-decoration" => s.underline = Some(v.contains("underline")),
-                "font-size" => s.size = measure(v).filter(|x| *x > 0.0),
+                "font-size" => s.size = measure(v).filter(|x| *x > 0.0).inspect(|x| font_size_said(*x)),
                 "xfa-font-horizontal-scale" => s.h_scale = scale(v),
                 _ => {}
             }
@@ -258,6 +310,11 @@ fn parse_rich(body: XmlNode) -> RichText {
     /// embedded fields. Nothing deeper than `MAX_DEPTH` is read.
     fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>, depth: usize) {
         if depth > MAX_DEPTH {
+            pdfcraft_geom::limits::hit("xfa.rich_depth", || {
+                format!(
+                    "rich text of the XFA form nested more than {MAX_DEPTH} levels deep was left out past that depth (a bound against damaged forms)"
+                )
+            });
             return;
         }
         for c in n.children() {
@@ -561,7 +618,14 @@ fn parse_script(s: XmlNode, activity: &str) -> Script {
 /// `<event activity="…"><script>…</script></event>` children.
 fn parse_events(n: XmlNode) -> Vec<Script> {
     let mut scripts = Vec::new();
-    for ev in children(n, "event").take(64) {
+    let events: Vec<_> = children(n, "event").collect();
+    if events.len() > 64 {
+        pdfcraft_geom::limits::hit("xfa.events", || {
+            "an object of the XFA form with more than 64 events kept its first 64; the others' scripts do not run (a bound against damaged forms)"
+                .into()
+        });
+    }
+    for ev in events.into_iter().take(64) {
         if let Some(s) = child(ev, "script") {
             let activity = ev.attribute("activity").unwrap_or("click");
             scripts.push(parse_script(s, activity));
@@ -572,7 +636,15 @@ fn parse_events(n: XmlNode) -> Vec<Script> {
 
 fn parse_occur(n: Option<XmlNode>) -> Occur {
     let Some(n) = n else { return Occur::default() };
-    let int = |a: &str| n.attribute(a).and_then(|v| v.trim().parse::<i64>().ok());
+    let int = |a: &str| {
+        let v = n.attribute(a).and_then(|v| v.trim().parse::<i64>().ok());
+        if v.is_some_and(|v| v > 1000) {
+            pdfcraft_geom::limits::hit("xfa.occur", || {
+                "an XFA occurrence (min, max or initial) above 1,000 was read as 1,000 (a bound against damaged forms)".into()
+            });
+        }
+        v
+    };
     let min = int("min").unwrap_or(1).clamp(0, 1000) as usize;
     let max = match int("max") {
         Some(m) if m < 0 => None,
@@ -587,16 +659,25 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
     let mut areas = Vec::new();
     for pa in children(n, "pageArea") {
         let medium = child(pa, "medium");
-        let short = medium.and_then(|m| attr_measure(m, "short")).unwrap_or(612.0).clamp(1.0, 14_400.0);
-        let long = medium.and_then(|m| attr_measure(m, "long")).unwrap_or(792.0).clamp(1.0, 14_400.0);
+        let side = |name: &str, default: f64| {
+            let v = medium.and_then(|m| attr_measure(m, name)).unwrap_or(default);
+            if !(1.0..=14_400.0).contains(&v) {
+                pdfcraft_geom::limits::hit("xfa.page_size", || {
+                    "a page of the XFA form outside 1–14,400 points (PDF's own page sizes) was made at the nearest of them".into()
+                });
+            }
+            v.clamp(1.0, 14_400.0)
+        };
+        let short = side("short", 612.0);
+        let long = side("long", 792.0);
         let (width, height) = if medium.and_then(|m| m.attribute("orientation")) == Some("landscape") { (long, short) } else { (short, long) };
         let mut content: Vec<Rect> = children(pa, "contentArea")
             .map(|c| {
                 Rect::new(
                     attr_measure(c, "x").unwrap_or(0.0),
                     attr_measure(c, "y").unwrap_or(0.0),
-                    attr_measure(c, "w").unwrap_or(width).clamp(1.0, width),
-                    attr_measure(c, "h").unwrap_or(height).clamp(1.0, height),
+                    fit_area(attr_measure(c, "w").unwrap_or(width), width),
+                    fit_area(attr_measure(c, "h").unwrap_or(height), height),
                 )
             })
             .collect();
@@ -614,6 +695,10 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
     for ps in children(n, "pageSet") {
         if depth < MAX_DEPTH {
             areas.extend(parse_page_set(ps, warnings, depth + 1).areas);
+        } else {
+            pdfcraft_geom::limits::hit("xfa.page_sets", || {
+                format!("page sets of the XFA form nested more than {MAX_DEPTH} deep were left out (a bound against damaged forms)")
+            });
         }
     }
     PageSet { areas }
@@ -634,7 +719,13 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> Subfor
         }
     }
     let column_widths: Vec<f64> =
-        n.attribute("columnWidths").map(|s| s.split_whitespace().filter_map(measure).map(|w| w.max(0.0)).take(256).collect()).unwrap_or_default();
+        n.attribute("columnWidths").map(|s| s.split_whitespace().filter_map(measure).map(|w| w.max(0.0)).collect::<Vec<f64>>()).unwrap_or_default();
+    if column_widths.len() > 256 {
+        pdfcraft_geom::limits::hit("xfa.columns", || {
+            "a table of the XFA form with more than 256 column widths kept the first 256 (a bound against damaged forms)".into()
+        });
+    }
+    let column_widths: Vec<f64> = column_widths.into_iter().take(256).collect();
     let break_to_page = |name: &str| children(n, name).any(|b| b.attribute("targetType").is_none_or(|t| t == "pageArea" || t == "contentArea"));
     Subform {
         common,
@@ -653,6 +744,9 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> Subfor
 
 fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize) -> Option<Node> {
     if depth > MAX_DEPTH {
+        pdfcraft_geom::limits::hit("xfa.depth", || {
+            format!("objects of the XFA form nested more than {MAX_DEPTH} deep were left out of the layout (a bound against damaged forms)")
+        });
         return None;
     }
     Some(match c.tag_name().name() {
@@ -760,7 +854,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     }
     let mut page_roles = Vec::new();
     collect_page_roles(&[Node::Subform(Box::new(root_sf.clone()))], &mut page_roles, 0);
-    Ok((Template { root: root_sf, page_roles }, warnings))
+    Ok((Template { root: root_sf, page_roles, warnings: warnings.clone() }, warnings))
 }
 
 fn parse_access(a: Option<&str>) -> Option<Access> {

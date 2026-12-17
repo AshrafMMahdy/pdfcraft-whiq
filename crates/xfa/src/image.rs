@@ -100,7 +100,17 @@ fn bmp_pixel_offset_repair(data: &[u8]) -> Option<u32> {
 /// The pixel size, from the header alone; `None` when it can't be read or the image is bigger
 /// than can be decoded (so layout gives such a picture its box, not a page-high strip).
 pub fn size(data: &[u8]) -> Option<(u32, u32)> {
-    header_size(data).filter(|&(w, h)| fits(w, h))
+    let s = header_size(data);
+    if s.is_some_and(|(w, h)| !fits(w, h)) {
+        pdfcraft_geom::limits::hit("xfa.image_size", || {
+            format!(
+                "a picture of the XFA form larger than {} pixels (or {} a side) was fitted to its box, not sized from its pixels",
+                pdfcraft_geom::limits::thousands(MAX_PIXELS as usize),
+                pdfcraft_geom::limits::thousands(MAX_SIDE as usize)
+            )
+        });
+    }
+    s.filter(|&(w, h)| fits(w, h))
 }
 
 fn fits(w: u32, h: u32) -> bool {

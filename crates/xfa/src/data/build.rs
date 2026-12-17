@@ -152,7 +152,14 @@ pub(super) fn build_children(wants: &[Want], warnings: &mut Vec<String>) -> Stri
 /// The `xfa:data` element for `fields`, built afresh.
 pub fn build_data(doc: &Document, fields: &[FieldDatum]) -> String {
     let wants = with_template(doc, None, |t| wanted(doc, fields, t));
-    format!("<xfa:data>{}</xfa:data>", build_children(&wants, &mut Vec::new()))
+    let mut warnings = Vec::new();
+    let out = format!("<xfa:data>{}</xfa:data>", build_children(&wants, &mut warnings));
+    // (what the build left out is said: item 76, its warnings were thrown away)
+    if !warnings.is_empty() {
+        let said = warnings.join(" ");
+        pdfcraft_geom::limits::hit("xfa.build_data", || said);
+    }
+    out
 }
 
 pub(super) fn fresh_datasets(data_children: &str) -> String {

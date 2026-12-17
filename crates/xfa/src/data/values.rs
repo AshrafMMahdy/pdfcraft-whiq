@@ -157,7 +157,14 @@ pub fn read_values_with(doc: &Document, tpl: Option<&Template>, fields: &[FieldD
 /// The values the document's datasets hold for `fields`, read in each field's data picture and
 /// shown in its own pattern; only fields the data mentions.
 fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> Vec<(String, FieldData)> {
-    let Ok(Some(p)) = crate::read_packets(doc) else { return Vec::new() };
+    let p = match crate::read_packets(doc) {
+        Ok(Some(p)) => p,
+        Ok(None) => return Vec::new(),
+        Err(e) => {
+            crate::script::packets_unread(&e);
+            return Vec::new();
+        }
+    };
     let Some(data) = parse_datasets(&p.xdp) else { return Vec::new() };
     let mut out = Vec::new();
     for f in fields {

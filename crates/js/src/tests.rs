@@ -245,6 +245,18 @@ fn document_requests_and_console() {
     );
 }
 
+/// Item 76: a URL or field name too long to use whole is never used cut (it would point somewhere else); it is said.
+#[test]
+fn a_url_too_long_is_not_used_cut() {
+    // (that it is said is checked in xfa_model's test of the same rule: the record is shared, so one test takes it)
+    let o = go(
+        "var u = 'https://example.org/' + new Array(5000).join('a'); app.launchURL(u); this.submitForm({cURL: u}); app.launchURL('https://example.org/ok');",
+        &Event::field("Mouse Up", "agree", ""),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.requests, [Request::LaunchUrl("https://example.org/ok".into())]);
+}
+
 /// Bytes of text a run handed back in its messages, console lines and requests.
 fn kept_bytes(o: &Outcome) -> usize {
     let req = |r: &Request| match r {
@@ -951,7 +963,7 @@ mod xfa_model {
     }
 
     #[test]
-    fn urls_and_reset_lists_are_clipped_and_deduplicated() {
+    fn urls_too_long_are_not_used_and_reset_lists_are_deduplicated() {
         let o = go(
             "var s = 'x'; while (s.length < 65536) s += s; for (var i = 0; i < 600; i++) xfa.host.gotoURL(s + i); \
              var r = 'a,'; while (r.length < 262144) r += r; xfa.host.resetData(r);",
@@ -960,8 +972,9 @@ mod xfa_model {
         );
         assert_eq!(o.error, None);
         let urls: Vec<&String> = o.effects.iter().filter_map(|e| if let XfaEffect::LaunchUrl(u) = e { Some(u) } else { None }).collect();
-        assert_eq!(urls.len(), 600);
-        assert!(urls.iter().all(|u| u.chars().count() <= 4_097));
+        // (item 76: a URL past 4,096 characters is not opened cut, it would go somewhere else; it is said)
+        assert!(urls.is_empty(), "{}", urls.len());
+        assert!(pdfcraft_geom::limits::take().iter().any(|n| n.contains("longer than 4,096 characters; it was not done")));
         let names: usize = o.effects.iter().map(|e| if let XfaEffect::ResetData(n) = e { n.len() } else { 0 }).sum();
         assert_eq!(names, 1);
     }
@@ -1226,6 +1239,12 @@ mod formcalc {
         assert_eq!(calc(r#"Num2Date(45350, "YYYY-MM-DD")"#), "2024-02-29");
         assert_eq!(calc(r#"Num2Date(Date2Num("2024-02-29") + 1, "MMMM D, YYYY")"#), "March 1, 2024");
         assert_eq!(calc(r#"Time2Num("01:00:00")"#), "3600000");
+        // (item 76: hours past 1,000,000 were read as 1,000,000)
+        assert_eq!(calc(r#"Time2Num("2000000:00:00")"#), "7200000000000");
+        // (item 76: periods past 10,000 gave 0: the interest of period 12,000 is that period's, not the 10,000th's)
+        let late = calc("IPmt(1000000, 0.0001, 100.5, 12000, 1)");
+        assert_ne!(late, "0");
+        assert_ne!(late, calc("IPmt(1000000, 0.0001, 100.5, 10000, 1)"));
         assert_eq!(calc(r#"IsoTime2Num("12:30:45Z")"#), "45045000");
         assert_eq!(calc(r#"IsoTime2Num("12:30:45.250")"#), "45045250");
         assert_eq!(calc(r#"IsoTime2Num("T12:30:45")"#), "45045000");

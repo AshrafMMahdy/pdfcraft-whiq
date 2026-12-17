@@ -608,8 +608,10 @@ fn links_to_anything_but_web_and_email_addresses_stay_plain_text() {
     let report = render_into(&mut doc).unwrap();
     assert_eq!(text_links(&doc).into_iter().map(|(u, _)| u).collect::<Vec<_>>(), ["MailTo:a@example.com", "https://user@example.com:8443/x"]);
     let warned: Vec<&String> = report.warnings.iter().filter(|w| w.contains("link")).collect();
-    assert_eq!(warned.len(), 1, "one warning for the form: {:?}", report.warnings);
-    assert!(warned[0].contains("http, https") && warned[0].contains("mailto"), "{warned:?}");
+    // one warning a reason for the form (item 76: the overlong address was blamed on its scheme)
+    assert_eq!(warned.len(), 2, "{:?}", report.warnings);
+    assert!(warned.iter().any(|w| w.contains("http, https") && w.contains("mailto")), "{warned:?}");
+    assert!(warned.iter().any(|w| w.contains("longer than 2,048 characters")), "{warned:?}");
 }
 
 #[test]
@@ -3534,8 +3536,12 @@ fn imported_data_is_written_with_the_packets_own_prefix_and_never_leaves_it_unre
             "</template><xfa:datasets xmlns:xfa=\"{XFA_NS}\"><xfa:data><form><page1><table>{rows}</table></page1></form></xfa:data></xfa:datasets>"
         ),
     );
-    let form = layout_xml(&many).unwrap();
-    assert!(form.warnings.iter().any(|w| w.contains("60 rows") && w.contains("first 50")), "{:?}", form.warnings);
+    let _one = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _ = pdfcraft_geom::limits::take();
+    layout_xml(&many).unwrap();
+    // (item 76: said wherever instances are laid out, through the one record of bounds hit)
+    let said = pdfcraft_geom::limits::take();
+    assert!(said.iter().any(|w| w.contains("50 of its 60 instances")), "{said:?}");
 }
 
 #[test]
@@ -4144,4 +4150,30 @@ fn clear_password_values_clears_static_xfa_password_fields() {
     assert!(!has_password_values(&doc));
     let packets = read_packets(&doc).unwrap().unwrap();
     assert!(!packets.xdp.contains("hunter2"), "{}", packets.xdp);
+}
+
+/// The tests that read the shared record of bounds hit take it one at a time.
+static SAID: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Item 76: a data packet past its node bound is not read, and the form says it is shown without its data (it was silent).
+#[test]
+fn a_data_packet_past_its_node_bound_is_said() {
+    let _one = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _ = pdfcraft_geom::limits::take();
+    let xml = format!("<xfa:datasets xmlns:xfa=\"{XFA_NS}\"><xfa:data><form>{}</form></xfa:data></xfa:datasets>", "<a/>".repeat(1_000_001));
+    assert!(crate::parse_datasets(&xml).is_none());
+    let said = pdfcraft_geom::limits::take();
+    assert!(said.iter().any(|w| w.contains("1,000,000 XML nodes") && w.contains("without its data")), "{said:?}");
+}
+
+/// Item 76: the template keeps what reading it left out, so a relayout says it too (it dropped them).
+#[test]
+fn a_template_keeps_its_parse_warnings() {
+    let items: String = (0..1001).map(|i| format!("<text>i{i}</text>")).collect();
+    let xml = format!(
+        r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form1" layout="tb"><pageSet><pageArea name="P"><contentArea x="0" y="0" w="8in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet><field name="pick" w="2in" h="0.3in"><ui><choiceList/></ui><items>{items}</items></field></subform></template>"#
+    );
+    let (tpl, warnings) = crate::parse(&xml).unwrap();
+    assert!(!warnings.is_empty());
+    assert_eq!(tpl.warnings, warnings);
 }

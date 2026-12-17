@@ -32,6 +32,9 @@ fn acro_password_fields(doc: &Document) -> Vec<(String, String)> {
             depth: usize,
         ) {
             if depth > 32 {
+                pdfcraft_geom::limits::hit("xfa.password_depth", || {
+                    "password fields nested more than 32 deep in the form were NOT cleared: check them before sharing the file (a bound against damaged files)".into()
+                });
                 return;
             }
             for item in items {
@@ -76,8 +79,26 @@ fn password_dataset_wants(doc: &Document) -> Vec<Want> {
     if datasets_stream_ref(doc).is_none() {
         return Vec::new();
     }
-    let Ok(Some(packet)) = datasets_packet(doc) else { return Vec::new() };
-    let Some(data) = parse_datasets(&packet) else { return Vec::new() };
+    let packet = match datasets_packet(doc) {
+        Ok(Some(packet)) => packet,
+        Ok(None) => return Vec::new(),
+        Err(e) => {
+            // (item 76: a data packet that could not be read left every typed password in it, without a word)
+            let why = e.to_string();
+            pdfcraft_geom::limits::hit("xfa.password_data", move || {
+                format!(
+                    "the XFA form's data could not be read ({why}), so password values in it were NOT cleared: check the form before sharing the file"
+                )
+            });
+            return Vec::new();
+        }
+    };
+    let Some(data) = parse_datasets(&packet) else {
+        pdfcraft_geom::limits::hit("xfa.password_data", || {
+            "the XFA form's data could not be read, so password values in it were NOT cleared: check the form before sharing the file".into()
+        });
+        return Vec::new();
+    };
     with_template(doc, None, |tpl| {
         let mut candidates: Vec<(String, DataPath, String)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -99,11 +120,23 @@ fn password_dataset_wants(doc: &Document) -> Vec<Want> {
                 }
                 fn walk(&mut self, children: &[Node], parent_som: &str, depth: usize) {
                     if depth > MAX_DEPTH || self.nodes >= crate::script::MAX_FORM_NODES {
+                        pdfcraft_geom::limits::hit("xfa.password_walk", || {
+                            format!(
+                                "password fields past {} objects or {MAX_DEPTH} levels of the XFA form were NOT cleared: check them before sharing the file (a bound against damaged forms)",
+                                pdfcraft_geom::limits::thousands(crate::script::MAX_FORM_NODES)
+                            )
+                        });
                         return;
                     }
                     let sibs = SomIndices::of(children);
                     for (i, n) in children.iter().enumerate() {
                         if self.nodes >= crate::script::MAX_FORM_NODES {
+                            pdfcraft_geom::limits::hit("xfa.password_walk", || {
+                                format!(
+                                    "password fields past {} objects or {MAX_DEPTH} levels of the XFA form were NOT cleared: check them before sharing the file (a bound against damaged forms)",
+                                    pdfcraft_geom::limits::thousands(crate::script::MAX_FORM_NODES)
+                                )
+                            });
                             break;
                         }
                         self.nodes += 1;
@@ -118,6 +151,12 @@ fn password_dataset_wants(doc: &Document) -> Vec<Want> {
                                 for k in 0..instances {
                                     if k > 0 {
                                         if self.nodes >= crate::script::MAX_FORM_NODES {
+                                            pdfcraft_geom::limits::hit("xfa.password_walk", || {
+                                                format!(
+                                                    "password fields past {} objects or {MAX_DEPTH} levels of the XFA form were NOT cleared: check them before sharing the file (a bound against damaged forms)",
+                                                    pdfcraft_geom::limits::thousands(crate::script::MAX_FORM_NODES)
+                                                )
+                                            });
                                             break;
                                         }
                                         self.nodes += 1;

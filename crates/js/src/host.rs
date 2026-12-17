@@ -58,11 +58,21 @@ impl Host {
             self.dropped = self.dropped.saturating_add(1);
             return;
         }
+        // (a URL or field name too long to use whole is not used at all, said: item 76, it was cut and used)
         let r = match r {
-            Request::Reset(names) => Request::Reset(names.into_iter().map(xfa::clip).collect()),
-            Request::LaunchUrl(u) => Request::LaunchUrl(xfa::clip(u)),
-            Request::Submit(u) => Request::Submit(xfa::clip(u)),
-            Request::Focus(n) => Request::Focus(xfa::clip(n)),
+            Request::Reset(names) => Request::Reset(names.into_iter().filter_map(xfa::whole).collect()),
+            Request::LaunchUrl(u) => match xfa::whole(u) {
+                Some(u) => Request::LaunchUrl(u),
+                None => return,
+            },
+            Request::Submit(u) => match xfa::whole(u) {
+                Some(u) => Request::Submit(u),
+                None => return,
+            },
+            Request::Focus(n) => match xfa::whole(n) {
+                Some(n) => Request::Focus(n),
+                None => return,
+            },
             other => other,
         };
         let bytes = match &r {

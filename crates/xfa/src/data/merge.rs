@@ -390,10 +390,24 @@ pub(super) fn readable(text: &str, within: Within, warnings: &mut Vec<String>) -
         return false;
     }
     let opts = || roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES, ..Default::default() };
-    let ok = roxmltree::Document::parse_with_options(text, opts()).is_ok()
-        || (within == Within::Packet && roxmltree::Document::parse_with_options(&format!("{WRAP_OPEN}{text}{WRAP_CLOSE}"), opts()).is_ok());
-    if !ok {
-        warnings.push("The XFA data would not be well-formed XML after this change; it was not written".into());
+    fn parse<'a>(t: &'a str, opts: roxmltree::ParsingOptions<'a>) -> Result<(), roxmltree::Error> {
+        roxmltree::Document::parse_with_options(t, opts).map(|_| ())
     }
-    ok
+    let first = parse(text, opts());
+    let result = if first.is_err() && within == Within::Packet { parse(&format!("{WRAP_OPEN}{text}{WRAP_CLOSE}"), opts()) } else { first };
+    match result {
+        Ok(()) => true,
+        // (item 76: a packet past the node bound was said to be "not well-formed XML")
+        Err(roxmltree::Error::NodesLimitReached) => {
+            warnings.push(format!(
+                "The XFA data would hold more than {} XML nodes after this change; it was not written",
+                pdfcraft_geom::limits::thousands(MAX_NODES as usize)
+            ));
+            false
+        }
+        Err(_) => {
+            warnings.push("The XFA data would not be well-formed XML after this change; it was not written".into());
+            false
+        }
+    }
 }

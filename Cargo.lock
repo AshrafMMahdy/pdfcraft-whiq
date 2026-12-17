@@ -4522,6 +4522,7 @@ version = "0.15.0"
 dependencies = [
  "boa_engine",
  "chrono",
+ "pdfcraft-geom",
 ]
 
 [[package]]
@@ -4737,6 +4738,7 @@ dependencies = [
  "pdfcraft-cos",
  "pdfcraft-engine",
  "pdfcraft-fonts",
+ "pdfcraft-geom",
  "pdfcraft-model",
  "pdfcraft-platform",
  "pdfcraft-render",
@@ -4780,6 +4782,7 @@ dependencies = [
  "image",
  "pdfcraft-cos",
  "pdfcraft-fonts",
+ "pdfcraft-geom",
  "png 0.18.1",
  "roxmltree 0.21.2",
  "sha2 0.11.1",

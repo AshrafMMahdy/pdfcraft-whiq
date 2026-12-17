@@ -392,6 +392,19 @@ impl eframe::App for PdfCraftApp {
         // Notices raised outside `ui` (opened files, OS events, the control channel) translate too.
         let lang = i18n::Lang::from_pref(&self.language);
         i18n::set_current(lang);
+        // What a bound against damaged files or runaway work left out (pdfcraft_geom::limits) is said here, with the notice of the
+        // work that hit it, as the agent's answers say it (item 76: the desktop never took it, so it was said nowhere).
+        let said = pdfcraft_geom::limits::take();
+        if !said.is_empty() {
+            let text = said.join(" ");
+            match &mut self.toast {
+                Some((m, _)) => {
+                    m.push(' ');
+                    m.push_str(&text);
+                }
+                None => self.notify(text),
+            }
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             if let Some(worker) = &self.open_worker {

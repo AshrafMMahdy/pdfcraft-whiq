@@ -159,12 +159,35 @@ pub(crate) const MAX_PAYLOAD: usize = 32 << 20;
 /// Longest value a script may put in a field (characters); longer ones are cut and noted.
 pub(super) const MAX_VALUE: usize = 65_536;
 
-/// `m` cut to [`MAX_LINE`] characters.
+/// `m` cut to [`MAX_LINE`] characters, said when cut (item 76: only an ellipsis showed it).
 pub(crate) fn clip(m: String) -> String {
     match m.char_indices().nth(MAX_LINE) {
-        Some((at, _)) => format!("{}…", m.get(..at).unwrap_or_default()),
+        Some((at, _)) => {
+            pdfcraft_geom::limits::hit("js.line", || {
+                format!(
+                    "a form script's message, title or console line longer than {} characters was cut there",
+                    pdfcraft_geom::limits::thousands(MAX_LINE)
+                )
+            });
+            format!("{}…", m.get(..at).unwrap_or_default())
+        }
         None => m,
     }
+}
+
+/// `u` whole, or `None` (said) when it is longer than [`MAX_LINE`] characters: a URL or a field name cut short would point
+/// somewhere else, so it is not used at all (item 76: it was cut and used).
+pub(crate) fn whole(u: String) -> Option<String> {
+    if u.chars().nth(MAX_LINE).is_some() {
+        pdfcraft_geom::limits::hit("js.target", || {
+            format!(
+                "a form script asked to open, submit to, focus or reset a URL or field name longer than {} characters; it was not done",
+                pdfcraft_geom::limits::thousands(MAX_LINE)
+            )
+        });
+        return None;
+    }
+    Some(u)
 }
 
 /// `v` cut to [`MAX_VALUE`] characters, and whether it was cut.
@@ -182,9 +205,16 @@ pub(crate) fn reset_names(list: &str) -> Vec<String> {
     let mut out = Vec::new();
     for name in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         if out.len() >= MAX_NODES {
+            pdfcraft_geom::limits::hit("js.reset_names", || {
+                format!(
+                    "a resetData list naming more than {} fields reset the first {} (D48)",
+                    pdfcraft_geom::limits::thousands(MAX_NODES),
+                    pdfcraft_geom::limits::thousands(MAX_NODES)
+                )
+            });
             break;
         }
-        let name = clip(name.to_string());
+        let Some(name) = whole(name.to_string()) else { continue };
         if seen.insert(name.clone()) {
             out.push(name);
         }

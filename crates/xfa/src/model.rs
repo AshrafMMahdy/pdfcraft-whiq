@@ -737,6 +737,9 @@ pub struct Template {
     /// Fields that compute the page number or the page count on layout, by `id`, so text that
     /// embeds them can show the numbers.
     pub page_roles: Vec<(String, PageRole)>,
+    /// What reading the template left out or changed (the parse warnings), kept with it so a relayout says them too (item 76: a
+    /// script-driven relayout dropped them).
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

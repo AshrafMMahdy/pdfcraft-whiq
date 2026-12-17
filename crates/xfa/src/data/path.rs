@@ -2,8 +2,16 @@ use super::{DataNode, DataPath, Field, MAX_DEPTH, MAX_NODES, Node, SomIndices, T
 
 fn to_node(n: roxmltree::Node, depth: usize) -> DataNode {
     let name = n.tag_name().name().to_string();
-    let children: Vec<DataNode> =
-        if depth < MAX_DEPTH { n.children().filter(|c| c.is_element()).map(|c| to_node(c, depth + 1)).collect() } else { Vec::new() };
+    let children: Vec<DataNode> = if depth < MAX_DEPTH {
+        n.children().filter(|c| c.is_element()).map(|c| to_node(c, depth + 1)).collect()
+    } else {
+        if n.children().any(|c| c.is_element()) {
+            pdfcraft_geom::limits::hit("xfa.data_depth", || {
+                format!("the XFA form's data nested more than {MAX_DEPTH} deep was not read past that depth (a bound against damaged forms)")
+            });
+        }
+        Vec::new()
+    };
     // The text of a leaf is its value; a container's own text is whitespace.
     let text = if children.is_empty() { n.children().filter_map(|c| c.text()).collect::<String>() } else { String::new() };
     DataNode { name, text, children }
@@ -13,10 +21,29 @@ fn to_node(n: roxmltree::Node, depth: usize) -> DataNode {
 /// tree whose root is that element.
 pub fn parse_datasets(xdp: &str) -> Option<DataNode> {
     if crate::xml_nesting_depth(xdp) > crate::MAX_XML_DEPTH {
+        pdfcraft_geom::limits::hit("xfa.data_unread", || {
+            format!(
+                "the XFA form's data nests XML more than {} deep and was not read: the form is shown and read without its data (a bound against damaged forms)",
+                crate::MAX_XML_DEPTH
+            )
+        });
         return None;
     }
     let opts = roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES, ..Default::default() };
-    let doc = roxmltree::Document::parse_with_options(xdp, opts).ok()?;
+    let doc = match roxmltree::Document::parse_with_options(xdp, opts) {
+        Ok(doc) => doc,
+        Err(roxmltree::Error::NodesLimitReached) => {
+            // (item 76: the form was laid out without its data, and nothing said so)
+            pdfcraft_geom::limits::hit("xfa.data_unread", || {
+                format!(
+                    "the XFA form's data holds more than {} XML nodes and was not read: the form is shown and read without its data (a bound against damaged forms)",
+                    pdfcraft_geom::limits::thousands(MAX_NODES as usize)
+                )
+            });
+            return None;
+        }
+        Err(_) => return None,
+    };
     let datasets = doc.descendants().find(|n| n.is_element() && n.tag_name().name() == "datasets")?;
     let data = datasets.children().find(|n| n.is_element() && n.tag_name().name() == "data")?;
     Some(to_node(data, 0))
@@ -35,6 +62,11 @@ pub fn som_to_path(som: &str) -> DataPath {
                 Some((n, rest)) => (n, rest.trim_end_matches(']').parse::<usize>().unwrap_or(0)),
                 None => (seg, 0),
             };
+            if idx > 100_000 {
+                pdfcraft_geom::limits::hit("xfa.som_index", || {
+                    "a SOM index above 100,000 was read as 100,000 (a bound against damaged forms)".into()
+                });
+            }
             Some((name.to_string(), idx.min(100_000)))
         })
         .collect()

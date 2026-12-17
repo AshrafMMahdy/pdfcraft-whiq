@@ -124,6 +124,9 @@ pub fn overrides(doc: &Document) -> Overrides {
         if let Some(m) = d.get(which).map(|m| doc.resolve(m))
             && let Some(m) = m.as_dict()
         {
+            if m.len() > MAX_OVERRIDES {
+                overrides_said();
+            }
             for (k, v) in m.iter().take(MAX_OVERRIDES) {
                 if let Some(v) = v.as_string() {
                     map.insert(String::from_utf8_lossy(k).into_owned(), v.to_text());
@@ -147,6 +150,9 @@ pub fn set_overrides(doc: &mut Document, ov: &Overrides) -> Result<(), XfaError>
                 continue;
             }
             let mut m = Dict::new();
+            if map.len() > MAX_OVERRIDES {
+                overrides_said();
+            }
             for (k, v) in map.iter().take(MAX_OVERRIDES) {
                 m.set(k.as_bytes().to_vec(), Object::String(PdfString::text(v)));
             }
@@ -545,6 +551,11 @@ pub fn apply_overrides(tpl: &Template, ov: &Overrides) -> Template {
 pub fn fields_by_som(doc: &Document) -> HashMap<String, String> {
     fn walk(doc: &Document, r: pdfcraft_cos::ObjRef, prefix: &str, out: &mut HashMap<String, String>, depth: usize) {
         if depth > MAX_DEPTH || out.len() > 100_000 {
+            pdfcraft_geom::limits::hit("xfa.fields_by_som", || {
+                format!(
+                    "form fields past 100,000 or nested more than {MAX_DEPTH} deep were not matched to their XFA objects (a bound against damaged forms)"
+                )
+            });
             return;
         }
         let o = doc.get(r);
@@ -582,7 +593,8 @@ pub fn rerender(doc: &mut Document, tpl: &Template) -> Result<Report, XfaError> 
     let data = parse_datasets(&packets.xdp);
     let ov = overrides(doc);
     let laid = apply_overrides(tpl, &ov);
-    let form = crate::layout(&laid, data.as_ref())?;
+    let mut form = crate::layout(&laid, data.as_ref())?;
+    form.warnings.splice(0..0, tpl.warnings.iter().cloned());
     if form.pages.is_empty() {
         return Err(XfaError::Malformed("the template laid out to no pages".into()));
     }
@@ -735,5 +747,25 @@ pub fn refresh_value(live: &mut FormNode, tpl: &Template, data: Option<&DataNode
 
 /// The data tree of a document's datasets packet.
 pub fn data_of(doc: &Document) -> Option<DataNode> {
-    crate::read_packets(doc).ok().flatten().and_then(|p| parse_datasets(&p.xdp))
+    match crate::read_packets(doc) {
+        Ok(p) => p.and_then(|p| parse_datasets(&p.xdp)),
+        Err(e) => {
+            // (item 76: an unreadable packet read as "no data", without a word)
+            packets_unread(&e);
+            None
+        }
+    }
+}
+
+/// The XFA packets could not be read: the form's data is not used, said.
+pub(crate) fn packets_unread(e: &crate::XfaError) {
+    let why = e.to_string();
+    pdfcraft_geom::limits::hit("xfa.packets_unread", move || format!("the XFA form's packets could not be read ({why}): its data was not used"));
+}
+
+/// Overrides past [`MAX_OVERRIDES`] are not kept: said.
+fn overrides_said() {
+    pdfcraft_geom::limits::hit("xfa.overrides", || {
+        format!("presence or access changes past {} kept by the form's scripts were not kept (D48)", pdfcraft_geom::limits::thousands(MAX_OVERRIDES))
+    });
 }

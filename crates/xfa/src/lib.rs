@@ -33,13 +33,14 @@ use pdfcraft_cos::Document;
 // AGREED LIMIT (owner, 2026-11-28): the XFA form family (D48 names the script budgets, FormCalc steps, script size, field values and
 // layout pages, items and instances) — also: XML nesting 1,024 and 64 MiB of packets; template nesting 64, 2,000,000 nodes, a 32 MiB
 // image, 1,000 choice items, 1 MiB of text, colSpan 64, 64 events, occurrences 0–1,000, 256 column widths; layout 2,000,000
-// measurements, a 32 MiB data picture, 256 MiB of pictures; data 1,000 text children, index 100,000, 1,000,000 nodes, nesting 64, an
+// measurements, a 32 MiB data picture, 256 MiB of pictures; data index 100,000, 1,000,000 nodes, nesting 64, an
 // 8 MiB picture, a 16 MiB import, 256 parts, 64-character content types, 200,000 instance nodes, a 48 MiB packet; made into ordinary PDF
-// 10,000 pages, 20,000 fields, nesting 32, MaxLen 100,000, 2,048-character links; stripped 1,000,000 field
-// dictionaries and XML nodes, 32 packets; the live form 20,000 events, 64 MiB of scripts, 200,000 nodes, 10,000 overrides; 1 MiB of
+// 10,000 pages, nesting 32, MaxLen 100,000, 2,048-character links; stripped 1,000,000
+// XML nodes, 32 packets; the live form 20,000 events, 64 MiB of scripts, 200,000 nodes, 10,000 overrides; 1 MiB of
 // embedded field values a text block — why: item 26 rule 5 (classified in item 76) — necessary because an XFA form is the file's own
 // XML and scripts, and a hostile one must not exhaust the memory or time of the engine. Where one of them leaves something out without
-// a word, item 76.11 makes it say so.
+// a word, item 76.11 makes it say so; counts over what the file already holds (fields searched, fields stripped, a field's values)
+// were removed there (item 76 rule R1).
 pub(crate) const MAX_XML_DEPTH: usize = 1_024;
 
 /// Element nesting depth of `text`, skipping comments, CDATA, processing instructions, the DOCTYPE
@@ -159,6 +160,8 @@ pub fn layout_xml(xml: &str) -> Result<Form, XfaError> {
 /// The XFA packets stay, so Adobe's viewers keep rendering it their way. Widget appearances are
 /// left for the forms layer to generate.
 pub fn render_into(doc: &mut Document) -> Result<Report, XfaError> {
+    // (a packet that cannot be read is refused as itself: item 76, past its 64 MiB it read as "not an XFA form")
+    read_packets(doc)?;
     if !is_dynamic(doc) {
         return Err(XfaError::NotXfa);
     }

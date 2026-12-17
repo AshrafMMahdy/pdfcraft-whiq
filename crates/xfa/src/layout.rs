@@ -162,7 +162,16 @@ struct Layouter<'t> {
 /// above the maximum.
 pub fn instance_count(occur: &Occur, from_data: usize) -> usize {
     let n = if from_data > 0 { from_data } else { occur.initial };
-    n.min(occur.max.unwrap_or(usize::MAX)).clamp(1, MAX_INSTANCES)
+    let n = n.min(occur.max.unwrap_or(usize::MAX));
+    if n > MAX_INSTANCES {
+        // (said wherever a repeating subform is laid out, drawn or measured: item 76, only the flowed path said it)
+        pdfcraft_geom::limits::hit("xfa.instances", || {
+            format!(
+                "a repeating subform of the XFA form was laid out with {MAX_INSTANCES} of its {n} instances (the most one subform lays out, D48); calculations see those {MAX_INSTANCES}, and the data keeps the rest"
+            )
+        });
+    }
+    n.clamp(1, MAX_INSTANCES)
 }
 
 /// Lay a template out, with the values and repeat counts of `data` (the `xfa:data` element).

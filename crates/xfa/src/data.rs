@@ -86,7 +86,8 @@ impl DataNode {
         if n.children.is_empty() || !n.children.iter().all(|c| c.name == "value") {
             return Some(n.text.clone());
         }
-        Some(n.children.iter().map(|c| c.text.trim()).filter(|t| !t.is_empty()).take(1000).collect::<Vec<_>>().join("\n"))
+        // every value of a multi-value field (item 76: the first 1,000 were joined, the rest left out without a word)
+        Some(n.children.iter().map(|c| c.text.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n"))
     }
 }
 
@@ -109,6 +110,9 @@ impl DataNode {
         let mut node = self;
         for (name, idx) in path {
             if *idx >= MAX_INDEX {
+                pdfcraft_geom::limits::hit("xfa.data_index", || {
+                    format!("a data value of the XFA form at an instance index of {} or more was not kept (a bound against damaged forms)", MAX_INDEX)
+                });
                 return None;
             }
             let have = node.children.iter().filter(|c| &c.name == name).count();
@@ -134,6 +138,11 @@ impl DataNode {
             DataOp::Instances { parent, name, count } => {
                 if let Some(&last) = count.checked_sub(1).as_ref() {
                     let mut path = parent.clone();
+                    if last >= MAX_INDEX {
+                        pdfcraft_geom::limits::hit("xfa.data_instances", || {
+                            format!("instances of an XFA form's data past {} were not made (a bound against damaged forms)", MAX_INDEX)
+                        });
+                    }
                     path.push((name.clone(), last.min(MAX_INDEX.saturating_sub(1))));
                     let _ = self.ensure(&path);
                 }

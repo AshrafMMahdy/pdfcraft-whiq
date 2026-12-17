@@ -1,6 +1,6 @@
 use super::model::{
     MAX_ALERTS, MAX_CONSOLE, MAX_DEPTH, MAX_EFFECTS, MAX_NODES, MAX_PAYLOAD, MAX_VALUE, XfaDoc, XfaEffect, XfaKind, XfaNode, clip, clip_value,
-    effect_key, payload,
+    effect_key, payload, whole,
 };
 use super::{Context, HashMap, JsResult, Message, RefCell, error};
 
@@ -95,7 +95,7 @@ impl XHost {
     /// earlier one; past [`MAX_EFFECTS`] (or [`MAX_ALERTS`] message boxes, or [`MAX_PAYLOAD`]
     /// bytes of text) effects are counted and dropped.
     pub(crate) fn push(&mut self, e: XfaEffect) {
-        let e = self.clip_effect(e);
+        let Some(e) = self.clip_effect(e) else { return };
         if self.room(payload(&e)) {
             self.record(e);
         }
@@ -131,12 +131,13 @@ impl XHost {
     }
 
     /// `e` with its text cut to the lengths an effect keeps.
-    fn clip_effect(&mut self, e: XfaEffect) -> XfaEffect {
-        match e {
+    /// `None`: a URL or field name too long to use whole (said), so the effect is not kept.
+    fn clip_effect(&mut self, e: XfaEffect) -> Option<XfaEffect> {
+        Some(match e {
             XfaEffect::MessageBox(m) => XfaEffect::MessageBox(Message { text: clip(m.text), title: m.title.map(clip), ..m }),
-            XfaEffect::LaunchUrl(u) => XfaEffect::LaunchUrl(clip(u)),
-            XfaEffect::SetFocus(s) => XfaEffect::SetFocus(clip(s)),
-            XfaEffect::ResetData(names) => XfaEffect::ResetData(names.into_iter().map(clip).collect()),
+            XfaEffect::LaunchUrl(u) => XfaEffect::LaunchUrl(whole(u)?),
+            XfaEffect::SetFocus(s) => XfaEffect::SetFocus(whole(s)?),
+            XfaEffect::ResetData(names) => XfaEffect::ResetData(names.into_iter().filter_map(whole).collect()),
             XfaEffect::SetValue { som, value } => {
                 let (value, cut) = clip_value(value);
                 if cut {
@@ -145,7 +146,7 @@ impl XHost {
                 XfaEffect::SetValue { som, value }
             }
             other => other,
-        }
+        })
     }
 
     /// Keep `e`, whose bytes are already charged, against the count limits.
@@ -253,6 +254,12 @@ pub(super) fn host(ctx: &Context) -> JsResult<&Shared> {
 /// and [`MAX_NODES`]): the index of `n`'s node, `None` past the limits.
 fn flatten(n: &XfaNode, parent: Option<usize>, out: &mut Vec<HNode>, depth: usize) -> Option<usize> {
     if depth > MAX_DEPTH || out.len() >= MAX_NODES {
+        pdfcraft_geom::limits::hit("js.snapshot", || {
+            format!(
+                "form objects past {} or nested more than {MAX_DEPTH} deep are not seen by the form's scripts (D48)",
+                pdfcraft_geom::limits::thousands(MAX_NODES)
+            )
+        });
         return None;
     }
     let idx = out.len();

@@ -135,9 +135,22 @@ fn child_som(parent_som: String, name: &str, index: usize) -> String {
     }
 }
 
+/// Instances a script asked for past the run's bounds are not made (or made in part): said (item 76: addInstance gave null and
+/// setInstances stopped without a word).
+fn instances_said() {
+    pdfcraft_geom::limits::hit("js.instances", || {
+        format!(
+            "a form script asked for more instances than one run makes ({} added, {} objects in all, D48): the rest were not made",
+            pdfcraft_geom::limits::thousands(MAX_ADDED),
+            pdfcraft_geom::limits::thousands(MAX_NODES)
+        )
+    });
+}
+
 /// A copy of `src`'s subtree (values cleared) under `parent`, returning the copy's index.
 fn clone_subtree(h: &mut XHost, src: usize, parent: Option<usize>, depth: usize) -> Option<usize> {
     if depth > MAX_DEPTH || h.nodes.len() >= MAX_NODES {
+        instances_said();
         return None;
     }
     let (template, kids) = {
@@ -202,7 +215,11 @@ impl XHost {
         let live = instances(h, parent, name);
         let &first = live.first()?;
         let (repeatable, max) = h.nodes.get(first).map(|n| (n.repeatable, n.occur_max)).unwrap_or((false, Some(1)));
-        if !repeatable || max.is_some_and(|m| live.len() >= m) || h.added >= MAX_ADDED || h.nodes.len() >= MAX_NODES {
+        if !repeatable || max.is_some_and(|m| live.len() >= m) {
+            return None;
+        }
+        if h.added >= MAX_ADDED || h.nodes.len() >= MAX_NODES {
+            instances_said();
             return None;
         }
         // The copy's SOM, as `renumber` will give it, so its effect is reserved before the copy.
@@ -232,6 +249,9 @@ impl XHost {
     /// Bounded: adding stops at the cap or the maximum, removing at the floor, and a step that
     /// changes nothing ends the loop.
     pub(crate) fn set_instances(&mut self, parent: usize, name: &str, want: usize) {
+        if want > MAX_ADDED {
+            instances_said();
+        }
         let want = want.min(MAX_ADDED);
         for _ in 0..=MAX_ADDED {
             let have = instances(self, parent, name).len();

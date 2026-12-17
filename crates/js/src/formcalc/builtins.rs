@@ -258,9 +258,10 @@ impl Interp<'_> {
                     });
                 }
                 let num = self.to_num(&v);
-                let decimals = pic.split_once('.').map_or(0, |(_, f)| f.chars().filter(|c| matches!(c, '9' | 'z' | 'Z')).count()).min(20);
+                // (as many digits as the picture asks: item 76, past 20 the picture was not what was written)
+                let decimals = pic.split_once('.').map_or(0, |(_, f)| f.chars().filter(|c| matches!(c, '9' | 'z' | 'Z')).count());
                 // `9` in the integer part forces a digit; `z` does not.
-                let min_int = pic.split('.').next().map_or(0, |i| i.chars().filter(|c| *c == '9').count()).min(20);
+                let min_int = pic.split('.').next().map_or(0, |i| i.chars().filter(|c| *c == '9').count());
                 let width = min_int + if decimals > 0 { decimals + 1 } else { 0 };
                 let grouped = pic.contains(',');
                 let mut text = format!("{:0>width$}", fixed(num.abs(), decimals));
@@ -378,11 +379,11 @@ impl Interp<'_> {
                 let t = t.strip_prefix(['T', 't']).unwrap_or(t);
                 let t = t.strip_suffix(['Z', 'z']).unwrap_or(t);
                 let mut parts = t.split(':');
-                let mut whole = || parts.next().and_then(|p| p.trim().parse::<u64>().ok()).unwrap_or(0).min(1_000_000);
+                // (the time as written, in floating point: item 76, hours, minutes and seconds past 1,000,000 were read as 1,000,000)
+                let mut whole = || parts.next().and_then(|p| p.trim().parse::<u64>().ok()).unwrap_or(0) as f64;
                 let (h, m) = (whole(), whole());
-                let sec =
-                    parts.next().and_then(|p| p.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0).min(1_000_000.0);
-                Val::Num(((h * 3600 + m * 60) * 1000) as f64 + (sec * 1000.0).round())
+                let sec = parts.next().and_then(|p| p.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0);
+                Val::Num((h * 3600.0 + m * 60.0) * 1000.0 + (sec * 1000.0).round())
             }
             _ => return Ok(None),
         };
@@ -441,7 +442,8 @@ impl Interp<'_> {
                     self.arg_num(args, 4)?.max(1.0),
                 );
                 let (mut balance, mut interest, mut principal) = (pv, 0.0, 0.0);
-                for period in 1..=((first + count - 1.0).min(10_000.0) as u32) {
+                // (every period asked: item 76, past 10,000 the result was wrong without a word; the agreed step budget stops a runaway one)
+                for period in 1..=((first + count - 1.0).min(f64::from(u32::MAX)) as u32) {
                     self.step()?;
                     let i = balance * r;
                     let p = (pmt - i).min(balance);

@@ -117,6 +117,14 @@ pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>)
             }
             DataOp::Instances { parent, name, count } => {
                 let done = queued.entry((parent, name.as_str())).or_insert(0);
+                if *count > MAX_INDEX {
+                    pdfcraft_geom::limits::hit("xfa.write_instances", || {
+                        format!(
+                            "instances of the XFA form's data asked past {} were not written (a bound against damaged forms)",
+                            pdfcraft_geom::limits::thousands(MAX_INDEX)
+                        )
+                    });
+                }
                 while *done < (*count).min(MAX_INDEX) {
                     if ensured >= MAX_ENSURED {
                         capped = true;

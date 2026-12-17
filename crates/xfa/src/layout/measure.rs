@@ -13,6 +13,13 @@ impl Layouter<'_> {
         let spent = self.measures.get().saturating_add(1);
         self.measures.set(spent);
         if depth > MAX_DEPTH || spent > MAX_MEASURES {
+            if depth > MAX_DEPTH {
+                pdfcraft_geom::limits::hit("xfa.measure_depth", || {
+                    format!(
+                        "the size of XFA content nested more than {MAX_DEPTH} levels deep was taken from its own width and height, not measured (a bound against damaged forms)"
+                    )
+                });
+            }
             return (c.w.unwrap_or(avail_w), c.h.unwrap_or(0.0));
         }
         // Only containers recurse; their addresses are stable for the whole layout (the

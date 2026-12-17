@@ -211,6 +211,9 @@ fn words(runs: &[Run], base: &Face, embed: &dyn Fn(&str, usize) -> String, embed
                 let mut v = embed(id, *embed_left);
                 if v.len() > *embed_left {
                     v = prefix(&v, *embed_left).to_string();
+                    pdfcraft_geom::limits::hit("xfa.embedded", || {
+                        "field values embedded in one text block of the XFA form past 1 MiB were cut there (D48)".into()
+                    });
                 }
                 *embed_left = embed_left.saturating_sub(v.len());
                 v

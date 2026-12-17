@@ -35,7 +35,10 @@ impl Layouter<'_> {
     /// `TooLarge` once the measurement budget is spent (sizes measured after that are guesses).
     pub(super) fn check_measures(&self) -> Result<(), XfaError> {
         if self.measures.get() > MAX_MEASURES {
-            return Err(XfaError::TooLarge("the form is nested too deeply to lay out".into()));
+            return Err(XfaError::TooLarge(format!(
+                "laying the form out took more than {} size measurements (it nests or repeats too much), so it was not laid out (a bound against damaged forms)",
+                pdfcraft_geom::limits::thousands(MAX_MEASURES)
+            )));
         }
         Ok(())
     }

@@ -86,10 +86,18 @@ struct Signed {
     appearance: Option<Object>,
 }
 
-/// Most fields looked at for signatures.
-const MAX_FIELDS_SEARCHED: usize = 20_000;
-/// Deepest field nesting followed.
+/// Deepest field nesting followed (each field object is looked at once, so a /Kids loop ends the walk: item 76, the walk stopped
+/// at 20,000 fields, and the signatures and names past them were lost without a word).
 const MAX_FIELD_DEPTH: usize = 32;
+
+/// Fields nested past [`MAX_FIELD_DEPTH`] are not looked at: said (item 76: their signatures and names were lost without a word).
+fn field_depth_said() {
+    pdfcraft_geom::limits::hit("xfa.field_depth", || {
+        format!(
+            "fields of the PDF nested more than {MAX_FIELD_DEPTH} deep were not looked at for signatures and taken names (a bound against damaged files)"
+        )
+    });
+}
 
 /// The fields the document came with: the full name of each, and the signed signature fields by
 /// SOM path. Signing applications name a dynamic form's fields by their SOM path
@@ -103,11 +111,12 @@ fn existing_fields(doc: &Document, catalog: &Dict) -> (HashMap<String, Signed>, 
     let Some(fields) = acro.as_dict().and_then(|a| a.get(b"Fields")).map(|f| doc.resolve(f)) else { return (out, names) };
     let mut stack: Vec<(Object, String, bool, usize)> =
         fields.as_array().into_iter().flatten().map(|f| (f.clone(), String::new(), false, 0)).collect();
-    let mut seen = 0usize;
+    let mut seen = std::collections::HashSet::new();
     while let Some((field, prefix, parent_is_sig, depth)) = stack.pop() {
-        seen += 1;
-        if seen > MAX_FIELDS_SEARCHED {
-            break;
+        if let Some(r) = field.as_ref()
+            && !seen.insert(r)
+        {
+            continue;
         }
         let field = doc.resolve(&field);
         let Some(d) = field.as_dict() else { continue };
@@ -116,6 +125,8 @@ fn existing_fields(doc: &Document, catalog: &Dict) -> (HashMap<String, Signed>, 
             if depth < MAX_FIELD_DEPTH {
                 let kids = d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default();
                 stack.extend(kids.into_iter().map(|k| (k, String::new(), false, depth + 1)));
+            } else {
+                field_depth_said();
             }
             continue;
         }
@@ -149,6 +160,8 @@ fn existing_fields(doc: &Document, catalog: &Dict) -> (HashMap<String, Signed>, 
         }
         if depth < MAX_FIELD_DEPTH {
             stack.extend(kids.into_iter().map(|k| (k, name.clone(), is_sig, depth + 1)));
+        } else if !kids.is_empty() {
+            field_depth_said();
         }
     }
     (out, names)
@@ -183,6 +196,11 @@ impl Emitter<'_> {
                     ff |= 1 << 23;
                 }
                 if let Some(m) = w.max_chars {
+                    if m > 100_000 {
+                        pdfcraft_geom::limits::hit("xfa.max_len", || {
+                            "a field of the XFA form allowing more than 100,000 characters was written allowing 100,000 (D48)".into()
+                        });
+                    }
                     d.set(b"MaxLen".to_vec(), Object::Int(m.min(100_000) as i64));
                 }
                 let q = match w.h_align {
@@ -420,6 +438,13 @@ impl Emitter<'_> {
     /// pass already named by the path or by a part of it. `None` keeps the field's own name.
     fn som_steps(&self, som: &str) -> Option<(Vec<String>, String)> {
         let steps: Vec<&str> = som.split('.').collect();
+        if steps.len() > MAX_FIELD_DEPTH {
+            pdfcraft_geom::limits::hit("xfa.som_name", || {
+                format!(
+                    "a signature field nested more than {MAX_FIELD_DEPTH} deep keeps its own name, not its SOM path: another viewer may not find its box by that path (a bound against damaged forms)"
+                )
+            });
+        }
         if steps.len() < 2 || steps.len() > MAX_FIELD_DEPTH || steps.iter().any(|s| s.is_empty()) {
             return None;
         }
@@ -714,8 +739,14 @@ impl Emitter<'_> {
             return None;
         }
         let Some(target) = link_target(href) else {
-            if !self.warnings.iter().any(|w| w.starts_with(LINK_LEFT_OUT)) {
-                self.warnings.push(format!("{LINK_LEFT_OUT}: PdfCraft makes links only of web (http, https) and email (mailto) addresses"));
+            // (item 76: a link too long was blamed on its scheme)
+            let why = if href.trim().chars().count() > MAX_LINK {
+                format!("it is longer than {} characters", pdfcraft_geom::limits::thousands(MAX_LINK))
+            } else {
+                "PdfCraft makes links only of web (http, https) and email (mailto) addresses".into()
+            };
+            if !self.warnings.iter().any(|w| w.starts_with(LINK_LEFT_OUT) && w.ends_with(&why)) {
+                self.warnings.push(format!("{LINK_LEFT_OUT}: {why}"));
             }
             return None;
         };

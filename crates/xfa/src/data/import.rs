@@ -110,6 +110,11 @@ fn serialize_node(n: &ImportNode, xfa: &str, out: &mut String, depth: usize) {
         }
     };
     let tag = qualify(&n.ns, &n.name, false);
+    if n.attrs.len() > 256 {
+        pdfcraft_geom::limits::hit("xfa.import_attrs", || {
+            "an imported data element with more than 256 attributes kept its first 256 (a bound against damaged files)".into()
+        });
+    }
     let attrs: Vec<String> = n
         .attrs
         .iter()
@@ -164,7 +169,13 @@ pub fn write_data_image(
     if bytes.len() > MAX_DATA_IMAGE {
         return Err(XfaError::TooLarge(format!("the picture is larger than {} MB", MAX_DATA_IMAGE >> 20)));
     }
-    let ct: String = content_type.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '.' | '+')).take(64).collect();
+    let ct: String = content_type.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '.' | '+')).collect();
+    if ct.len() > 64 {
+        return Err(XfaError::TooLarge(format!(
+            "the picture's content type is {} characters; a content type holds at most 64 (image/png, image/jpeg …)",
+            ct.len()
+        )));
+    }
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
     let ensure = [Want { som: String::new(), path: path.clone(), text: String::new(), ensure: true }];
     rewrite(doc, &[Op::Values(&ensure), Op::Picture(path, &ct, &b64)], reuse)
@@ -193,7 +204,13 @@ pub fn parse_data_file(text: &str, expect_root: Option<&str>) -> Result<Vec<Impo
         return Err(XfaError::TooLarge(format!("the data file nests more than {MAX_IMPORT_DEPTH} levels deep")));
     }
     let opts = roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES, ..Default::default() };
-    let parsed = roxmltree::Document::parse_with_options(text, opts).map_err(|e| XfaError::Malformed(format!("the data file is not XML: {e}")))?;
+    let parsed = roxmltree::Document::parse_with_options(text, opts).map_err(|e| match e {
+        // (item 76: past the node bound it was "not XML: nodes limit reached")
+        roxmltree::Error::NodesLimitReached => {
+            XfaError::TooLarge(format!("the data file holds more than {} XML nodes", pdfcraft_geom::limits::thousands(MAX_NODES as usize)))
+        }
+        e => XfaError::Malformed(format!("the data file is not XML: {e}")),
+    })?;
     let root = parsed.root_element();
     let local = root.tag_name().name();
     let in_xfa = |n: &roxmltree::Node| n.tag_name().namespace().is_none_or(|ns| ns == XFA_DATA_NS);
@@ -283,7 +300,14 @@ pub fn export_data(doc: &Document, xdp: bool, pdf_name: &str) -> Result<String, 
         Some(text) => match datasets_markup(text) {
             Ok(Some(m)) => m,
             Ok(None) => (fresh_datasets(""), String::new()),
-            Err(()) => return Err(XfaError::Malformed("the XFA data could not be read".into())),
+            // (item 76: the bound that refused it is named)
+            Err(()) => {
+                return Err(XfaError::Malformed(format!(
+                    "the XFA data could not be read: it is not well-formed XML, nests XML more than {} deep or holds more than {} nodes",
+                    crate::MAX_XML_DEPTH,
+                    pdfcraft_geom::limits::thousands(MAX_NODES as usize)
+                )));
+            }
         },
         None => (fresh_datasets(""), String::new()),
     };
