@@ -777,7 +777,14 @@ pub(crate) fn comments_csv(list: &Value) -> String {
             .map(Vec::as_slice)
             .unwrap_or(&[])
             .iter()
-            .map(|r| format!("{} ({}): {}", r["author"].as_str().unwrap_or_default(), r["modified"].as_str().unwrap_or_default(), r["contents"].as_str().unwrap_or_default()))
+            .map(|r| {
+                format!(
+                    "{} ({}): {}",
+                    r["author"].as_str().unwrap_or_default(),
+                    pdfcraft_render::pretty_date(r["modified"].as_str().unwrap_or_default()),
+                    r["contents"].as_str().unwrap_or_default()
+                )
+            })
             .collect();
         out.push_str(&format!(
             "{},{},{},{},{},{},{},{},{}\r\n",
@@ -785,7 +792,8 @@ pub(crate) fn comments_csv(list: &Value) -> String {
             text(&c["id"]),
             text(&c["type"]),
             text(&c["author"]),
-            text(&c["modified"]),
+            // the date as PdfCraft's own comment list shows it ("2026-12-18 06:43", sortable in a sheet), not the PDF's raw D:… string
+            text(&Value::String(pdfcraft_render::pretty_date(c["modified"].as_str().unwrap_or_default()))),
             text(&c["status"]),
             if c["marked"].as_bool().unwrap_or(false) { "Yes" } else { "" },
             text(&c["contents"]),

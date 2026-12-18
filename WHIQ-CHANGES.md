@@ -634,3 +634,19 @@ words. Acrobat straightens such a page with Enhance Scans ▸ Deskew, which writ
   and scanned again, straightened by `deskew -12`, reads as the table (its lines and words meet), the note for a page that had
   text, and the refusals (no turn, no such page, not a scan). The platform's pdfReadingFlow section 8 runs the whole page through
   Google Vision's route at 5°, 15°, 20° and −15° (three of the four lost a row before the edge fix).
+
+## Item 77 (2026-12-18): a result handed to the next tool as a file, not retyped
+
+- **Column select writes its rows to a file**: `text_extract` with `rect` and `path` (.tsv or .txt) writes every page's column
+  rows in turn and answers `{path, rows, bytes, pages: [{page, rows}]}` without the text (the rows do not pass through the model).
+  `path` without `rect`, or another extension, is refused in words (the whole page's text is doc_export_text's).
+- **The comment list as a table**: `doc_export_data` with `what: "comments"` and a .csv path — Page, Id, Type, Author, Date,
+  Status, Marked, Comment, Replies (Acrobat's Comments List export, Bluebeam's markups CSV); CRLF rows, text quoted, a cell that
+  starts with = + - @ prefixed with ' (a spreadsheet would run it), the replies in one cell a line each as "author (date): text",
+  the dates as PdfCraft's comment list shows them ("2026-12-18 06:43", sortable), not the PDF's `D:` strings. `what: "all"` with
+  .csv, and comments in another format, are refused in words.
+- **A command that fails puts back what it renamed** (the blind review): an existing file at an output path is renamed OLD_
+  before the command runs; a command that then failed (a refusal) left it renamed with nothing new in its place, unsaid. It goes
+  back to its name now; one that cannot is named in the error (`previous_files_renamed`).
+- Tests: `text_extract_with_a_rect_takes_one_column`, `comments_and_form_data_travel_as_xfdf_fdf_and_text`; the restore proven
+  through `pdfcraft-cli mcp` (a refused text_extract leaves rows.csv as it was; a written one answers its OLD_ copy).

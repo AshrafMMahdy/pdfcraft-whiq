@@ -726,6 +726,23 @@ fn run_tool(e: &mut Engine, id: u64, tool: &str, mut args: Map<String, Value>, c
         }
     }
     let run = e.tool(tool, Value::Object(args));
+    // A command that failed wrote nothing: a file renamed OLD_ for it goes back to its name (item 77 review: a refused text_extract left
+    // rows.csv as OLD_rows.csv and nothing in its place, unsaid). One that cannot go back is named in the error.
+    let run = match run {
+        Err(err) if !renamed.is_empty() => {
+            let stuck: Vec<Value> = renamed
+                .iter()
+                .filter(|r| match (r["path"].as_str(), r["previous"].as_str()) {
+                    (Some(p), Some(old)) => std::path::Path::new(p).exists() || std::fs::rename(old, p).is_err(),
+                    _ => true,
+                })
+                .cloned()
+                .collect();
+            renamed.clear();
+            Err(if stuck.is_empty() { err } else { err.with("previous_files_renamed", json!(stuck)) })
+        }
+        other => other,
+    };
     let mut moved: Vec<(String, String)> = Vec::new();
     for (stage, target) in &staged {
         let files: Vec<std::path::PathBuf> = std::fs::read_dir(stage).map(|d| d.flatten().map(|f| f.path()).collect()).unwrap_or_default();

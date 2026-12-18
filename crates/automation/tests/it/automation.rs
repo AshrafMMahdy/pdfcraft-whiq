@@ -5337,7 +5337,13 @@ fn comments_and_form_data_travel_as_xfdf_fdf_and_text() {
     let mut lines = csv.split("\r\n");
     assert_eq!(lines.next(), Some("Page,Id,Type,Author,Date,Status,Marked,Comment,Replies"), "{csv}");
     let row = lines.next().unwrap();
-    assert!(row.starts_with("2,") && row.contains("\"Ada\"") && row.contains("\"Please review\"") && row.contains("Bo (") && row.contains("): =done\""), "{row}");
+    assert!(
+        row.starts_with("2,") && row.contains("\"Ada\"") && row.contains("\"Please review\"") && row.contains("Bo (") && row.contains("): =done\""),
+        "{row}"
+    );
+    // the dates as PdfCraft's comment list shows them ("2026-12-18 06:43"), not the PDF's D:… strings — a register sorts by them
+    let date = row.split(',').nth(4).unwrap();
+    assert!(!row.contains("D:") && date.len() == 18 && date.starts_with("\"20") && date.as_bytes()[11] == b' ', "{row}");
     let e = a.call("doc_export_data", &json!({ "doc": doc, "path": "both.csv" })).unwrap_err();
     assert!(e.to_string().contains("a .csv holds one table"), "{e}");
     let e = a.call("doc_export_data", &json!({ "doc": doc, "path": "c.txt", "what": "comments" })).unwrap_err();
