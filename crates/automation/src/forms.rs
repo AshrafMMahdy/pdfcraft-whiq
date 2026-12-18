@@ -796,8 +796,20 @@ impl Automation {
             "fields" => (false, true),
             w => return Err(bad(format!("unknown what {w:?} (all, comments, fields)"))),
         };
+        // WHIQ (item 77, owner 2026-12-18): the comment list as a table — one row a comment, its replies in one cell — for a comment
+        // register in a spreadsheet, as Acrobat's Comments List exports to a data file and Bluebeam's Markups List to CSV. A table, not an
+        // exchange format: .xfdf / .fdf carry comments back into a PDF.
+        if comments && ext.eq_ignore_ascii_case("csv") {
+            if fields {
+                return Err(bad("a .csv holds one table: what: comments (the comment list, a row a comment) or what: fields (the form data); .xfdf or .fdf hold both"));
+            }
+            let list = self.comment_list(a)?;
+            let csv = crate::comments::comments_csv(&list);
+            crate::write_atomic(&path, csv.as_bytes())?;
+            return Ok(json!({ "path": path.to_string_lossy(), "bytes": csv.len(), "comments": list["count"] }));
+        }
         if comments && !matches!(format, pdfcraft_engine::DataFormat::Xfdf | pdfcraft_engine::DataFormat::Fdf) {
-            return Err(bad("comments travel as .xfdf or .fdf; .xml, .csv and .txt hold form data (use what: fields)"));
+            return Err(bad("comments travel as .xfdf or .fdf, or as a table in .csv (what: comments); .xml and .txt hold form data (use what: fields)"));
         }
         let bytes = self.session.export_data(id, format, comments, fields).map_err(failed)?;
         crate::write_atomic(&path, &bytes)?;

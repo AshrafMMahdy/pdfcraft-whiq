@@ -5329,7 +5329,19 @@ fn comments_and_form_data_travel_as_xfdf_fdf_and_text() {
     ok(&mut a, "doc_export_data", json!({ "doc": doc, "path": "all.xfdf" }));
     ok(&mut a, "doc_export_data", json!({ "doc": doc, "path": "data.txt", "what": "fields" }));
     assert_eq!(std::fs::read_to_string(dir.join("data.txt")).unwrap(), "City\nParis\n");
-    assert!(matches!(a.call("doc_export_data", &json!({ "doc": doc, "path": "c.csv", "what": "comments" })), Err(ToolError::InvalidArgs(_))));
+    // WHIQ item 77: the comment list as a table for a comment register (a row a comment, its replies in one cell); not with fields
+    ok(&mut a, "comment_reply", json!({ "doc": doc, "page": 2, "index": 1, "text": "=done", "author": "Bo" }));
+    let r = ok(&mut a, "doc_export_data", json!({ "doc": doc, "path": "c.csv", "what": "comments" }));
+    assert_eq!(r["comments"], 1, "{r}");
+    let csv = std::fs::read_to_string(dir.join("c.csv")).unwrap();
+    let mut lines = csv.split("\r\n");
+    assert_eq!(lines.next(), Some("Page,Id,Type,Author,Date,Status,Marked,Comment,Replies"), "{csv}");
+    let row = lines.next().unwrap();
+    assert!(row.starts_with("2,") && row.contains("\"Ada\"") && row.contains("\"Please review\"") && row.contains("Bo (") && row.contains("): =done\""), "{row}");
+    let e = a.call("doc_export_data", &json!({ "doc": doc, "path": "both.csv" })).unwrap_err();
+    assert!(e.to_string().contains("a .csv holds one table"), "{e}");
+    let e = a.call("doc_export_data", &json!({ "doc": doc, "path": "c.txt", "what": "comments" })).unwrap_err();
+    assert!(e.to_string().contains("or as a table in .csv"), "{e}");
     // A copy without the comment and with the field empty takes both back.
     ok(&mut a, "comment_delete", json!({ "doc": doc, "page": 2, "index": 1 }));
     ok(&mut a, "form_reset", json!({ "doc": doc }));
@@ -8927,6 +8939,22 @@ fn text_extract_with_a_rect_takes_one_column() {
     // The whole table, row by row with tab-separated cells (upright page).
     let all = ok(&mut a, "text_extract", json!({ "doc": doc, "pages": [1], "rect": [0, 0, 300, 300] }));
     assert_eq!(all["pages"][0]["text"], "Name\tQty\nApple\t12\nPear\t7");
+    // WHIQ item 77: the rows written to a file for the next tool (a spreadsheet's paste), every page's in turn; the answer counts them
+    let kept = ok(&mut a, "text_extract", json!({ "doc": doc, "pages": [1], "rect": [0, 0, 300, 300], "path": "column.tsv" }));
+    assert_eq!(std::fs::read_to_string(dir.join("column.tsv")).unwrap(), "Name\tQty\nApple\t12\nPear\t7\n");
+    assert_eq!(kept["rows"], 3, "{kept}");
+    assert!(kept.get("pages").and_then(|p| p[0].get("text")).is_none(), "the rows are in the file, not the answer: {kept}");
+    let two = ok(&mut a, "text_extract", json!({ "doc": doc, "pages": [1, 2], "rect": [0, 0, 300, 300], "path": "both.txt" }));
+    let both = std::fs::read_to_string(dir.join("both.txt")).unwrap();
+    assert_eq!(two["rows"].as_u64().unwrap() as usize, both.lines().count(), "{two} {both:?}");
+    assert!(both.starts_with("Name\tQty\nApple\t12\nPear\t7\n") && two["pages"][1]["rows"].as_u64().unwrap() > 0, "{both:?}");
+    for (args, says) in [
+        (json!({ "doc": doc, "pages": [1], "path": "all.tsv" }), "give rect"),
+        (json!({ "doc": doc, "pages": [1], "rect": [0, 0, 300, 300], "path": "rows.csv" }), "a .tsv or .txt file"),
+    ] {
+        let e = a.call("text_extract", &args).unwrap_err();
+        assert!(e.to_string().contains(says), "{e}");
+    }
     // Nothing inside: empty text, not an error.
     let none = ok(&mut a, "text_extract", json!({ "doc": doc, "pages": [1], "rect": [0, 0, 5, 5] }));
     assert_eq!(none["pages"][0]["text"], "");

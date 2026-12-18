@@ -760,3 +760,37 @@ mod tests {
         assert_eq!(hex([1.0, 0.5, 0.0]), "#FF8000");
     }
 }
+
+/// The comment list (comment_list's answer) as a CSV table, a row a comment (item 77): its page, id, type, author, date, review status,
+/// checkmark and text, and its replies in one cell, each "author (date): text" on a line of its own. Every text cell is quoted, and one
+/// a spreadsheet would read as a formula starts with `'`, as the measurements' CSV does.
+pub(crate) fn comments_csv(list: &Value) -> String {
+    let text = |v: &Value| -> String {
+        let s = v.as_str().unwrap_or_default();
+        let prefix = if s.trim_start().starts_with(['=', '+', '-', '@']) || s.starts_with(['\t', '\r']) { "'" } else { "" };
+        format!("\"{prefix}{}\"", s.replace('"', "\"\""))
+    };
+    let mut out = "Page,Id,Type,Author,Date,Status,Marked,Comment,Replies\r\n".to_string();
+    for c in list["comments"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        let replies: Vec<String> = c["replies"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+            .iter()
+            .map(|r| format!("{} ({}): {}", r["author"].as_str().unwrap_or_default(), r["modified"].as_str().unwrap_or_default(), r["contents"].as_str().unwrap_or_default()))
+            .collect();
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{}\r\n",
+            c["page"],
+            text(&c["id"]),
+            text(&c["type"]),
+            text(&c["author"]),
+            text(&c["modified"]),
+            text(&c["status"]),
+            if c["marked"].as_bool().unwrap_or(false) { "Yes" } else { "" },
+            text(&c["contents"]),
+            text(&Value::String(replies.join("\n")))
+        ));
+    }
+    out
+}

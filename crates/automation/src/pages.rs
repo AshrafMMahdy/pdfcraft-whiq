@@ -212,6 +212,37 @@ impl Automation {
             Some(r) => t.column_text(&t.glyphs_in(r)),
             None => t.plain_text(),
         };
+        // WHIQ (item 77, owner 2026-12-18): Column select's rows written to a file — `path`, .tsv or .txt — for the next tool to take by
+        // path (a spreadsheet's paste, a document's text from file), as Acrobat's Column select copies them for a paste; a column that
+        // runs over several pages is one table, its pages' rows one after the other. The answer then counts the rows, page by page.
+        if let Some(asked) = a.opt_str("path")? {
+            if rect.is_none() {
+                return Err(ToolError::InvalidArgs(
+                    "path writes Column select's rows (give rect); the whole text of pages is written by doc_export_text".into(),
+                ));
+            }
+            let target = self.resolve(asked, true)?;
+            let ext = target.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+            if ext != "tsv" && ext != "txt" {
+                return Err(ToolError::InvalidArgs(format!(
+                    "Column select's rows are tab-separated: write them to a .tsv or .txt file (given {asked:?})"
+                )));
+            }
+            let mut rows = String::new();
+            let mut counts = Vec::new();
+            for (p, t) in pages.iter().zip(texts.iter()) {
+                let page_rows = text(t);
+                let n = page_rows.lines().count();
+                if n > 0 {
+                    rows.push_str(&page_rows);
+                    rows.push('\n');
+                }
+                counts.push(json!({ "page": p + 1, "rows": n }));
+            }
+            crate::write_atomic(&target, rows.as_bytes())?;
+            let total: usize = counts.iter().map(|c| c["rows"].as_u64().unwrap_or(0) as usize).sum();
+            return Ok(json!({ "path": target.to_string_lossy(), "rows": total, "bytes": rows.len(), "pages": counts }));
+        }
         let out: Vec<Value> = pages.iter().zip(texts).map(|(p, t)| json!({ "page": p + 1, "text": text(&t) })).collect();
         Ok(json!({ "pages": out }))
     }
