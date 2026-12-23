@@ -113,7 +113,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "list_commands",
             "List the commands",
-            "The commands execute and batch run, as {items, total, offset}: each with what it does and its full parameters (query filters by words of the name or description; offset / limit page the list).",
+            "The commands execute and batch run, as {items, total, offset}: each with what it does and its full parameters (query filters by words of the name or description; offset / limit page the list). With a query, the names of the matches a page leaves out are in `not_shown`.",
             obj(json!({"query":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1}}), &[]),
             RO,
             None,

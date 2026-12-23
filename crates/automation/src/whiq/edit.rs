@@ -858,7 +858,17 @@ pub fn list_commands(a: &Map<String, Value>) -> Value {
     let total = items.len();
     let offset = a.get("offset").or_else(|| a.get("continue_from")).and_then(Value::as_u64).unwrap_or(0) as usize;
     let limit = a.get("limit").and_then(Value::as_u64).map_or(usize::MAX, |l| l as usize);
-    json!({"items": items.into_iter().skip(offset).take(limit).collect::<Vec<_>>(), "total": total, "offset": offset})
+    // WHIQ (ledger point 122, owner 2026-12-23): a query's matches the page leaves out are named, so no command sits behind a page
+    let not_shown: Vec<Value> = if q.as_deref().is_some_and(|q| !q.trim().is_empty()) {
+        items.iter().enumerate().filter(|(i, _)| *i < offset || *i - offset >= limit).map(|(_, c)| c["command"].clone()).collect()
+    } else {
+        Vec::new()
+    };
+    let mut out = json!({"items": items.into_iter().skip(offset).take(limit).collect::<Vec<_>>(), "total": total, "offset": offset});
+    if !not_shown.is_empty() {
+        out["not_shown"] = Value::Array(not_shown);
+    }
+    out
 }
 
 /// The commands one of this server's own tools does (one name for one action, item 29.9): refused through execute with the
@@ -892,5 +902,23 @@ fn only_params(cmd: &str, args: &Map<String, Value>, takes: &[&str], hooks: bool
             format!("list_commands with query: \"{cmd}\" gives its parameters; fix them and call again"),
         )),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod listing_tests {
+    use super::*;
+
+    /// WHIQ (ledger point 122, owner 2026-12-23): a query's matches the page leaves out are named, in order; no query, none.
+    #[test]
+    fn a_query_names_the_matches_its_page_leaves_out() {
+        let args = |v: Value| v.as_object().cloned().unwrap_or_default();
+        let all = list_commands(&args(json!({"query": "page"})));
+        let every: Vec<Value> = all["items"].as_array().unwrap().iter().map(|c| c["command"].clone()).collect();
+        assert!(every.len() > 4 && all.get("not_shown").is_none(), "{all}");
+        let page = list_commands(&args(json!({"query": "page", "offset": 1, "limit": 2})));
+        assert_eq!(page["items"].as_array().unwrap().len(), 2);
+        assert_eq!(page["not_shown"].as_array().unwrap(), &[&every[..1], &every[3..]].concat());
+        assert!(list_commands(&args(json!({"limit": 2}))).get("not_shown").is_none());
     }
 }
