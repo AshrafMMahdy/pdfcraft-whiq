@@ -75,8 +75,7 @@ pub(crate) fn docx_table(t: &Table) -> String {
                 Align::Right => "<w:pPr><w:jc w:val=\"right\"/></w:pPr>",
             };
             // WHIQ (point 126): each of the cell's paragraphs a paragraph of its own
-            let paras: String =
-                c.text.split('\n').map(|t| format!("<w:p>{jc}{}</w:p>", run_xml(t, c.size, c.bold, c.italic, c.color, ""))).collect();
+            let paras: String = c.text.split('\n').map(|t| format!("<w:p>{jc}{}</w:p>", run_xml(t, c.size, c.bold, c.italic, c.color, ""))).collect();
             s.push_str(&format!("<w:tc><w:tcPr><w:tcW w:w=\"{w}\" w:type=\"dxa\"/>{span}{shade}</w:tcPr>{paras}</w:tc>"));
             column = column.saturating_add(c.span);
         }

@@ -42,7 +42,7 @@ pub use as_xlsx::{Sheets, Workbook, xlsx};
 use flow::list_item;
 #[cfg(test)]
 pub(crate) use layout::tables;
-pub use layout::{Align, Block, Cell, Image, Page, Table, Word, hyphen_runs_on, reading_order, reads_right_to_left, running_lines};
+pub use layout::{Align, Block, COL_TOL, Cell, Image, Page, Table, Word, hyphen_runs_on, reading_order, reads_right_to_left, running_lines};
 #[cfg(test)]
 use layout::{LOOKUP_STEPS, MAX_COLS, body_size};
 pub(crate) use layout::{Run, flowing_paragraphs};

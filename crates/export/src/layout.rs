@@ -24,6 +24,22 @@ pub struct Block {
     /// WHIQ (item 79.6): the paragraph ends here because its writer broke the line on purpose (the reading found the next line's
     /// first word would have fitted on it): the flowing text never joins the next line to it.
     pub written_break: bool,
+    /// WHIQ (point 126): the boxes of its first and its last line, when it holds more than one (`None`: one line, which `rect`
+    /// is). A run that goes on along its last line starts where that line ends, not where its widest line does; a paragraph
+    /// this one goes on from ends where its first line starts.
+    pub end_lines: Option<[[f64; 4]; 2]>,
+}
+
+impl Block {
+    /// The box of its first line.
+    pub(crate) fn first_line(&self) -> [f64; 4] {
+        self.end_lines.map_or(self.rect, |l| l[0])
+    }
+
+    /// The box of its last line.
+    pub(crate) fn last_line(&self) -> [f64; 4] {
+        self.end_lines.map_or(self.rect, |l| l[1])
+    }
 }
 
 /// An image of a page.
@@ -213,7 +229,7 @@ fn level(b: &Block, body: f64) -> u8 {
 
 /// How far two cell left edges may drift (points) and still be the same grid column.
 // AGREED LIMIT (owner, 2026-11-28): COL_TOL = 4.0 pt; INLINE_GAP = 0.5; CONTINUATION_PROBE = 64; WORD_GAP = 0.12; MIN_GUTTER = 4.0; MAX_CUT_DEPTH = 48 — reading order and table/column detection — why: item 26 rule 5, "Timers, memory, and safety - agreed" — arbitrary by agreement. [D2]
-pub(crate) const COL_TOL: f64 = 4.0;
+pub const COL_TOL: f64 = 4.0;
 
 /// More grid columns than this isn't a table. It is Word's limit: a .docx whose table has 64 or
 /// more columns doesn't open. It also bounds a table's size: every row is materialized to all
@@ -252,22 +268,25 @@ fn continuations(blocks: &[Block]) -> Vec<bool> {
 /// continue, the one that ends nearest to where it starts. A list item's text continues its
 /// bullet, a tab stop before it (`flow::bullet_items`).
 fn continued_from(blocks: &[Block]) -> Vec<Option<usize>> {
-    let mut by_end: Vec<(f64, usize)> = blocks.iter().enumerate().map(|(i, b)| (b.rect[2], i)).collect();
+    // WHIQ (point 126): a paragraph of several lines is gone on from along its last line, where that line ends, and goes on from
+    // another along its first line (Word drew "NCA-AT-TR-002." as five text objects after the paragraph's last line)
+    let mut by_end: Vec<(f64, usize)> = blocks.iter().enumerate().map(|(i, b)| (b.last_line()[2], i)).collect();
     by_end.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut from: Vec<Option<usize>> = blocks
         .iter()
         .enumerate()
         .map(|(bi, b)| {
-            let k = by_end.partition_point(|(end, _)| *end < b.rect[0] - INLINE_GAP * b.size);
+            let line = b.first_line();
+            let k = by_end.partition_point(|(end, _)| *end < line[0] - INLINE_GAP * b.size);
             by_end
                 .get(k..)
                 .unwrap_or_default()
                 .iter()
-                .take_while(|(end, _)| *end <= b.rect[0] + overhang(b.size))
+                .take_while(|(end, _)| *end <= line[0] + overhang(b.size))
                 .take(CONTINUATION_PROBE)
-                .filter_map(|(_, ai)| blocks.get(*ai).filter(|_| *ai != bi).map(|a| (*ai, a)))
-                .filter(|(_, a)| a.rect[3].min(b.rect[3]) - a.rect[1].max(b.rect[1]) > 0.5 * (a.rect[3] - a.rect[1]).min(b.rect[3] - b.rect[1]))
-                .min_by(|(_, a), (_, c)| (a.rect[2] - b.rect[0]).abs().total_cmp(&(c.rect[2] - b.rect[0]).abs()))
+                .filter_map(|(_, ai)| blocks.get(*ai).filter(|_| *ai != bi).map(|a| (*ai, a.last_line())))
+                .filter(|(_, a)| a[3].min(line[3]) - a[1].max(line[1]) > 0.5 * (a[3] - a[1]).min(line[3] - line[1]))
+                .min_by(|(_, a), (_, c)| (a[2] - line[0]).abs().total_cmp(&(c[2] - line[0]).abs()))
                 .map(|(ai, _)| ai)
         })
         .collect();
@@ -304,10 +323,10 @@ pub(crate) struct Run<'a> {
 pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<'a>>> {
     let skipped = |i: usize| skip.get(i).copied().unwrap_or(false);
     let from = continued_from(blocks);
-    // Left to right. A block joins only one that starts strictly further left (in `total_cmp`'s
-    // order, NaN included), so that one is visited first and has its paragraph already, and the
+    // Left to right, by where each block's first line starts. A block joins only one that starts strictly further left (in
+    // `total_cmp`'s order, NaN included), so that one is visited first and has its paragraph already, and the
     // links cannot form a cycle.
-    let mut order: Vec<(f64, usize)> = blocks.iter().enumerate().filter(|(i, _)| !skipped(*i)).map(|(i, b)| (b.rect[0], i)).collect();
+    let mut order: Vec<(f64, usize)> = blocks.iter().enumerate().filter(|(i, _)| !skipped(*i)).map(|(i, b)| (b.first_line()[0], i)).collect();
     order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     // Each block's paragraph, named by its first block, and each paragraph's blocks in order.
     let mut head: Vec<usize> = (0..blocks.len()).collect();
@@ -319,7 +338,7 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
             .copied()
             .flatten()
             .filter(|ai| !skipped(*ai))
-            .filter(|ai| blocks.get(*ai).is_some_and(|a| a.rect[0].total_cmp(&x0).is_lt() && (a.rotation - b.rotation).abs() <= 0.1))
+            .filter(|ai| blocks.get(*ai).is_some_and(|a| a.first_line()[0].total_cmp(&x0).is_lt() && (a.rotation - b.rotation).abs() <= 0.1))
             .and_then(|ai| head.get(ai).copied());
         let h = joined.unwrap_or(bi);
         if let Some(slot) = head.get_mut(bi) {
@@ -349,7 +368,7 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
                 let gap = if rtl {
                     runs.last().map_or(0.0, |prev| prev.block.rect[0] - b.rect[2])
                 } else {
-                    runs.last().map_or(0.0, |prev| b.rect[0] - prev.block.rect[2])
+                    runs.last().map_or(0.0, |prev| b.first_line()[0] - prev.block.last_line()[2])
                 };
                 if let Some(prev) = runs.last_mut()
                     && !prev.text.ends_with(char::is_whitespace)
@@ -1083,26 +1102,17 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
         }
     }
     let region: Vec<usize> = (0..nr * nc).map(|i| find(&mut parent, i)).collect();
-    // a frame round the page: one box larger than all the others together that wraps round the rest (not a rectangle of the
-    // grid's cells) or runs across its whole width or height (a drawing area beside a title strip), and is most of the page; a
-    // tall cell inside a table (one row's long answer) is a rectangle that does neither, and a table's heading row over one row
-    // of items (a bill's group at a page's foot, the two rows as tall) is not most of the page: the table stays
-    let mut area: HashMap<usize, (f64, usize, [usize; 4])> = HashMap::new();
+    // a frame round the page: one box larger than all the others together, and most of the page (a drawing's area inside its
+    // border, beside its title block, zone marks or notes); a tall cell inside a table (one row's long answer) or a table's heading
+    // row over one row of items (a bill's group at a page's foot, the two rows as tall) is not most of the page: the table stays
+    let mut area: HashMap<usize, f64> = HashMap::new();
     for r in 0..nr {
         for c in 0..nc {
-            let e = area.entry(region[at(r, c)]).or_insert((0.0, 0, [r, r, c, c]));
-            e.0 += (xs[c + 1] - xs[c]) * (ys[r] - ys[r + 1]);
-            e.1 += 1;
-            e.2 = [e.2[0].min(r), e.2[1].max(r), e.2[2].min(c), e.2[3].max(c)];
+            *area.entry(region[at(r, c)]).or_default() += (xs[c + 1] - xs[c]) * (ys[r] - ys[r + 1]);
         }
     }
-    let total: f64 = area.values().map(|a| a.0).sum();
-    let frame = |&(a, n, [r0, r1, c0, c1]): &(f64, usize, [usize; 4])| {
-        a > total - a
-            && a > p.width * p.height / 2.0
-            && (n != (r1 - r0 + 1) * (c1 - c0 + 1) || (c0 == 0 && c1 == nc - 1) || (r0 == 0 && r1 == nr - 1))
-    };
-    if nr * nc > 1 && area.values().any(frame) {
+    let total: f64 = area.values().sum();
+    if nr * nc > 1 && area.values().any(|a| *a > total - a && *a > p.width * p.height / 2.0) {
         return None;
     }
     // an OCR word read across a cell's border (two cells' text set close either side of a thin border) is parted where the
@@ -1158,9 +1168,10 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
     // rows without lines between them (columns ruled, rows not): every cell of a band below the top one holds more than one line,
     // side by side at the same heights. A real row has a cell of one line (its item, its quantity) beside the cells that wrap; the
     // top band is a header, whose cells may all wrap ("Item / No." beside "Amount / (EUR)"). "More than one" is what wrapping is.
-    // WHIQ (point 126): a band where a cell's text plainly wraps — a line's next word would not have fitted at its end, inside
-    // the cell's padding (its left margin, the same on the right) — is one row whose cells all wrap ("Professional / indemnity"
-    // beside a two-line cover), not rows without lines: the lines of unruled rows are rows of their own, short of the edge
+    // WHIQ (point 126): a band whose first cell's text plainly wraps — a line's next word would not have fitted at its end, inside
+    // the cell's padding (the room before its furthest-left line, the same on the right) — is one row whose cells all wrap
+    // ("Professional / indemnity" beside a two-line cover), not rows without lines: unruled rows hold separate short keys in their
+    // first column, each short of the edge
     let wraps = |reg: usize, c0: usize, c1: usize| -> bool {
         let Some(ws) = words.get(&reg) else { return false };
         let mids = clustered(ws.iter().map(|&w| (all[w].rect[1] + all[w].rect[3]) / 2.0).collect());
@@ -1173,11 +1184,11 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
         }
         lines.retain(|l| !l.is_empty());
         lines.sort_by(|a, b| all[b[0]].rect[1].total_cmp(&all[a[0]].rect[1]));
+        let pad = ws.iter().map(|&w| all[w].rect[0] - xs[c0]).fold(f64::MAX, f64::min).max(0.0);
         lines.windows(2).any(|pair| {
-            let left = pair[0].iter().map(|&w| all[w].rect[0]).fold(f64::MAX, f64::min);
             let right = pair[0].iter().map(|&w| all[w].rect[2]).fold(f64::MIN, f64::max);
             let next = pair[1].iter().copied().min_by(|&a, &b| all[a].rect[0].total_cmp(&all[b].rect[0]));
-            next.is_some_and(|n| right + (all[n].rect[2] - all[n].rect[0]) > xs[c1] - (left - xs[c0]))
+            next.is_some_and(|n| right + (all[n].rect[2] - all[n].rect[0]) > xs[c1] - pad)
         })
     };
     for r in 1..nr {
@@ -1187,11 +1198,25 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
             .map(|ws| clustered(ws.iter().map(|&w| (all[w].rect[1] + all[w].rect[3]) / 2.0).collect()))
             .collect();
         let shared = |a: &Vec<f64>, b: &Vec<f64>| a.iter().filter(|y| b.iter().any(|z| (*y - *z).abs() <= COL_TOL)).count() > 1;
-        let wrapped = (0..nc).filter(|&c| c == 0 || region[at(r, c)] != region[at(r, c - 1)]).any(|c| {
-            let reg = region[at(r, c)];
-            let end = (c..nc).take_while(|&k| region[at(r, k)] == reg).last().unwrap_or(c) + 1;
-            wraps(reg, c, end)
-        });
+        // a cell holding a figure on each of its lines (a quantity column) is rows, however its first cell reads
+        let figures =
+            (0..nc).filter(|&c| c == 0 || region[at(r, c)] != region[at(r, c - 1)]).filter_map(|c| words.get(&region[at(r, c)])).any(|ws| {
+                let mids = clustered(ws.iter().map(|&w| (all[w].rect[1] + all[w].rect[3]) / 2.0).collect());
+                mids.len() > 1
+                    && mids.iter().all(|m| {
+                        let line: Vec<&str> = ws
+                            .iter()
+                            .filter(|&&w| ((all[w].rect[1] + all[w].rect[3]) / 2.0 - m).abs() <= COL_TOL)
+                            .map(|&w| all[w].text.trim())
+                            .collect();
+                        line.len() == 1 && crate::as_xlsx::figure_core(line[0]).is_some()
+                    })
+            });
+        let wrapped = !figures && {
+            let reg = region[at(r, 0)];
+            let end = (0..nc).take_while(|&k| region[at(r, k)] == reg).last().unwrap_or(0) + 1;
+            wraps(reg, 0, end)
+        };
         if mids.len() > 1 && mids.iter().all(|m| m.len() > 1) && mids.windows(2).all(|w| shared(&w[0], &w[1])) && !wrapped {
             return None;
         }
@@ -1350,12 +1375,16 @@ fn items_from<'a>(pages: &'a [Page], mut found: Vec<(Vec<Table>, Vec<bool>)>, ru
                 let trimmed = |r: &[Cell]| -> usize { r.iter().rposition(|c| !c.text.trim().is_empty()).map_or(0, |k| k + 1) };
                 let spans = |r: &[Cell]| r[..trimmed(r)].iter().map(|c| c.span).collect::<Vec<_>>();
                 let texts = |r: &[Cell]| r[..trimmed(r)].iter().map(|c| c.text.clone()).collect::<Vec<_>>();
+                // (the first row built as it is: a table joined from boxes on its page holds other rows built alike); a header
+                // found below an empty row (a gap between a page's boxes) is a later box's, repeated: it is left out, and the
+                // rows above it do not repeat
                 if let Some(first) = rows.peek()
-                    && let Some(k) = table.rows.iter().position(|r| spans(r) == spans(first))
-                    && texts(&table.rows[k]) == texts(first)
+                    && let Some(k) = table.rows.iter().position(|r| spans(r) == spans(first) && texts(r) == texts(first))
                 {
                     rows.next();
-                    table.header_rows = k + 1;
+                    if !table.rows[..k].iter().any(|r| r.iter().all(|c| c.text.trim().is_empty())) {
+                        table.header_rows = k + 1;
+                    }
                 }
                 // a row the break split (as Word lets a row break across pages): the page before has its text in some cells, this
                 // page in the others, and no cell has text on both — one row
@@ -1381,7 +1410,10 @@ fn items_from<'a>(pages: &'a [Page], mut found: Vec<(Vec<Table>, Vec<bool>)>, ru
                         && !keyed(b)
                         && b.iter().any(filled)
                 };
-                let body_keyed = table.rows.iter().skip(table.header_rows).all(|r| keyed(r)) && rows.iter().skip(1).all(|r| keyed(r));
+                // (an empty row, a gap between a page's boxes, has no key and asks for none)
+                let blank = |r: &[Cell]| r.iter().all(|c| c.text.trim().is_empty());
+                let body_keyed =
+                    table.rows.iter().skip(table.header_rows).all(|r| keyed(r) || blank(r)) && rows.iter().skip(1).all(|r| keyed(r) || blank(r));
                 if let Some(last) = table.rows.last_mut()
                     && let Some(first) = rows.first()
                 {
@@ -1641,21 +1673,54 @@ fn continues(a: &Table, b: &Table) -> bool {
 }
 
 /// WHIQ (point 126): drawn tables one under another on a page with the same columns and nothing between them but space are one
-/// table, the space an empty row: a sheet printed with an empty row between its groups (Excel draws no border round an empty
-/// row, so each group is a box of its own) is one table, as it was one sheet. A caption, a heading or any text between them keeps
-/// them apart.
+/// table: a sheet printed with an empty row between its groups (Excel draws no border round an empty row, so each group is a box
+/// of its own) is one table, as it was one sheet; a gap a row high or more (within the column tolerance) is an empty row. A caption, a heading or any text
+/// between them keeps them apart, and so does a second table that opens with a header of its own (the same words, a first row
+/// shaded as the first table's, or bold words in more than one cell).
 fn stacked(items: Vec<Item<'_>>) -> Vec<Item<'_>> {
     let edges = |t: &Table| t.cols.iter().copied().chain([t.rect[2]]).collect::<Vec<f64>>();
+    let texts = |r: &[Cell]| r.iter().map(|c| c.text.trim().to_string()).collect::<Vec<_>>();
+    let fills = |r: &[Cell]| r.iter().map(|c| c.fill.map(crate::as_docx::rgb8)).collect::<Vec<_>>();
+    // a header of its own: the first table's header again, a first row shaded as the first table's, or a first row of bold
+    // words in more than one cell (a group's heading is one cell across)
+    let own_header = |a: &Table, b: &Table| match (a.rows.first(), b.rows.first()) {
+        (Some(x), Some(y)) => {
+            let filled: Vec<&Cell> = y.iter().filter(|c| !c.text.trim().is_empty()).collect();
+            texts(x) == texts(y)
+                || (fills(x) == fills(y) && fills(x).iter().any(Option::is_some))
+                || (filled.len() > 1 && filled.iter().all(|c| c.bold))
+        }
+        _ => false,
+    };
+    let row_height = |t: &Table| (t.rect[3] - t.rect[1]) / t.rows.len().max(1) as f64;
     let mut out: Vec<Item<'_>> = Vec::with_capacity(items.len());
     for it in items {
         if let (Some(Item::Table(a)), Item::Table(b)) = (out.last_mut(), &it) {
             let (ea, eb) = (edges(a), edges(b));
-            if a.ruled && b.ruled && ea.len() == eb.len() && ea.iter().zip(&eb).all(|(x, y)| (x - y).abs() <= COL_TOL) && a.rect[1] >= b.rect[3] - COL_TOL {
+            if a.ruled
+                && b.ruled
+                && ea.len() == eb.len()
+                && ea.iter().zip(&eb).all(|(x, y)| (x - y).abs() <= COL_TOL)
+                && a.rect[1] >= b.rect[3] - COL_TOL
+                && !own_header(a, b)
+            {
                 let Item::Table(b) = it else { unreachable!() };
-                let gap = (0..a.cols.len())
-                    .map(|_| Cell { text: String::new(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span: 1, fill: None, align: Align::Left })
-                    .collect();
-                a.rows.push(gap);
+                if a.rect[1] - b.rect[3] + COL_TOL >= row_height(a).min(row_height(&b)) {
+                    let size = a.rows.last().and_then(|r| r.first()).map_or(11.0, |c| c.size);
+                    let gap = (0..a.cols.len())
+                        .map(|_| Cell {
+                            text: String::new(),
+                            size,
+                            bold: false,
+                            italic: false,
+                            color: [0.0; 3],
+                            span: 1,
+                            fill: None,
+                            align: Align::Left,
+                        })
+                        .collect();
+                    a.rows.push(gap);
+                }
                 a.rows.extend(b.rows);
                 a.rect = [a.rect[0].min(b.rect[0]), b.rect[1].min(a.rect[1]), a.rect[2].max(b.rect[2]), a.rect[3].max(b.rect[3])];
                 continue;

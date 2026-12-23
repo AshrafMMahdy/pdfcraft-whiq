@@ -320,9 +320,11 @@ impl crate::Document {
                         // WHIQ (item 79.6): a paragraph ends where its writer broke a line on purpose
                         written_paragraphs(&b, &lines)
                             .into_iter()
-                            .map(|(text, rect, space_around, written_break)| pdfcraft_export::Block {
+                            .map(|(text, rect, space_around, written_break, end_lines)| pdfcraft_export::Block {
                                 space_around,
                                 written_break,
+                                // its lines run along the page only when it is upright there
+                                end_lines: end_lines.filter(|_| rotation.abs() <= 0.1).map(|[first, last]| [visible_rect(first), visible_rect(last)]),
                                 text,
                                 rect: visible_rect(rect),
                                 size,
@@ -407,15 +409,22 @@ impl crate::Document {
                     Ok(g) => (
                         {
                             // WHIQ (point 126): a filled box's edge inside boxes of its own colour is not seen, and is no line
-                            let hidden = crate::hidden_edges::hidden_edges(&g.fills);
-                            g.segments.iter().filter(move |[a, b]| crate::hidden_edges::key(*a, *b).is_none_or(|k| !hidden.contains(&k)))
-                        }
-                            .map(|[a, b]| {
-                                // a segment keeps its own two ends (visible_rect would order the corners)
-                                let (pa, pb) = (info.user_to_view(a[0] as f32, a[1] as f32), info.user_to_view(b[0] as f32, b[1] as f32));
-                                [pa[0] as f64, (info.height - pa[1]) as f64, pb[0] as f64, (info.height - pb[1]) as f64]
+                            let mut hidden = crate::hidden_edges::hidden_edges(&g.fills);
+                            // as many as the filled areas draw: a border stroked along the same edge stays
+                            g.segments.iter().filter(move |[a, b]| {
+                                !crate::hidden_edges::key(*a, *b).and_then(|k| hidden.get_mut(&k)).is_some_and(|n| {
+                                    let hide = *n > 0;
+                                    *n = n.saturating_sub(1);
+                                    hide
+                                })
                             })
-                            .collect(),
+                        }
+                        .map(|[a, b]| {
+                            // a segment keeps its own two ends (visible_rect would order the corners)
+                            let (pa, pb) = (info.user_to_view(a[0] as f32, a[1] as f32), info.user_to_view(b[0] as f32, b[1] as f32));
+                            [pa[0] as f64, (info.height - pa[1]) as f64, pb[0] as f64, (info.height - pb[1]) as f64]
+                        })
+                        .collect(),
                         g.fills.iter().map(|(r, colour)| (visible_rect(*r), *colour)).collect(),
                         g.truncated,
                     ),
@@ -587,9 +596,32 @@ impl crate::Document {
 /// on purpose ("Prepared for: …" / "Date: …" / "Contract: …"), so a paragraph ends after it; the rows of a wrapped paragraph run on
 /// (a row that ends in a hyphen always does). The block's own width is the measure: the rows' widest. Upright blocks only: a
 /// turned block keeps its rows together.
-fn written_paragraphs(b: &pdfcraft_edit::TextBlock, lines: &[pdfcraft_edit::TextLine]) -> Vec<(String, [f64; 4], [bool; 2], bool)> {
-    let whole =
-        || vec![(b.text.clone(), b.rect, [b.editor_text.starts_with(char::is_whitespace), b.editor_text.ends_with(char::is_whitespace)], false)];
+fn written_paragraphs(
+    b: &pdfcraft_edit::TextBlock,
+    lines: &[pdfcraft_edit::TextLine],
+) -> Vec<(String, [f64; 4], [bool; 2], bool, Option<[[f64; 4]; 2]>)> {
+    // WHIQ (point 126): each visual row's box, and of rows `from..=to` the first's and the last's when there are several (a run
+    // that goes on along the paragraph's last line starts where that line ends)
+    let row_boxes: Vec<Option<[f64; 4]>> = b
+        .rows
+        .iter()
+        .map(|r| {
+            r.iter().filter_map(|&i| lines.get(i)).map(|l| l.rect).reduce(|a, c| [a[0].min(c[0]), a[1].min(c[1]), a[2].max(c[2]), a[3].max(c[3])])
+        })
+        .collect();
+    let end_lines = |from: usize, to: usize| match (row_boxes.get(from).copied().flatten(), row_boxes.get(to).copied().flatten()) {
+        (Some(first), Some(last)) if to > from => Some([first, last]),
+        _ => None,
+    };
+    let whole = || {
+        vec![(
+            b.text.clone(),
+            b.rect,
+            [b.editor_text.starts_with(char::is_whitespace), b.editor_text.ends_with(char::is_whitespace)],
+            false,
+            end_lines(0, b.rows.len().saturating_sub(1)),
+        )]
+    };
     let texts: Vec<&str> = b.row_texts.iter().map(String::as_str).collect();
     if b.rows.len() < 2 || texts.len() != b.rows.len() || b.rotation.abs() > 0.1 {
         return whole();
@@ -654,7 +686,7 @@ fn written_paragraphs(b: &pdfcraft_edit::TextBlock, lines: &[pdfcraft_edit::Text
         let editor = b.editor_text.as_str();
         let around = [start == 0 && editor.starts_with(char::is_whitespace), end == rows.len() - 1 && editor.ends_with(char::is_whitespace)];
         // a paragraph that ends before the block's last row ends where its writer broke the line
-        out.push((text, rect, around, end < rows.len() - 1));
+        out.push((text, rect, around, end < rows.len() - 1, end_lines(start, end)));
         start = end + 1;
     }
     out

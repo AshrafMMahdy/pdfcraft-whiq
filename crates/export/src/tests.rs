@@ -14,6 +14,7 @@ fn varied_page(n: usize) -> Page {
             space_around: [false; 2],
             font: String::new(),
             written_break: false,
+            end_lines: None,
         })
         .collect();
     Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, ..Default::default() }
@@ -55,6 +56,7 @@ fn page() -> Page {
         space_around: [false; 2],
         font: String::new(),
         written_break: false,
+        end_lines: None,
     };
     Page {
         width: 612.0,
@@ -165,6 +167,7 @@ fn word_overlap_does_not_consume_invoice_body_space() {
         space_around: [false; 2],
         font: String::new(),
         written_break: false,
+        end_lines: None,
     });
     p.images = page().images;
     let xml = part(&docx(&[p], "Invoice"), "word/document.xml");
@@ -254,6 +257,7 @@ fn word_opens_text_with_control_characters_and_long_pages() {
         space_around: [false; 2],
         font: String::new(),
         written_break: false,
+        end_lines: None,
     });
     let xml = part(&docx(&[p.clone()], "Receipt\u{1}"), "word/document.xml");
     assert!(xml.contains(">Total 4.50\tGBP</w:t>"), "{xml}");
@@ -310,6 +314,7 @@ fn rtf_escapes_and_sizes() {
         space_around: [false; 2],
         font: String::new(),
         written_break: false,
+        end_lines: None,
     });
     let r = rtf(&[p]);
     assert!(r.starts_with("{\\rtf1") && r.ends_with('}'));
@@ -330,6 +335,7 @@ fn table_page() -> Page {
         space_around: [false; 2],
         font: String::new(),
         written_break: false,
+        end_lines: None,
     };
     Page {
         width: 612.0,
@@ -356,6 +362,7 @@ fn table_page() -> Page {
                 space_around: [false; 2],
                 font: String::new(),
                 written_break: false,
+                end_lines: None,
             },
         ],
         images: Vec::new(),
@@ -420,6 +427,7 @@ fn a_staircase_of_blocks_is_not_a_huge_table() {
                 space_around: [false; 2],
                 font: String::new(),
                 written_break: false,
+                end_lines: None,
             }
         })
         .collect();
@@ -450,6 +458,7 @@ fn word_opens_tables_up_to_its_column_limit() {
                         space_around: [false; 2],
                         font: String::new(),
                         written_break: false,
+                        end_lines: None,
                     }
                 })
             })
@@ -476,6 +485,7 @@ fn block(t: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> Block {
         space_around: [false; 2],
         font: String::new(),
         written_break: false,
+        end_lines: None,
     }
 }
 
@@ -634,6 +644,7 @@ fn two_column_body_text_is_not_mistaken_for_a_table() {
         space_around: [false; 2],
         font: String::new(),
         written_break: false,
+        end_lines: None,
     };
     let p = Page {
         width: 612.0,
@@ -875,6 +886,7 @@ fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
         space_around: [false; 2],
         font: String::new(),
         written_break: false,
+        end_lines: None,
     };
     let p = Page {
         width: 612.0,
@@ -932,6 +944,7 @@ fn body(text: &str, rect: [f64; 4]) -> Block {
         space_around: [false; 2],
         font: String::new(),
         written_break: false,
+        end_lines: None,
     }
 }
 
@@ -1373,7 +1386,7 @@ fn a_ruled_table_is_read_from_its_borders() {
         word("Pre-fab", 102.0, 666.0, 130.0, 676.0, 2),
         word("column,", 132.0, 666.0, 160.0, 676.0, 2),
         word("perimeter", 102.0, 653.0, 270.0, 663.0, 3), // too wide for the line above: it wrapped
-        word("104", 340.0, 659.0, 358.0, 669.0, 4), // right aligned, between the two lines
+        word("104", 340.0, 659.0, 358.0, 669.0, 4),       // right aligned, between the two lines
         // one text line across two cells: "2 Data Hall 2"
         word("2", 52.0, 635.0, 58.0, 645.0, 5),
         word("Data", 102.0, 635.0, 120.0, 645.0, 5),
@@ -1470,8 +1483,7 @@ fn a_tall_cell_keeps_its_table_and_a_title_strip_frame_does_not_make_one() {
     // a drawing's border with its title strip across the foot: the drawing area runs the page's whole width
     let mut rules = grid_rules(&[20.0, 592.0], &[772.0, 80.0]);
     rules.extend(grid_rules(&[20.0, 300.0, 592.0], &[80.0, 50.0, 20.0]));
-    let words =
-        vec![word("PLAN", 200.0, 400.0, 230.0, 410.0, 0), word("Title", 22.0, 60.0, 50.0, 70.0, 1), word("A1", 302.0, 60.0, 320.0, 70.0, 1)];
+    let words = vec![word("PLAN", 200.0, 400.0, 230.0, 410.0, 0), word("Title", 22.0, 60.0, 50.0, 70.0, 1), word("A1", 302.0, 60.0, 320.0, 70.0, 1)];
     let p = Page { width: 612.0, height: 792.0, words, rules, ..Default::default() };
     assert!(layout::ruled_tables(&p).is_empty());
 }
@@ -1490,11 +1502,15 @@ fn a_bills_groups_are_one_table_and_a_row_that_wraps_is_one_row() {
     upper.extend(grid_rules(&xs, &[379.5, 359.0]));
     rules.extend(upper);
     let mut words = vec![word("C.03", 67.0, 283.0, 87.0, 294.0, 0), word("Reinforcement", 92.0, 283.0, 160.0, 294.0, 0)];
-    for (k, (t, x)) in [("C.03.01", 67.0), ("Bars", 118.0), ("t", 427.0), ("56.10", 489.0), ("625.13", 551.0), ("35,069.79", 622.0)].iter().enumerate() {
+    for (k, (t, x)) in
+        [("C.03.01", 67.0), ("Bars", 118.0), ("t", 427.0), ("56.10", 489.0), ("625.13", 551.0), ("35,069.79", 622.0)].iter().enumerate()
+    {
         words.push(word(t, *x, 262.0, x + 30.0, 273.0, 1 + k));
     }
     words.push(word("C.02", 67.0, 383.0, 87.0, 394.0, 10));
-    for (k, (t, x)) in [("C.02.01", 67.0), ("Blinding", 118.0), ("m3", 427.0), ("427.30", 489.0), ("129.76", 551.0), ("55,446.45", 622.0)].iter().enumerate() {
+    for (k, (t, x)) in
+        [("C.02.01", 67.0), ("Blinding", 118.0), ("m3", 427.0), ("427.30", 489.0), ("129.76", 551.0), ("55,446.45", 622.0)].iter().enumerate()
+    {
         words.push(word(t, *x, 362.0, x + 30.0, 373.0, 11 + k));
     }
     let p = Page { width: 737.0, height: 954.0, words, rules, ..Default::default() };
@@ -2504,4 +2520,205 @@ fn a_line_end_hyphen_runs_on_and_a_dash_does_not() {
     for (text, runs_on) in [("on-", true), ("28-", true), ("HIGH -", false), ("—", false), ("-", false), ("end.", false), ("", false)] {
         assert_eq!(hyphen_runs_on(text), runs_on, "{text:?}");
     }
+}
+
+/// WHIQ (point 126, blind review): cases the review built, kept.
+
+// ---- review126 scratch tests ----
+#[test]
+fn review126_unruled_rows_with_a_wrapping_description() {
+    // columns ruled top to bottom, a header line, body rows without lines; item 1's description wraps
+    let xs = [50.0, 100.0, 300.0, 360.0];
+    let mut rules = grid_rules(&xs, &[700.0, 600.0]);
+    rules.push([50.0, 680.0, 360.0, 680.0]);
+    let mut words = row_words(["Item", "Description", "Qty"], [52.0, 102.0, 302.0], 685.0, 0);
+    words.push(word("1", 52.0, 665.0, 58.0, 675.0, 1));
+    words.push(word("Excavation in rock to formation level incl.", 102.0, 665.0, 296.0, 675.0, 1));
+    words.push(word("10", 330.0, 665.0, 345.0, 675.0, 1));
+    words.push(word("disposal", 102.0, 652.0, 140.0, 662.0, 2));
+    words.push(word("2", 52.0, 635.0, 58.0, 645.0, 3));
+    words.push(word("Blinding", 102.0, 635.0, 140.0, 645.0, 3));
+    words.push(word("20", 330.0, 635.0, 345.0, 645.0, 3));
+    words.push(word("3", 52.0, 615.0, 58.0, 625.0, 4));
+    words.push(word("Formwork", 102.0, 615.0, 145.0, 625.0, 4));
+    words.push(word("30", 330.0, 615.0, 345.0, 625.0, 4));
+    let p = Page { width: 612.0, height: 792.0, words, rules, ..Default::default() };
+    let t: Vec<Vec<Vec<String>>> = layout::ruled_tables(&p).into_iter().map(|r| texts(&r.table)).collect();
+    assert!(t.is_empty(), "rows without lines and a description that wraps are left to the text layout: {t:?}");
+}
+
+#[test]
+fn review126_iso_frame_with_zone_marks() {
+    // outer trim border, inner frame, zone ticks between them, zone labels; a plan inside
+    let mut rules = grid_rules(&[20.0, 592.0], &[772.0, 20.0]);
+    rules.extend(grid_rules(&[30.0, 582.0], &[762.0, 30.0]));
+    for x in [163.0, 306.0, 449.0] {
+        rules.push([x, 762.0, x, 772.0]);
+        rules.push([x, 20.0, x, 30.0]);
+    }
+    for y in [270.0, 520.0] {
+        rules.push([20.0, y, 30.0, y]);
+        rules.push([582.0, y, 592.0, y]);
+    }
+    let mut words = vec![word("PLAN", 200.0, 400.0, 230.0, 410.0, 0), word("Note", 100.0, 300.0, 130.0, 310.0, 1)];
+    for (k, x) in [90.0, 230.0, 370.0, 510.0].iter().enumerate() {
+        words.push(word(&format!("{}", k + 1), *x, 763.0, x + 5.0, 771.0, 2));
+        words.push(word(&format!("{}", k + 1), *x, 21.0, x + 5.0, 29.0, 3));
+    }
+    for (k, y) in [140.0, 390.0, 640.0].iter().enumerate() {
+        let l = ["C", "B", "A"][k];
+        words.push(word(l, 22.0, *y, 28.0, y + 8.0, 4 + k));
+        words.push(word(l, 584.0, *y, 590.0, y + 8.0, 4 + k));
+    }
+    let p = Page { width: 612.0, height: 792.0, words, rules, ..Default::default() };
+    let t: Vec<Vec<Vec<String>>> = layout::ruled_tables(&p).into_iter().map(|r| texts(&r.table)).collect();
+    assert!(t.is_empty(), "a drawing's frame with zone marks is no table: {t:?}");
+}
+
+#[test]
+fn review126_title_strip_and_notes_column() {
+    // a drawing's border, a title strip across the foot, a notes column on the right above it
+    let mut rules = grid_rules(&[20.0, 592.0], &[772.0, 20.0]);
+    rules.push([20.0, 120.0, 592.0, 120.0]);
+    rules.push([480.0, 120.0, 480.0, 772.0]);
+    rules.push([480.0, 500.0, 592.0, 500.0]);
+    rules.push([300.0, 20.0, 300.0, 120.0]);
+    let words = vec![
+        word("PLAN", 200.0, 400.0, 230.0, 410.0, 0),
+        word("NOTES", 490.0, 700.0, 530.0, 710.0, 1),
+        word("REV", 490.0, 400.0, 520.0, 410.0, 2),
+        word("Title", 40.0, 60.0, 80.0, 70.0, 3),
+        word("A1", 320.0, 60.0, 340.0, 70.0, 3),
+    ];
+    let p = Page { width: 612.0, height: 792.0, words, rules, ..Default::default() };
+    let t: Vec<Vec<Vec<String>>> = layout::ruled_tables(&p).into_iter().map(|r| texts(&r.table)).collect();
+    assert!(t.is_empty(), "a drawing beside a notes column above a title strip is no table: {t:?}");
+}
+
+#[test]
+fn review126_cell_paragraph_centered_and_one_word_lines() {
+    // a centred header that wraps: "Rate" / "(EUR)"; a narrow column of numbers set one under another
+    let xs = [50.0, 100.0, 200.0, 300.0];
+    let ys = [700.0, 670.0, 640.0, 620.0];
+    let words = vec![
+        word("Item", 52.0, 685.0, 70.0, 695.0, 0),
+        word("Rate", 140.0, 685.0, 160.0, 695.0, 0),
+        word("(EUR)", 137.0, 673.0, 163.0, 683.0, 1),
+        word("Qty", 202.0, 685.0, 220.0, 695.0, 0),
+        word("1", 52.0, 655.0, 58.0, 665.0, 2),
+        word("Pour", 102.0, 655.0, 125.0, 665.0, 2),
+        word("concrete", 102.0, 643.0, 140.0, 653.0, 3),
+        word("4", 202.0, 655.0, 210.0, 665.0, 2),
+        word("2", 52.0, 625.0, 58.0, 635.0, 4),
+        word("Cure", 102.0, 625.0, 125.0, 635.0, 4),
+        word("9", 202.0, 625.0, 210.0, 635.0, 4),
+    ];
+    let p = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &ys), ..Default::default() };
+    let t: Vec<Vec<Vec<String>>> = layout::ruled_tables(&p).into_iter().map(|r| texts(&r.table)).collect();
+    assert_eq!(t[0][0][1], "Rate (EUR)", "a centred header that wraps is one line: {t:?}");
+}
+
+#[test]
+fn review126_two_tables_same_columns_stacked() {
+    let xs = [50.0, 100.0, 200.0, 300.0];
+    let mut words = row_words(["Item", "Note", "Qty"], [52.0, 102.0, 202.0], 685.0, 0);
+    words.extend(row_words(["1", "Pour", "4"], [52.0, 102.0, 202.0], 665.0, 1));
+    words.extend(row_words(["2", "Cure", "9"], [52.0, 102.0, 202.0], 645.0, 2));
+    words.extend(row_words(["Code", "Name", "Rate"], [52.0, 102.0, 202.0], 585.0, 3));
+    words.extend(row_words(["A", "Lab", "5"], [52.0, 102.0, 202.0], 565.0, 4));
+    words.extend(row_words(["B", "Mat", "7"], [52.0, 102.0, 202.0], 545.0, 5));
+    let mut rules = grid_rules(&xs, &[700.0, 680.0, 660.0, 640.0]);
+    rules.extend(grid_rules(&xs, &[600.0, 580.0, 560.0, 540.0]));
+    let p = Page { width: 612.0, height: 792.0, words, rules, ..Default::default() };
+    let _ = markdown(&[p]);
+}
+
+#[test]
+fn review126_stacked_groups_then_a_row_cut_by_the_break() {
+    let w3 = |a: &str, b: &str, c: &str, y: f64, line: usize| {
+        [(a, 95.0), (b, 195.0), (c, 395.0)]
+            .into_iter()
+            .filter(|(t, _)| !t.is_empty())
+            .map(|(t, x)| word(t, x, y, x + 60.0, y + 10.0, line))
+            .collect::<Vec<_>>()
+    };
+    let xs = [90.0, 190.0, 390.0, 522.0];
+    // a first group higher on the page, then a gap, then the group the break cuts
+    let mut words = w3("Clause", "Obligation", "Impact", 313.0, 0);
+    words.extend(w3("C-001", "Insurance", "LOW", 295.0, 1));
+    words.extend(w3("C-002", "Bond", "LOW", 277.0, 2));
+    words.extend(w3("C-008", "5% held", "HIGH", 95.0, 3));
+    words.extend(w3("C-010", "10% guarantee +", "HIGH -", 77.0, 4));
+    let mut rules = grid_rules(&xs, &[326.0, 308.0, 290.0, 272.0]);
+    rules.extend(grid_rules(&xs, &[108.0, 90.0, 72.0]));
+    let foot = Page { width: 612.0, height: 792.0, words, rules, ..Default::default() };
+    let mut words = w3("", "2% warranty", "bank cost", 707.0, 0);
+    words.extend(w3("C-012", "33 months", "HIGH", 687.0, 1));
+    let top = Page { number: 1, width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &[720.0, 700.0, 680.0]), ..Default::default() };
+    let md = markdown(&[foot, top]);
+    assert!(
+        md.contains("| C-010 | 10% guarantee + 2% warranty | HIGH - bank cost |"),
+        "the row the break cut is one row after the joined boxes: {md}"
+    );
+}
+
+#[test]
+fn review126_unruled_rows_with_right_aligned_figures() {
+    // columns ruled, a header line, body rows without lines; short descriptions, quantities set right
+    let xs = [50.0, 100.0, 300.0, 360.0];
+    let mut rules = grid_rules(&xs, &[700.0, 600.0]);
+    rules.push([50.0, 680.0, 360.0, 680.0]);
+    let mut words = row_words(["Item", "Description", "Qty"], [52.0, 102.0, 302.0], 685.0, 0);
+    for (k, (i, d, q, qx)) in
+        [("1", "Excavation", "10", 346.0), ("2", "Blinding", "205", 341.0), ("3", "Formwork", "1,300", 333.0)].iter().enumerate()
+    {
+        let y = 665.0 - 20.0 * k as f64;
+        words.push(word(i, 52.0, y, 58.0, y + 10.0, 1 + k));
+        words.push(word(d, 102.0, y, 150.0, y + 10.0, 1 + k));
+        words.push(word(q, *qx, y, 358.0, y + 10.0, 1 + k));
+    }
+    let p = Page { width: 612.0, height: 792.0, words, rules, ..Default::default() };
+    let t: Vec<Vec<Vec<String>>> = layout::ruled_tables(&p).into_iter().map(|r| texts(&r.table)).collect();
+    assert!(t.is_empty(), "rows without lines beside right-set figures are left to the text layout: {t:?}");
+}
+
+/// WHIQ (point 126): a paragraph of two lines whose last line goes on in other text objects (Word drew "NCA-AT-TR-002." as five
+/// after the paragraph's last line) is one paragraph: the run starts where the last line ends, not where the widest line does.
+/// The other way round too: a paragraph of two lines whose first line starts mid-line goes on from the run before it.
+#[test]
+fn a_run_after_a_paragraphs_last_line_stays_in_it() {
+    let two_lines = Block {
+        end_lines: Some([[72.0, 655.0, 499.0, 669.0], [72.0, 638.0, 243.0, 652.0]]),
+        ..block(
+            "Prepared by Nordic Construction Advisers Oy for Pasila Development Company, 12 November 2026. Reference NCA-",
+            72.0,
+            638.0,
+            499.0,
+            669.0,
+        )
+    };
+    let blocks = vec![
+        two_lines,
+        block("AT", 243.0, 638.0, 255.0, 652.0),
+        block("-", 254.6, 638.0, 258.7, 652.0),
+        block("TR-002.", 258.0, 638.0, 298.0, 652.0),
+        block("The next paragraph.", 72.0, 600.0, 200.0, 612.0),
+        block("Ref", 72.0, 560.0, 90.0, 572.0),
+        Block {
+            end_lines: Some([[90.0, 560.0, 499.0, 572.0], [72.0, 543.0, 150.0, 555.0]]),
+            ..block("-erence goes on along this line and wraps to the next.", 72.0, 543.0, 499.0, 572.0)
+        },
+    ];
+    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, ..Default::default() };
+    let xml = part(&docx(std::slice::from_ref(&p), "Report"), "word/document.xml");
+    let texts: Vec<String> = word_paragraphs(&xml).into_iter().map(|r| r.into_iter().map(|(t, _)| t).collect::<String>()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "Prepared by Nordic Construction Advisers Oy for Pasila Development Company, 12 November 2026. Reference NCA-AT-TR-002.".to_string(),
+            "The next paragraph.".to_string(),
+            "Ref-erence goes on along this line and wraps to the next.".to_string(),
+        ],
+        "{xml}"
+    );
 }

@@ -1,10 +1,12 @@
 //! WHIQ (point 126): the edges of filled boxes that a page does not show. Word shades each paragraph of a shaded table cell with
 //! a box of its own, the colour of the cell's box beneath it: the inner box's edges are drawn colour on the same colour, and are
-//! no line. Read as lines, they cut a dark header into extra columns and rows, and the table was not read as a table. An edge is
-//! hidden when other boxes of its colour cover both its sides along its whole length (a box drawn across it, or boxes meeting
-//! over it); a border drawn as a thin box crossing others is seen: it is covered at the crossing only.
+//! no line. Read as lines, they cut a dark header into extra columns and rows, and the table was not read as a table. An edge of a
+//! filled area is hidden when other boxes of its colour cover both its sides along its whole length (a box drawn across it, or
+//! boxes meeting over it). A border drawn as a thin box (no wider than the export's column tolerance across) is a line, never
+//! hidden: white borders over a dark table on a white page are seen. Each hidden edge is counted, so a border stroked along the
+//! same edge stays.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// An edge as the page's geometry stores it: level (`false`) at `at` from `from` to `to`, or upright (`true`) at `at`.
 pub(crate) type EdgeKey = (bool, u64, u64, u64);
@@ -25,9 +27,9 @@ pub(crate) fn key(a: [f64; 2], b: [f64; 2]) -> Option<EdgeKey> {
     }
 }
 
-/// The hidden edges of `fills` (box [x0, y0, x1, y1], colour), by [`key`].
-pub(crate) fn hidden_edges(fills: &[([f64; 4], [f64; 3])]) -> HashSet<EdgeKey> {
-    let mut out = HashSet::new();
+/// The hidden edges of `fills` (box [x0, y0, x1, y1], colour), by [`key`], with how many filled areas draw each.
+pub(crate) fn hidden_edges(fills: &[([f64; 4], [f64; 3])]) -> HashMap<EdgeKey, usize> {
+    let mut out = HashMap::new();
     // one colour at a time, as a page shows them (8 bits a component: two fills a printer gives the same colour are one)
     let mut by_colour: std::collections::HashMap<[u8; 3], Vec<[f64; 4]>> = std::collections::HashMap::new();
     for (r, c) in fills {
@@ -35,14 +37,19 @@ pub(crate) fn hidden_edges(fills: &[([f64; 4], [f64; 3])]) -> HashSet<EdgeKey> {
             by_colour.entry(c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)).or_default().push(*r);
         }
     }
+    let thin = |b: &[f64; 4]| (b[2] - b[0]).min(b[3] - b[1]) <= pdfcraft_export::COL_TOL;
     for boxes in by_colour.values().filter(|b| b.len() > 1) {
         // upright edges: across x, the boxes holding x inside them; along y, how much of the edge they cover
-        for (x, y0, y1) in covered(boxes, |b| [b[0], b[1], b[2], b[3]]) {
-            out.insert((true, bits(x), bits(y0), bits(y1)));
+        for (k, x, y0, y1) in covered(boxes, |b| [b[0], b[1], b[2], b[3]]) {
+            if !thin(&boxes[k]) {
+                *out.entry((true, bits(x), bits(y0), bits(y1))).or_insert(0) += 1;
+            }
         }
         // level edges: the same with the axes swapped
-        for (y, x0, x1) in covered(boxes, |b| [b[1], b[0], b[3], b[2]]) {
-            out.insert((false, bits(y), bits(x0), bits(x1)));
+        for (k, y, x0, x1) in covered(boxes, |b| [b[1], b[0], b[3], b[2]]) {
+            if !thin(&boxes[k]) {
+                *out.entry((false, bits(y), bits(x0), bits(x1))).or_insert(0) += 1;
+            }
         }
     }
     out
@@ -51,7 +58,7 @@ pub(crate) fn hidden_edges(fills: &[([f64; 4], [f64; 3])]) -> HashSet<EdgeKey> {
 /// The edges of `boxes` across the first axis (each box's two, at `a0` and `a1`, running from `b0` to `b1` along the second) that
 /// other boxes hold strictly inside them across the first axis and cover whole along the second. `axes` gives a box as
 /// [a0, b0, a1, b1]. A sweep across the first axis with the covering counted along the second, `O(n log n)`.
-fn covered(boxes: &[[f64; 4]], axes: impl Fn(&[f64; 4]) -> [f64; 4]) -> Vec<(f64, f64, f64)> {
+fn covered(boxes: &[[f64; 4]], axes: impl Fn(&[f64; 4]) -> [f64; 4]) -> Vec<(usize, f64, f64, f64)> {
     let bx: Vec<[f64; 4]> = boxes.iter().map(&axes).collect();
     // the second axis cut at every box's ends: elementary pieces between neighbouring positions
     let mut cuts: Vec<f64> = bx.iter().flat_map(|b| [b[1], b[3]]).collect();
@@ -91,7 +98,7 @@ fn covered(boxes: &[[f64; 4]], axes: impl Fn(&[f64; 4]) -> [f64; 4]) -> Vec<(f64
                 let b = bx[k / 2];
                 let (l, r) = (idx(b[1]), idx(b[3]));
                 if l < r && tree.min(l, r) > 0 {
-                    out.push((at, b[1], b[3]));
+                    out.push((k / 2, at, b[1], b[3]));
                 }
             }
         }
@@ -166,15 +173,33 @@ mod tests {
         ];
         let h = hidden_edges(&fills);
         // the paragraph box's sides and its bottom are inside the cell; its top is the cell's own top, seen
-        assert!(h.contains(&key([77.64, 694.56], [77.64, 719.52]).unwrap()));
-        assert!(h.contains(&key([186.86, 694.56], [186.86, 719.52]).unwrap()));
-        assert!(h.contains(&key([77.64, 694.56], [186.86, 694.56]).unwrap()));
-        assert!(!h.contains(&key([77.64, 719.52], [186.86, 719.52]).unwrap()));
+        assert!(h.contains_key(&key([77.64, 694.56], [77.64, 719.52]).unwrap()));
+        assert!(h.contains_key(&key([186.86, 694.56], [186.86, 719.52]).unwrap()));
+        assert!(h.contains_key(&key([77.64, 694.56], [186.86, 694.56]).unwrap()));
+        assert!(!h.contains_key(&key([77.64, 719.52], [186.86, 719.52]).unwrap()));
         // the cell's own edges and the borders are seen
-        assert!(!h.contains(&key([72.48, 677.58], [72.48, 719.52]).unwrap()));
-        assert!(!h.contains(&key([115.69, 100.0], [115.69, 400.0]).unwrap()));
-        assert!(!h.contains(&key([116.56, 100.0], [116.56, 400.0]).unwrap()));
-        assert!(h.contains(&key([320.0, 320.0], [320.0, 380.0]).unwrap()), "covered by two boxes meeting at 350");
-        assert!(h.contains(&key([320.0, 320.0], [380.0, 320.0]).unwrap()));
+        assert!(!h.contains_key(&key([72.48, 677.58], [72.48, 719.52]).unwrap()));
+        assert!(!h.contains_key(&key([115.69, 100.0], [115.69, 400.0]).unwrap()));
+        assert!(!h.contains_key(&key([116.56, 100.0], [116.56, 400.0]).unwrap()));
+        assert!(h.contains_key(&key([320.0, 320.0], [320.0, 380.0]).unwrap()), "covered by two boxes meeting at 350");
+        assert!(h.contains_key(&key([320.0, 320.0], [380.0, 320.0]).unwrap()));
+    }
+
+    /// Blind review: a white border drawn as a thin box over a dark table on a white page is a line (thin boxes are lines, never
+    /// hidden); each hidden edge counts once, so a border stroked along it stays.
+    #[test]
+    fn a_thin_border_is_never_hidden_and_hidden_edges_are_counted() {
+        let white = [1.0; 3];
+        let dark = [0.1, 0.1, 0.2];
+        let fills = vec![
+            ([0.0, 0.0, 612.0, 792.0], white),
+            ([72.0, 600.0, 300.0, 700.0], dark),
+            ([150.0, 600.0, 151.0, 700.0], white),
+            ([0.0, 0.0, 612.0, 792.0], dark),
+            ([100.0, 100.0, 200.0, 200.0], dark),
+        ];
+        let h = hidden_edges(&fills);
+        assert!(!h.contains_key(&key([150.0, 600.0], [150.0, 700.0]).unwrap()));
+        assert_eq!(h.get(&key([100.0, 100.0], [100.0, 200.0]).unwrap()), Some(&1));
     }
 }
