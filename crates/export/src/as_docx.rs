@@ -74,10 +74,10 @@ pub(crate) fn docx_table(t: &Table) -> String {
                 Align::Center => "<w:pPr><w:jc w:val=\"center\"/></w:pPr>",
                 Align::Right => "<w:pPr><w:jc w:val=\"right\"/></w:pPr>",
             };
-            s.push_str(&format!(
-                "<w:tc><w:tcPr><w:tcW w:w=\"{w}\" w:type=\"dxa\"/>{span}{shade}</w:tcPr><w:p>{jc}{}</w:p></w:tc>",
-                run_xml(&c.text, c.size, c.bold, c.italic, c.color, "")
-            ));
+            // WHIQ (point 126): each of the cell's paragraphs a paragraph of its own
+            let paras: String =
+                c.text.split('\n').map(|t| format!("<w:p>{jc}{}</w:p>", run_xml(t, c.size, c.bold, c.italic, c.color, ""))).collect();
+            s.push_str(&format!("<w:tc><w:tcPr><w:tcW w:w=\"{w}\" w:type=\"dxa\"/>{span}{shade}</w:tcPr>{paras}</w:tc>"));
             column = column.saturating_add(c.span);
         }
         // Pad the grid so every row covers all columns (Word rejects short rows).

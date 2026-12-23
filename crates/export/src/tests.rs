@@ -1372,7 +1372,7 @@ fn a_ruled_table_is_read_from_its_borders() {
         // a description that wraps onto a second line
         word("Pre-fab", 102.0, 666.0, 130.0, 676.0, 2),
         word("column,", 132.0, 666.0, 160.0, 676.0, 2),
-        word("perimeter", 102.0, 653.0, 140.0, 663.0, 3),
+        word("perimeter", 102.0, 653.0, 270.0, 663.0, 3), // too wide for the line above: it wrapped
         word("104", 340.0, 659.0, 358.0, 669.0, 4), // right aligned, between the two lines
         // one text line across two cells: "2 Data Hall 2"
         word("2", 52.0, 635.0, 58.0, 645.0, 5),
@@ -1521,6 +1521,35 @@ fn a_bills_groups_are_one_table_and_a_row_that_wraps_is_one_row() {
     assert_eq!(texts(&t[0])[1], ["Professional indemnity", "EUR 5,000,000 each claim; run-off of 10 years required, 6 years evidenced."]);
 }
 
+/// WHIQ (point 126): a cell's paragraphs stay paragraphs — a line the next word would have fitted on ends its paragraph — in
+/// Word (a paragraph each), Markdown and HTML (a line break); a line that could not take its next word wrapped, and runs on.
+#[test]
+fn a_cells_paragraphs_stay_paragraphs() {
+    let xs = [50.0, 100.0, 300.0, 360.0];
+    let ys = [700.0, 680.0, 630.0, 610.0];
+    let words = vec![
+        word("Item", 52.0, 684.0, 70.0, 694.0, 0),
+        word("Cover", 102.0, 684.0, 130.0, 694.0, 0),
+        word("Qty", 330.0, 684.0, 345.0, 694.0, 0),
+        word("CAR", 52.0, 666.0, 70.0, 676.0, 1),
+        // a first paragraph that wraps (its next word would not have fitted), then a second paragraph
+        word("All risks to the works, materials and plant", 102.0, 666.0, 290.0, 676.0, 2),
+        word("on site.", 102.0, 653.0, 135.0, 663.0, 3),
+        word("Cross-liability", 102.0, 640.0, 165.0, 650.0, 4),
+        word("1", 340.0, 659.0, 346.0, 669.0, 5),
+        word("Motor", 52.0, 614.0, 80.0, 624.0, 6),
+        word("Statutory", 102.0, 614.0, 140.0, 624.0, 7),
+        word("1", 340.0, 614.0, 346.0, 624.0, 8),
+    ];
+    let p = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &ys), ..Default::default() };
+    let t: Vec<Table> = layout::ruled_tables(&p).into_iter().map(|r| r.table).collect();
+    assert_eq!(texts(&t[0])[1][1], "All risks to the works, materials and plant on site.\nCross-liability");
+    let xml = docx_table(&t[0]);
+    assert!(xml.contains("plant on site.</w:t></w:r></w:p><w:p><w:r>") && xml.contains("Cross-liability</w:t>"), "{xml}");
+    let md = markdown(&[p]);
+    assert!(md.contains("on site.<br>Cross-liability"), "{md}");
+}
+
 /// WHIQ (item 75): a table read from its drawn borders keeps them in Word, and each cell keeps its fill (a header's white text
 /// stays on its dark fill); a table found by alignment alone keeps no borders.
 #[test]
@@ -1660,8 +1689,8 @@ fn a_cells_lines_set_close_together_stay_in_their_order() {
     let mut words = vec![
         word("Time", 102.0, 690.0, 115.0, 697.0, 0),
         word("for", 117.0, 690.0, 126.0, 697.0, 0),
-        word("Completion", 102.0, 684.0, 135.0, 691.0, 1),
-        word("(months)", 102.0, 678.0, 128.0, 685.0, 2),
+        word("Completion", 102.0, 684.0, 175.0, 691.0, 1),
+        word("(months)", 102.0, 678.0, 150.0, 685.0, 2),
         word("Item", 52.0, 684.0, 70.0, 691.0, 3),
         // a superscript set apart from its line
         word("Area", 202.0, 684.0, 220.0, 691.0, 4),
@@ -1681,11 +1710,11 @@ fn a_header_whose_cells_all_wrap_is_a_header() {
     let xs = [50.0, 100.0, 200.0, 300.0];
     let mut words = vec![
         word("Item", 52.0, 690.0, 70.0, 697.0, 0),
-        word("No.", 52.0, 682.0, 66.0, 689.0, 1),
-        word("Description", 102.0, 690.0, 150.0, 697.0, 0),
+        word("No.", 52.0, 682.0, 80.0, 689.0, 1),
+        word("Description", 102.0, 690.0, 192.0, 697.0, 0),
         word("of", 102.0, 682.0, 110.0, 689.0, 1),
         word("work", 112.0, 682.0, 130.0, 689.0, 1),
-        word("Amount", 202.0, 690.0, 240.0, 697.0, 0),
+        word("Amount", 202.0, 690.0, 275.0, 697.0, 0),
         word("(EUR)", 202.0, 682.0, 230.0, 689.0, 1),
     ];
     words.extend(row_words(["1", "Pour", "400"], [52.0, 102.0, 202.0], 665.0, 2));

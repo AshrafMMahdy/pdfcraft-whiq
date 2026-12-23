@@ -95,7 +95,8 @@ table{{border-collapse:collapse;margin:1em 0}}td,th{{border:1px solid #999;paddi
                 for row in &t.rows {
                     s.push_str("<tr>");
                     for c in row {
-                        let mut body = esc(&c.text);
+                        // WHIQ (point 126): the cell's paragraphs on lines of their own
+                        let mut body = c.text.split('\n').map(esc).collect::<Vec<_>>().join("<br>");
                         if c.italic {
                             body = format!("<em>{body}</em>");
                         }

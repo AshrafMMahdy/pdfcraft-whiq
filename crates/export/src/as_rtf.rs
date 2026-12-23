@@ -126,7 +126,9 @@ pub fn rtf(pages: &[Page]) -> String {
                             fmt.push_str("\\i");
                         }
                         fmt.push_str(&cf(c.color));
-                        s.push_str(&format!("{{{fmt} {}}}\\cell", rtf_text(&c.text)));
+                        // WHIQ (point 126): the cell's paragraphs on lines of their own
+                        let text = c.text.split('\n').map(rtf_text).collect::<Vec<_>>().join("\\line ");
+                        s.push_str(&format!("{{{fmt} {text}}}\\cell"));
                     }
                     s.push_str("\\row\n");
                 }

@@ -129,15 +129,17 @@ fn pptx_table(shape_id: usize, t: &Table, x: i64, y: i64, content_w: i64) -> (St
                 crate::Align::Center => "<a:pPr algn=\"ctr\"/>",
                 crate::Align::Right => "<a:pPr algn=\"r\"/>",
             };
-            let run = format!("{algn}{}", run_drawingml(&c.text, c.size, c.bold, c.italic, c.color, ""));
+            // WHIQ (point 126): each of the cell's paragraphs a paragraph of its own
+            let paras: String =
+                c.text.split('\n').map(|t| format!("<a:p>{algn}{}</a:p>", run_drawingml(t, c.size, c.bold, c.italic, c.color, ""))).collect();
             let pr = tc_pr(c.fill);
             if span > 1 {
-                rows_xml.push_str(&format!("<a:tc gridSpan=\"{span}\"><a:txBody><a:bodyPr/><a:lstStyle/><a:p>{run}</a:p></a:txBody>{pr}</a:tc>"));
+                rows_xml.push_str(&format!("<a:tc gridSpan=\"{span}\"><a:txBody><a:bodyPr/><a:lstStyle/>{paras}</a:txBody>{pr}</a:tc>"));
                 for _ in 1..span {
                     rows_xml.push_str(&format!("<a:tc hMerge=\"1\"><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody>{pr}</a:tc>"));
                 }
             } else {
-                rows_xml.push_str(&format!("<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p>{run}</a:p></a:txBody>{pr}</a:tc>"));
+                rows_xml.push_str(&format!("<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>{paras}</a:txBody>{pr}</a:tc>"));
             }
         }
         let used: usize = row.iter().map(|c| c.span).sum();

@@ -95,8 +95,9 @@ fn marks(edge: Option<char>, outside: Option<char>) -> bool {
 }
 
 fn cell(c: &Cell) -> String {
-    // A cell sits between `| ` and ` |`, so its markers always have a space outside.
-    emphasis(&md_text(&c.text), c.bold, c.italic, true, true)
+    // A cell sits between `| ` and ` |`, so its markers always have a space outside. WHIQ (point 126): its paragraphs are kept
+    // apart with `<br>`, as a pipe table's cell holds one line.
+    c.text.split('\n').map(|t| emphasis(&md_text(t), c.bold, c.italic, true, true)).collect::<Vec<_>>().join("<br>")
 }
 
 /// Markdown (CommonMark, with GitHub's pipe tables): headings, paragraphs with bold and italic,

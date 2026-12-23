@@ -898,8 +898,11 @@ pub(crate) fn ruled_tables(p: &Page) -> Vec<Ruled> {
 
 /// A cell's words as text: its visual lines top to bottom (source lines whose heights overlap are one line: a raised "2" after
 /// "m"), each line's words left to right, joined with a space unless they touch; a line that ends in a hyphen after a letter or a
-/// digit runs on into the next without one ("28-" "day" is "28-day").
-fn cell_text(words: &[Word], ws: &[usize]) -> String {
+/// digit runs on into the next without one ("28-" "day" is "28-day"). WHIQ (point 126): a line that ends its paragraph — the next
+/// line's first word, and a space, would have fitted at its end inside the cell (`bounds`, its left and right; its padding the
+/// room before its text, the same on the right) — ends with a line break (`\n`), so the cell keeps its paragraphs; a line that
+/// wrapped runs on with a space.
+fn cell_text(words: &[Word], ws: &[usize], bounds: (f64, f64)) -> String {
     // a visual line: the words of one text line, joined by a shorter line whose middle is in its height (a superscript, a run set
     // apart); a line's height is its own, so lines set close together (their boxes touching) are not run into one
     let mut groups: Vec<(f64, f64, Vec<usize>)> = Vec::new(); // (top, bottom, words)
@@ -927,28 +930,37 @@ fn cell_text(words: &[Word], ws: &[usize]) -> String {
         }
     }
     lines.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut out = String::new();
+    // the cell's padding: the room before its text (its lines' first word furthest left)
+    let mut ordered: Vec<Vec<usize>> = Vec::new();
     for (_, _, mut l) in lines {
+        l.retain(|&w| !words[w].text.trim().is_empty());
         l.sort_by(|a, b| words[*a].rect[0].total_cmp(&words[*b].rect[0]));
+        if !l.is_empty() {
+            ordered.push(l);
+        }
+    }
+    let pad = ordered.iter().map(|l| words[l[0]].rect[0] - bounds.0).fold(f64::MAX, f64::min).max(0.0);
+    let mut out = String::new();
+    for (k, l) in ordered.iter().enumerate() {
         let mut line = String::new();
         let mut prev: Option<[f64; 4]> = None;
-        for w in l {
+        for &w in l {
             let word = &words[w];
-            let t = word.text.trim();
-            if t.is_empty() {
-                continue;
-            }
             if prev.is_some_and(|r| word.rect[0] > r[2]) {
                 line.push(' ');
             }
-            line.push_str(t);
+            line.push_str(word.text.trim());
             prev = Some(word.rect);
         }
-        if line.is_empty() {
-            continue;
-        }
-        if !out.is_empty() && !hyphen_runs_on(&out) {
-            out.push(' ');
+        if k > 0 && !hyphen_runs_on(&out) {
+            // the line before ended its paragraph when this line's first word (and a space, as wide as one of its letters) had
+            // room at its end
+            let before = &ordered[k - 1];
+            let end = before.iter().map(|&w| words[w].rect[2]).fold(f64::MIN, f64::max);
+            let first = &words[l[0]];
+            let width = first.rect[2] - first.rect[0];
+            let letter = width / first.text.trim().chars().count().max(1) as f64;
+            out.push(if end + letter + width <= bounds.1 - pad { '\n' } else { ' ' });
         }
         out.push_str(&line);
     }
@@ -1234,8 +1246,9 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
     let cell_of = |reg: usize, span: usize| -> Cell {
         let ws: Vec<usize> = words.get(&reg).cloned().unwrap_or_default();
         let first = ws.iter().copied().max_by(|a, b| all[*a].rect[3].total_cmp(&all[*b].rect[3])).map(|w| &all[w]);
+        let c = (0..nr * nc).find(|&k| region[k] == reg).map_or(0, |k| k % nc);
         Cell {
-            text: cell_text(&all, &ws),
+            text: cell_text(&all, &ws, (xs[c], xs[(c + span).min(nc)])),
             size: first.map_or(11.0, |w| w.size),
             bold: first.is_some_and(|w| w.bold),
             italic: first.is_some_and(|w| w.italic),
