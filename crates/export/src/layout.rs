@@ -810,8 +810,8 @@ pub(crate) struct Ruled {
 /// side joins its neighbour (a merged cell), and each word goes to the box that holds its middle. A grid is read as a table only
 /// where its lines draw it: when its body has no lines between its rows (two cells side by side each hold lines at the same
 /// heights) or no lines between its columns (an inner line missing from more of the grid than it is drawn in), or one of its boxes
-/// is larger than all the others together and wraps round them or runs across the whole grid (a frame round the page: a
-/// drawing's border and title block), it is left to the text layout, as before. A tall cell of a table (one row's long answer)
+/// is larger than all the others together, wraps round them or runs across the whole grid, and is most of the page (a frame
+/// round the page: a drawing's border and title block), it is left to the text layout, as before. A tall cell of a table (one row's long answer)
 /// is a box of its own and the table stays. A table keeps to the agreed size of a table ([`MAX_COLS`], D1). A page whose drawing has more lines than
 /// are read ([`Page::rules_cut`]) is left to the text layout, and the answer's warnings say so.
 /// Level and upright lines tested for touching on one page, to find a table's grid.
@@ -1072,8 +1072,9 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
     }
     let region: Vec<usize> = (0..nr * nc).map(|i| find(&mut parent, i)).collect();
     // a frame round the page: one box larger than all the others together that wraps round the rest (not a rectangle of the
-    // grid's cells) or runs across its whole width or height (a drawing area beside a title strip); a tall cell inside a table
-    // (one row's long answer) is a rectangle that does neither, and the table stays
+    // grid's cells) or runs across its whole width or height (a drawing area beside a title strip), and is most of the page; a
+    // tall cell inside a table (one row's long answer) is a rectangle that does neither, and a table's heading row over one row
+    // of items (a bill's group at a page's foot, the two rows as tall) is not most of the page: the table stays
     let mut area: HashMap<usize, (f64, usize, [usize; 4])> = HashMap::new();
     for r in 0..nr {
         for c in 0..nc {
@@ -1085,7 +1086,9 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
     }
     let total: f64 = area.values().map(|a| a.0).sum();
     let frame = |&(a, n, [r0, r1, c0, c1]): &(f64, usize, [usize; 4])| {
-        a > total - a && (n != (r1 - r0 + 1) * (c1 - c0 + 1) || (c0 == 0 && c1 == nc - 1) || (r0 == 0 && r1 == nr - 1))
+        a > total - a
+            && a > p.width * p.height / 2.0
+            && (n != (r1 - r0 + 1) * (c1 - c0 + 1) || (c0 == 0 && c1 == nc - 1) || (r0 == 0 && r1 == nr - 1))
     };
     if nr * nc > 1 && area.values().any(frame) {
         return None;
@@ -1143,6 +1146,28 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
     // rows without lines between them (columns ruled, rows not): every cell of a band below the top one holds more than one line,
     // side by side at the same heights. A real row has a cell of one line (its item, its quantity) beside the cells that wrap; the
     // top band is a header, whose cells may all wrap ("Item / No." beside "Amount / (EUR)"). "More than one" is what wrapping is.
+    // WHIQ (point 126): a band where a cell's text plainly wraps — a line's next word would not have fitted at its end, inside
+    // the cell's padding (its left margin, the same on the right) — is one row whose cells all wrap ("Professional / indemnity"
+    // beside a two-line cover), not rows without lines: the lines of unruled rows are rows of their own, short of the edge
+    let wraps = |reg: usize, c0: usize, c1: usize| -> bool {
+        let Some(ws) = words.get(&reg) else { return false };
+        let mids = clustered(ws.iter().map(|&w| (all[w].rect[1] + all[w].rect[3]) / 2.0).collect());
+        let mut lines: Vec<Vec<usize>> = vec![Vec::new(); mids.len()];
+        for &w in ws {
+            let m = (all[w].rect[1] + all[w].rect[3]) / 2.0;
+            if let Some(k) = (0..mids.len()).min_by(|&a, &b| (mids[a] - m).abs().total_cmp(&(mids[b] - m).abs())) {
+                lines[k].push(w);
+            }
+        }
+        lines.retain(|l| !l.is_empty());
+        lines.sort_by(|a, b| all[b[0]].rect[1].total_cmp(&all[a[0]].rect[1]));
+        lines.windows(2).any(|pair| {
+            let left = pair[0].iter().map(|&w| all[w].rect[0]).fold(f64::MAX, f64::min);
+            let right = pair[0].iter().map(|&w| all[w].rect[2]).fold(f64::MIN, f64::max);
+            let next = pair[1].iter().copied().min_by(|&a, &b| all[a].rect[0].total_cmp(&all[b].rect[0]));
+            next.is_some_and(|n| right + (all[n].rect[2] - all[n].rect[0]) > xs[c1] - (left - xs[c0]))
+        })
+    };
     for r in 1..nr {
         let mids: Vec<Vec<f64>> = (0..nc)
             .filter(|&c| c == 0 || region[at(r, c)] != region[at(r, c - 1)])
@@ -1150,7 +1175,12 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
             .map(|ws| clustered(ws.iter().map(|&w| (all[w].rect[1] + all[w].rect[3]) / 2.0).collect()))
             .collect();
         let shared = |a: &Vec<f64>, b: &Vec<f64>| a.iter().filter(|y| b.iter().any(|z| (*y - *z).abs() <= COL_TOL)).count() > 1;
-        if mids.len() > 1 && mids.iter().all(|m| m.len() > 1) && mids.windows(2).all(|w| shared(&w[0], &w[1])) {
+        let wrapped = (0..nc).filter(|&c| c == 0 || region[at(r, c)] != region[at(r, c - 1)]).any(|c| {
+            let reg = region[at(r, c)];
+            let end = (c..nc).take_while(|&k| region[at(r, k)] == reg).last().unwrap_or(c) + 1;
+            wraps(reg, c, end)
+        });
+        if mids.len() > 1 && mids.iter().all(|m| m.len() > 1) && mids.windows(2).all(|w| shared(&w[0], &w[1])) && !wrapped {
             return None;
         }
     }
@@ -1430,7 +1460,7 @@ fn layout_pages(pages: &[Page], found: Vec<(Vec<Table>, Vec<bool>)>) -> Vec<Vec<
         let rects: Vec<[f64; 4]> = parts.iter().map(|(_, _, it)| item_rect(it)).collect();
         let order = reading_order(&rects);
         let mut slots: Vec<Option<Item>> = parts.into_iter().map(|x| Some(x.2)).collect();
-        by_page.push(order.into_iter().filter_map(|i| slots.get_mut(i).and_then(Option::take)).collect());
+        by_page.push(stacked(order.into_iter().filter_map(|i| slots.get_mut(i).and_then(Option::take)).collect()));
     }
     by_page
 }
@@ -1595,6 +1625,32 @@ fn continues(a: &Table, b: &Table) -> bool {
         && !y_past
         && x.len() == y.len()
         && x.iter().zip(&y).all(|(p, q)| (p.0 - q.0).abs() <= COL_TOL && (p.1.min(right) - q.1.min(right)).abs() <= COL_TOL)
+}
+
+/// WHIQ (point 126): drawn tables one under another on a page with the same columns and nothing between them but space are one
+/// table, the space an empty row: a sheet printed with an empty row between its groups (Excel draws no border round an empty
+/// row, so each group is a box of its own) is one table, as it was one sheet. A caption, a heading or any text between them keeps
+/// them apart.
+fn stacked(items: Vec<Item<'_>>) -> Vec<Item<'_>> {
+    let edges = |t: &Table| t.cols.iter().copied().chain([t.rect[2]]).collect::<Vec<f64>>();
+    let mut out: Vec<Item<'_>> = Vec::with_capacity(items.len());
+    for it in items {
+        if let (Some(Item::Table(a)), Item::Table(b)) = (out.last_mut(), &it) {
+            let (ea, eb) = (edges(a), edges(b));
+            if a.ruled && b.ruled && ea.len() == eb.len() && ea.iter().zip(&eb).all(|(x, y)| (x - y).abs() <= COL_TOL) && a.rect[1] >= b.rect[3] - COL_TOL {
+                let Item::Table(b) = it else { unreachable!() };
+                let gap = (0..a.cols.len())
+                    .map(|_| Cell { text: String::new(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span: 1, fill: None, align: Align::Left })
+                    .collect();
+                a.rows.push(gap);
+                a.rows.extend(b.rows);
+                a.rect = [a.rect[0].min(b.rect[0]), b.rect[1].min(a.rect[1]), a.rect[2].max(b.rect[2]), a.rect[3].max(b.rect[3])];
+                continue;
+            }
+        }
+        out.push(it);
+    }
+    out
 }
 
 /// WHIQ (item 79): a paragraph's heading level from the document's own headings (its heading tags or its outline): the level of

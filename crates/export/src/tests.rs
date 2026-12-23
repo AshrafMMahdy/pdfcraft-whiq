@@ -1476,6 +1476,51 @@ fn a_tall_cell_keeps_its_table_and_a_title_strip_frame_does_not_make_one() {
     assert!(layout::ruled_tables(&p).is_empty());
 }
 
+/// WHIQ (point 126, Excel 16's bill): a group's heading row over its first item at a page's foot (the two rows as tall, the
+/// heading merged across) is a table, not a frame; groups Excel prints as boxes of their own (an empty row between them has no
+/// border) are one table, the gap an empty row; a row whose every cell wraps ("Professional / indemnity" beside a two-line
+/// value, Word 16's report) is one row.
+#[test]
+fn a_bills_groups_are_one_table_and_a_row_that_wraps_is_one_row() {
+    let xs = [65.0, 116.0, 409.0, 449.0, 517.0, 584.0, 669.0];
+    let mut rules = grid_rules(&[65.0, 669.0], &[300.2, 279.5]);
+    rules.extend(grid_rules(&xs, &[279.5, 259.0]));
+    // a group of two boxes above it, with a gap between
+    let mut upper = grid_rules(&[65.0, 669.0], &[400.0, 379.5]);
+    upper.extend(grid_rules(&xs, &[379.5, 359.0]));
+    rules.extend(upper);
+    let mut words = vec![word("C.03", 67.0, 283.0, 87.0, 294.0, 0), word("Reinforcement", 92.0, 283.0, 160.0, 294.0, 0)];
+    for (k, (t, x)) in [("C.03.01", 67.0), ("Bars", 118.0), ("t", 427.0), ("56.10", 489.0), ("625.13", 551.0), ("35,069.79", 622.0)].iter().enumerate() {
+        words.push(word(t, *x, 262.0, x + 30.0, 273.0, 1 + k));
+    }
+    words.push(word("C.02", 67.0, 383.0, 87.0, 394.0, 10));
+    for (k, (t, x)) in [("C.02.01", 67.0), ("Blinding", 118.0), ("m3", 427.0), ("427.30", 489.0), ("129.76", 551.0), ("55,446.45", 622.0)].iter().enumerate() {
+        words.push(word(t, *x, 362.0, x + 30.0, 373.0, 11 + k));
+    }
+    let p = Page { width: 737.0, height: 954.0, words, rules, ..Default::default() };
+    let md = markdown(&[p]);
+    assert_eq!(md.lines().filter(|l| l.starts_with("| ---")).count(), 1, "one table: {md}");
+    for t in ["C.02.01", "C.03 Reinforcement", "C.03.01", "35,069.79"] {
+        assert!(md.contains(t), "{t}: {md}");
+    }
+    assert!(md.find("C.02.01").unwrap() < md.find("C.03.01").unwrap());
+    // two columns: a row whose cells both wrap (each line's next word would not have fitted) is one row of a table
+    let xs = [72.0, 192.0, 532.0];
+    let ys = [400.0, 375.0, 333.0, 308.0];
+    let mut words = vec![word("Item", 120.0, 380.0, 140.0, 392.0, 0), word("Value", 347.0, 380.0, 375.0, 392.0, 0)];
+    words.push(word("Professional", 77.6, 355.0, 141.7, 367.0, 1));
+    words.push(word("EUR", 197.7, 355.0, 219.7, 367.0, 2));
+    words.push(word("5,000,000 each claim; run-off of 10 years required, 6 years", 222.1, 355.0, 520.9, 367.0, 2));
+    words.push(word("indemnity", 77.6, 338.0, 129.1, 350.0, 3));
+    words.push(word("evidenced.", 197.7, 338.0, 254.7, 350.0, 4));
+    words.push(word("Motor", 77.6, 313.0, 104.0, 325.0, 5));
+    words.push(word("Statutory", 197.7, 313.0, 245.0, 325.0, 6));
+    let p = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &ys), ..Default::default() };
+    let t: Vec<Table> = layout::ruled_tables(&p).into_iter().map(|r| r.table).collect();
+    assert_eq!(t.len(), 1, "a table");
+    assert_eq!(texts(&t[0])[1], ["Professional indemnity", "EUR 5,000,000 each claim; run-off of 10 years required, 6 years evidenced."]);
+}
+
 /// WHIQ (item 75): a table read from its drawn borders keeps them in Word, and each cell keeps its fill (a header's white text
 /// stays on its dark fill); a table found by alignment alone keeps no borders.
 #[test]

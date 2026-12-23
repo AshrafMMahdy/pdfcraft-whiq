@@ -393,6 +393,11 @@ impl crate::Document {
                     };
                     if parts.len() == l.ink.len() && !rtl(&l.text) {
                         words.extend(parts.iter().zip(&l.ink).map(|(t, r)| word(t, *r)));
+                    } else if let Some(boxes) = (!rtl(&l.text)).then(|| word_boxes(l)).flatten().filter(|b| b.len() == parts.len()) {
+                        // WHIQ (point 126): a word the PDF draws in two runs with nothing between them ("Third-" "party") is one
+                        // word with one box; the line had more boxes than words and was read as one word across the cells it
+                        // runs over (a table's label and its value, on one baseline)
+                        words.extend(parts.iter().zip(&boxes).map(|(t, r)| word(t, *r)));
                     } else {
                         words.push(word(l.text.trim(), l.rect));
                     }
@@ -400,8 +405,11 @@ impl crate::Document {
                 // the lines and filled boxes the page draws (a page whose drawing runs past what is read says so: rules_cut)
                 let (mut rules, fills, rules_cut) = match pdfcraft_measure::snap::geometry(cos, i) {
                     Ok(g) => (
-                        g.segments
-                            .iter()
+                        {
+                            // WHIQ (point 126): a filled box's edge inside boxes of its own colour is not seen, and is no line
+                            let hidden = crate::hidden_edges::hidden_edges(&g.fills);
+                            g.segments.iter().filter(move |[a, b]| crate::hidden_edges::key(*a, *b).is_none_or(|k| !hidden.contains(&k)))
+                        }
                             .map(|[a, b]| {
                                 // a segment keeps its own two ends (visible_rect would order the corners)
                                 let (pa, pb) = (info.user_to_view(a[0] as f32, a[1] as f32), info.user_to_view(b[0] as f32, b[1] as f32));
@@ -669,4 +677,31 @@ mod turn_tests {
         assert_eq!(super::turned(-180.0), 180.0);
         assert_eq!(super::turned(45.0 - 360.0), 45.0);
     }
+}
+
+/// WHIQ (point 126): a line's word boxes as its words read: each run's boxes, and a run that goes on from the one before with no
+/// space between (the rest of a word the PDF drew in two runs) joined to that word's box. `None` when a run's own words and
+/// boxes do not match, or the line's runs are not known (its text was put into another order).
+fn word_boxes(l: &pdfcraft_edit::TextLine) -> Option<Vec<[f64; 4]>> {
+    let mut out: Vec<[f64; 4]> = Vec::new();
+    let mut ends_word = true;
+    let mut any = false;
+    for (text, ink, spaced) in l.runs() {
+        any = true;
+        let parts = text.split_whitespace().count();
+        if parts != ink.len() {
+            return None;
+        }
+        let mut ink = ink.iter().copied();
+        let joined = !spaced && !ends_word && !text.starts_with(char::is_whitespace);
+        if joined && let (Some(last), Some(first)) = (out.last_mut(), ink.next()) {
+            *last = [last[0].min(first[0]), last[1].min(first[1]), last[2].max(first[2]), last[3].max(first[3])];
+        }
+        out.extend(ink);
+        // a run of spaces alone ends the word before it
+        if !text.is_empty() {
+            ends_word = text.ends_with(char::is_whitespace);
+        }
+    }
+    any.then_some(out)
 }

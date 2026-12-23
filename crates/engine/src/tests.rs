@@ -9437,3 +9437,29 @@ fn repeated_backdrop_artwork_survives_background_undo_redo_and_both_save_modes()
     s.apply(rewritten, Edit::RemoveMarks { kind: MarkKind::Background }).unwrap();
     black(&s, rewritten);
 }
+
+/// WHIQ (point 126, Word 16's report): a word the PDF draws in runs with nothing between them ("Third" "-" "party") is one word
+/// with one box, so the line's words keep their places (a table's label and its value on one baseline were read as one word, and
+/// the label went into the value's cell).
+#[test]
+fn a_word_drawn_in_several_runs_is_one_word_and_the_line_keeps_its_words() {
+    let content = "BT /F1 10 Tf 72 700 Td (Third) Tj (-) Tj (party property) Tj ( ) Tj (Adjacent railway) Tj ET";
+    let pdf = format!(
+        "%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>> endobj
+4 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>> endobj
+5 0 obj <</Length {}>> stream
+{content}
+endstream endobj
+trailer <</Root 1 0 R>>
+%%EOF
+",
+        content.len()
+    );
+    let mut s = Session::new();
+    let id = s.open("runs.pdf", None, Arc::new(pdf.into_bytes()), None).unwrap();
+    let words: Vec<String> = s.get(id).unwrap().export_pages()[0].words.iter().map(|w| w.text.clone()).collect();
+    assert_eq!(words, ["Third-party", "property", "Adjacent", "railway"]);
+}

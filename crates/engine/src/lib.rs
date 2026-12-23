@@ -30,6 +30,7 @@ mod edit;
 mod error;
 pub mod export;
 pub mod field_table;
+mod hidden_edges;
 mod fill_sign;
 mod history;
 pub mod js;
