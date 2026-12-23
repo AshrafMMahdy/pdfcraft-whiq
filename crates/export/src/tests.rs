@@ -1438,6 +1438,44 @@ fn a_frame_round_the_page_is_not_a_table() {
     assert!(layout::ruled_tables(&empty).is_empty());
 }
 
+/// WHIQ (item 126): a table with one tall cell (a long answer over several paragraphs, larger than the rest of the table) is still
+/// read as a table; a frame whose drawing area runs across the page above a title strip is not.
+#[test]
+fn a_tall_cell_keeps_its_table_and_a_title_strip_frame_does_not_make_one() {
+    let xs = [72.0, 202.0, 507.0];
+    let ys = [509.0, 495.0, 481.0, 102.0, 88.0, 74.0];
+    let mut words = vec![
+        word("Cover", 74.0, 498.0, 100.0, 506.0, 0),
+        word("Detail", 204.0, 498.0, 230.0, 506.0, 0),
+        word("Liability", 74.0, 484.0, 110.0, 492.0, 1),
+        word("Yes", 204.0, 484.0, 220.0, 492.0, 1),
+        word("CAR", 74.0, 410.0, 95.0, 418.0, 2),
+    ];
+    for (k, y) in [410.0, 350.0, 290.0, 230.0, 170.0, 110.0].iter().enumerate() {
+        words.push(word(&format!("para{k}"), 204.0, *y, 240.0, y + 8.0, 3 + k));
+    }
+    words.push(word("Third-party", 74.0, 91.0, 120.0, 99.0, 9));
+    words.push(word("Terrorism", 74.0, 77.0, 120.0, 85.0, 10));
+    let p = Page { width: 612.0, height: 792.0, words, rules: grid_rules(&xs, &ys), ..Default::default() };
+    let t: Vec<Table> = layout::ruled_tables(&p).into_iter().map(|r| r.table).collect();
+    assert_eq!(t.len(), 1);
+    let rows: Vec<Vec<&str>> = t[0].rows.iter().map(|r| r.iter().map(|c| c.text.as_str()).collect()).collect();
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    assert_eq!(rows[2][0], "CAR");
+    for k in 0..6 {
+        assert!(rows[2][1].contains(&format!("para{k}")), "every paragraph of the tall cell: {rows:?}");
+    }
+    assert_eq!(rows[3][0], "Third-party");
+    assert_eq!(rows[4][0], "Terrorism");
+    // a drawing's border with its title strip across the foot: the drawing area runs the page's whole width
+    let mut rules = grid_rules(&[20.0, 592.0], &[772.0, 80.0]);
+    rules.extend(grid_rules(&[20.0, 300.0, 592.0], &[80.0, 50.0, 20.0]));
+    let words =
+        vec![word("PLAN", 200.0, 400.0, 230.0, 410.0, 0), word("Title", 22.0, 60.0, 50.0, 70.0, 1), word("A1", 302.0, 60.0, 320.0, 70.0, 1)];
+    let p = Page { width: 612.0, height: 792.0, words, rules, ..Default::default() };
+    assert!(layout::ruled_tables(&p).is_empty());
+}
+
 /// WHIQ (item 75): a table read from its drawn borders keeps them in Word, and each cell keeps its fill (a header's white text
 /// stays on its dark fill); a table found by alignment alone keeps no borders.
 #[test]

@@ -810,8 +810,9 @@ pub(crate) struct Ruled {
 /// side joins its neighbour (a merged cell), and each word goes to the box that holds its middle. A grid is read as a table only
 /// where its lines draw it: when its body has no lines between its rows (two cells side by side each hold lines at the same
 /// heights) or no lines between its columns (an inner line missing from more of the grid than it is drawn in), or one of its boxes
-/// is larger than all the others together (a frame round the page: a drawing's border and title block), it is left to the text
-/// layout, as before. A table keeps to the agreed size of a table ([`MAX_COLS`], D1). A page whose drawing has more lines than
+/// is larger than all the others together and wraps round them or runs across the whole grid (a frame round the page: a
+/// drawing's border and title block), it is left to the text layout, as before. A tall cell of a table (one row's long answer)
+/// is a box of its own and the table stays. A table keeps to the agreed size of a table ([`MAX_COLS`], D1). A page whose drawing has more lines than
 /// are read ([`Page::rules_cut`]) is left to the text layout, and the answer's warnings say so.
 /// Level and upright lines tested for touching on one page, to find a table's grid.
 // AGREED LIMIT (owner, 2026-11-28): 1,000,000 line pairs tested a page for a table's grid — past them the page's tables are read from the
@@ -1070,15 +1071,23 @@ fn grid_table(p: &Page, hs: &[[f64; 3]], vs: &[[f64; 3]]) -> Option<Ruled> {
         }
     }
     let region: Vec<usize> = (0..nr * nc).map(|i| find(&mut parent, i)).collect();
-    // a frame round the page: one box larger than all the others together
-    let mut area: HashMap<usize, f64> = HashMap::new();
+    // a frame round the page: one box larger than all the others together that wraps round the rest (not a rectangle of the
+    // grid's cells) or runs across its whole width or height (a drawing area beside a title strip); a tall cell inside a table
+    // (one row's long answer) is a rectangle that does neither, and the table stays
+    let mut area: HashMap<usize, (f64, usize, [usize; 4])> = HashMap::new();
     for r in 0..nr {
         for c in 0..nc {
-            *area.entry(region[at(r, c)]).or_default() += (xs[c + 1] - xs[c]) * (ys[r] - ys[r + 1]);
+            let e = area.entry(region[at(r, c)]).or_insert((0.0, 0, [r, r, c, c]));
+            e.0 += (xs[c + 1] - xs[c]) * (ys[r] - ys[r + 1]);
+            e.1 += 1;
+            e.2 = [e.2[0].min(r), e.2[1].max(r), e.2[2].min(c), e.2[3].max(c)];
         }
     }
-    let total: f64 = area.values().sum();
-    if nr * nc > 1 && area.values().any(|a| *a > total - a) {
+    let total: f64 = area.values().map(|a| a.0).sum();
+    let frame = |&(a, n, [r0, r1, c0, c1]): &(f64, usize, [usize; 4])| {
+        a > total - a && (n != (r1 - r0 + 1) * (c1 - c0 + 1) || (c0 == 0 && c1 == nc - 1) || (r0 == 0 && r1 == nr - 1))
+    };
+    if nr * nc > 1 && area.values().any(frame) {
         return None;
     }
     // an OCR word read across a cell's border (two cells' text set close either side of a thin border) is parted where the
