@@ -458,13 +458,23 @@ fn para_level(runs: &[Run], body: f64) -> u8 {
 
 /// A cell is short: taller blocks are body text (or a multi-column layout), not table cells.
 fn is_cell_like(b: &Block) -> bool {
-    (b.rect[3] - b.rect[1]) <= b.size * 5.0 && !b.text.trim().is_empty()
+    // WHIQ (point 126.5): a block that shows nothing (a control or zero-width character a writer left, Word's U+0007) is no cell
+    (b.rect[3] - b.rect[1]) <= b.size * 5.0
+        && b.text
+            .chars()
+            .any(|c| !c.is_whitespace() && !c.is_control() && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}'))
 }
 
 /// Detect tables in a page's blocks from their text layout: columns are left edges shared by
 /// several short blocks, rows are blocks whose vertical spans overlap. Returns the tables and,
 /// per block, whether a table consumed it (so `items` can drop it from the paragraph flow).
+#[cfg(test)]
 pub(crate) fn tables(blocks: &[Block]) -> (Vec<Table>, Vec<bool>) {
+    tables_in(blocks, &[])
+}
+
+/// [`tables`], with the page's plumb lines [x, y0, y1]: a header set across a column whose sides are drawn is that column's.
+pub(crate) fn tables_in(blocks: &[Block], plumb: &[[f64; 3]]) -> (Vec<Table>, Vec<bool>) {
     let mut consumed = vec![false; blocks.len()];
     // A list's bullets are not cells: beside their items' text they read as a two-column table.
     let mut bullet = vec![false; blocks.len()];
@@ -487,10 +497,164 @@ pub(crate) fn tables(blocks: &[Block]) -> (Vec<Table>, Vec<bool>) {
             _ => cols.push((x, vec![i])),
         }
     }
-    let cols: Vec<(f64, Vec<usize>)> = cols.into_iter().filter(|(_, m)| m.len() >= 2).collect();
+    let mut cols: Vec<(f64, Vec<usize>)> = cols.into_iter().filter(|(_, m)| m.len() >= 2).collect();
+    // WHIQ (point 126.5): a column is not only text that starts together. Figures set right (an amount column: 7,800.00 beside
+    // 15,000.00) end together and start where their width puts them, and a header set across its column starts where its own
+    // width puts it. Only a block that sits in a row beside another column's text is looked at, so a paragraph's last line or a
+    // heading on its own never becomes a cell.
+    // Only figures (amounts, quantities, rates: the platform's one reading of a figure) are set right in a table's column; prose
+    // that ends where a figure ends is never moved by these rules.
+    let figure = |i: usize| crate::as_xlsx::figure_core(&blocks[i].text).is_some();
+    // A right-set column: two or more of its figures, and at least half of them, end at one place (its end).
+    let ends_at = |m: &[usize], x: f64| m.iter().filter(|&&i| figure(i) && (blocks[i].rect[2] - x).abs() <= COL_TOL).count();
+    let set_end = |m: &[usize]| -> Option<f64> {
+        let m: Vec<usize> = m.iter().copied().filter(|&i| figure(i)).collect();
+        let mut rs: Vec<f64> = m.iter().map(|&i| blocks[i].rect[2]).collect();
+        rs.sort_by(f64::total_cmp);
+        let (mut best, mut at, mut lo) = (1usize, None, 0usize);
+        for hi in 0..rs.len() {
+            while rs[hi] - rs[lo] > COL_TOL {
+                lo += 1;
+            }
+            if hi + 1 - lo > best {
+                best = hi + 1 - lo;
+                at = Some(rs[lo]);
+            }
+        }
+        at.filter(|_| 2 * best >= m.len())
+    };
+    // A right-set column whose figures come in a few widths is a few groups of starts (12.50 and 31.00 at one, 9.75 and 8.20 at
+    // another): a group at least half of whose blocks are figures ending where a right-set column ends is part of that column.
+    let merge_right_set = |cols: &mut Vec<(f64, Vec<usize>)>| loop {
+        let found = (0..cols.len()).find_map(|a| {
+            (0..cols.len())
+                .filter(|&b| b != a)
+                .find(|&b| set_end(&cols[b].1).is_some_and(|x| 2 * ends_at(&cols[a].1, x) >= cols[a].1.len()))
+                .map(|b| (a, b))
+        });
+        let Some((a, b)) = found else { break };
+        let moved = std::mem::take(&mut cols[a].1);
+        cols[b].0 = cols[b].0.min(cols[a].0);
+        cols[b].1.extend(moved);
+        cols.remove(a);
+    };
+    merge_right_set(&mut cols);
+    // Whether a block sits in a row beside the text of a column other than `own`: a block of it overlaps this one's height by
+    // more than half the smaller (the rule rows are made by). The columns' blocks by their bottom, to find those quickly.
+    let mut placed: Vec<(f64, usize, usize)> =
+        cols.iter().enumerate().flat_map(|(c, (_, m))| m.iter().map(move |&i| (blocks[i].rect[1], i, c))).collect();
+    placed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let tallest = placed.iter().map(|&(_, i, _)| blocks[i].rect[3] - blocks[i].rect[1]).fold(0.0, f64::max);
+    // the columns whose text sits in a block's row
+    let beside = |i: usize| -> Vec<usize> {
+        let b = &blocks[i];
+        let lo = placed.partition_point(|p| p.0 < b.rect[1] - tallest);
+        let mut cs: Vec<usize> = placed[lo..]
+            .iter()
+            .take_while(|p| p.0 < b.rect[3])
+            .filter(|&&(_, j, _)| {
+                let o = &blocks[j];
+                j != i && o.rect[3].min(b.rect[3]) - o.rect[1].max(b.rect[1]) > 0.5 * (o.rect[3] - o.rect[1]).min(b.rect[3] - b.rect[1])
+            })
+            .map(|&(_, _, c)| c)
+            .collect();
+        cs.sort_unstable();
+        cs.dedup();
+        cs
+    };
+    let mut taken = vec![false; blocks.len()];
+    for (_, m) in &cols {
+        for &i in m {
+            taken[i] = true;
+        }
+    }
+    let free: Vec<usize> = blocks.iter().enumerate().filter(|(i, b)| cell_like(*i, b) && !taken[*i] && figure(*i)).map(|(i, _)| i).collect();
+    // (1) a figure that ends where a right-set column ends, in a row with a column the column's own blocks sit beside, is in it
+    let mut rest = Vec::new();
+    for i in free {
+        let at: Vec<usize> = (0..cols.len()).filter(|&c| set_end(&cols[c].1).is_some_and(|x| (blocks[i].rect[2] - x).abs() <= COL_TOL)).collect();
+        let fits = |c: usize| beside(i).iter().any(|o| *o != c && cols[c].1.iter().any(|&m| beside(m).contains(o)));
+        match at.as_slice() {
+            [c] if fits(*c) => cols[*c].1.push(i),
+            _ => rest.push(i),
+        }
+    }
+    // (2) figures left that end together, every one in a row with one same column (a bill's amounts each beside its item), are a
+    // right-set column of their own (its edge their leftmost start)
+    rest.sort_by(|a, b| blocks[*a].rect[2].total_cmp(&blocks[*b].rect[2]));
+    let mut by_end: Vec<(f64, Vec<usize>)> = Vec::new();
+    for i in rest.into_iter().filter(|&i| !beside(i).is_empty()) {
+        let x = blocks[i].rect[2];
+        match by_end.last_mut() {
+            Some((e, m)) if (x - *e).abs() <= COL_TOL => {
+                *e = (*e * m.len() as f64 + x) / (m.len() + 1) as f64;
+                m.push(i);
+            }
+            _ => by_end.push((x, vec![i])),
+        }
+    }
+    for (_, m) in by_end {
+        let shared = m.first().map(|&f| beside(f)).unwrap_or_default().into_iter().any(|c| m.iter().all(|&i| beside(i).contains(&c)));
+        if m.len() >= 2 && shared {
+            cols.push((m.iter().map(|&i| blocks[i].rect[0]).fold(f64::INFINITY, f64::min), m));
+        }
+    }
+    merge_right_set(&mut cols);
+    cols.sort_by(|a, b| a.0.total_cmp(&b.0));
     if cols.len() < 2 {
         return (Vec::new(), consumed);
     }
+    // (3) a block no column took (a header set across its column) that sits wholly between the text of the columns either side of
+    // one column, over that column, and between lines drawn on its either side (a ruled column: without the lines a running
+    // footer's piece sits in a column's gap as well), is in it: each column's text runs from its leftmost start to the furthest end
+    // of its blocks that stay short of the next column. The lines are the evidence, so it need not sit beside another column's text
+    // (a header row whose every header is set across).
+    let starts: Vec<f64> = cols.iter().map(|(_, m)| m.iter().map(|&i| blocks[i].rect[0]).fold(f64::INFINITY, f64::min)).collect();
+    let ends: Vec<f64> = (0..cols.len())
+        .map(|c| {
+            let next = starts.get(c + 1).copied().unwrap_or(f64::INFINITY);
+            cols[c].1.iter().map(|&i| blocks[i].rect[2]).filter(|e| *e <= next + COL_TOL).fold(starts[c], f64::max)
+        })
+        .collect();
+    let mut held = vec![false; blocks.len()];
+    for (_, m) in &cols {
+        for &i in m {
+            held[i] = true;
+        }
+    }
+    let unheld: Vec<usize> =
+        if plumb.is_empty() { Vec::new() } else { (0..blocks.len()).filter(|&i| cell_like(i, &blocks[i]) && !held[i]).collect() };
+    for i in unheld {
+        let b = &blocks[i];
+        let inside: Vec<usize> = (0..cols.len())
+            .filter(|&c| {
+                let after = c.checked_sub(1).map_or(f64::NEG_INFINITY, |p| ends[p]);
+                let before = starts.get(c + 1).copied().unwrap_or(f64::INFINITY);
+                let y = (b.rect[1] + b.rect[3]) / 2.0;
+                let drawn = |lo: f64, hi: f64| plumb.iter().any(|v| v[0] >= lo && v[0] <= hi && v[1] <= y && v[2] >= y);
+                // the lines are the column's own sides: between it and the column either side, or for the table's outer columns no
+                // further out than its columns stand apart (a page's border is no column's side)
+                let gap = |l: usize, r: usize| starts.get(r).zip(ends.get(l)).map_or(0.0, |(s, e)| (s - e).max(0.0));
+                let outer_l = if c == 0 { starts[0] - gap(0, 1) } else { ends[c - 1] - COL_TOL };
+                let last = cols.len() - 1;
+                let outer_r = if c == last { ends[last] + gap(last.saturating_sub(1), last) } else { starts[c + 1] + COL_TOL };
+                b.rect[0] >= after
+                    && b.rect[2] <= before
+                    && b.rect[0] < ends[c]
+                    && b.rect[2] > starts[c]
+                    && drawn(outer_l, b.rect[0].min(starts[c]) + COL_TOL)
+                    && drawn(b.rect[2].max(ends[c]) - COL_TOL, outer_r)
+            })
+            .collect();
+        if let [c] = inside.as_slice() {
+            cols[*c].1.push(i);
+        }
+    }
+    // The column whose edge is within tolerance of `x` (edges are in ascending order).
+    let column_at = |x: f64| -> Option<usize> {
+        let k = cols.partition_point(|(e, _)| *e < x - COL_TOL);
+        cols.get(k).filter(|(e, _)| (*e - x).abs() <= COL_TOL).map(|_| k)
+    };
     // Each block's column (an index into `cols`), so lookups stay linear on pages with many blocks.
     let mut col_of: Vec<Option<usize>> = vec![None; blocks.len()];
     for (ci, (_, members)) in cols.iter().enumerate() {
@@ -500,11 +664,6 @@ pub(crate) fn tables(blocks: &[Block]) -> (Vec<Table>, Vec<bool>) {
             }
         }
     }
-    // The column whose edge is within tolerance of `x` (edges are in ascending order).
-    let column_at = |x: f64| -> Option<usize> {
-        let k = cols.partition_point(|(e, _)| *e < x - COL_TOL);
-        cols.get(k).filter(|(e, _)| (*e - x).abs() <= COL_TOL).map(|_| k)
-    };
     // Assign every cell-like block to its nearest column (within tolerance).
     let mut rows: Vec<Vec<(usize, usize)>> = Vec::new(); // (column index, block index), top to bottom
     let mut order: Vec<usize> = (0..blocks.len()).collect();
@@ -514,7 +673,8 @@ pub(crate) fn tables(blocks: &[Block]) -> (Vec<Table>, Vec<bool>) {
         if !cell_like(bi, b) {
             continue;
         }
-        let Some(ci) = column_at(b.rect[0]) else { continue };
+        // its column: the one whose edge it starts at (within the agreed tolerance), else the one the rules above put it in
+        let Some(ci) = column_at(b.rect[0]).or_else(|| col_of.get(bi).copied().flatten()) else { continue };
         let joins = rows
             .last()
             .and_then(|row| row.first())
@@ -559,14 +719,19 @@ pub(crate) fn tables(blocks: &[Block]) -> (Vec<Table>, Vec<bool>) {
         let right = used.iter().map(|&i| blocks[i].rect[2]).fold(f64::MIN, f64::max) + COL_TOL;
         let mut rows_out = Vec::new();
         let mut slots: Vec<Option<(Cell, Vec<usize>)>> = vec![None; ncols];
-        for row in run.drain(..) {
+        for mut row in run.drain(..) {
             for slot in slots.iter_mut() {
                 *slot = None;
             }
-            for (_ci, bi) in row {
+            // WHIQ (point 126.5): a row's blocks share its line, so a cell's pieces read left to right (a superscript stands taller
+            // than its word, and came before it in the row's top-down order: "® Microsoft")
+            row.sort_by(|a, b| blocks[a.1].rect[0].total_cmp(&blocks[b.1].rect[0]));
+            for (ci, bi) in row {
                 let b = &blocks[bi];
-                let Some(slot) = edges.iter().position(|e| (*e - b.rect[0]).abs() <= COL_TOL) else { continue };
-                let span = edges[slot + 1..].iter().filter(|e| **e > b.rect[0] + COL_TOL && **e < b.rect[2] - COL_TOL).count() + 1;
+                // its column's slot (a right-set figure or a header set across starts past its column's edge)
+                let Some(edge) = cols.get(ci).map(|c| c.0) else { continue };
+                let Some(slot) = edges.iter().position(|e| (*e - edge).abs() <= COL_TOL) else { continue };
+                let span = edges[slot + 1..].iter().filter(|e| **e > b.rect[0].max(edge) + COL_TOL && **e < b.rect[2] - COL_TOL).count() + 1;
                 let cell = Cell {
                     text: b.text.trim().to_string(),
                     size: b.size,
@@ -749,7 +914,8 @@ fn with_text_tables(p: &Page, ruled: Vec<Table>, strays: &[[f64; 4]]) -> (Vec<Ta
     let mut consumed: Vec<bool> = p.blocks.iter().map(|b| !ruled.is_empty() && inside(b)).collect();
     let rest: Vec<usize> = (0..p.blocks.len()).filter(|&i| !consumed[i]).collect();
     let others: Vec<Block> = rest.iter().map(|&i| p.blocks[i].clone()).collect();
-    let (more, taken) = tables(&others);
+    let plumb = if p.rules_cut { Vec::new() } else { joined(page_lines(p).1) };
+    let (more, taken) = tables_in(&others, &plumb);
     for (k, &i) in rest.iter().enumerate() {
         if taken.get(k).copied().unwrap_or(false) {
             consumed[i] = true;
@@ -850,6 +1016,16 @@ pub(crate) fn ruled_tables(p: &Page) -> Vec<Ruled> {
         });
         return Vec::new();
     }
+    let (hs, vs) = page_lines(p);
+    let (hs, vs) = (joined(hs), joined(vs));
+    if hs.len() < 2 || vs.len() < 3 {
+        return Vec::new();
+    }
+    ruled_from(p, hs, vs)
+}
+
+/// The page's level lines [y, x0, x1] and plumb lines [x, y0, y1], as far as the page shows them.
+fn page_lines(p: &Page) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
     // exactly level or plumb: a page's lines turned by a quarter turn stay exact; a line a matrix leaves off the axes is no border
     let level = |a: f64, b: f64| a == b;
     let (mut hs, mut vs) = (Vec::new(), Vec::new());
@@ -871,10 +1047,11 @@ pub(crate) fn ruled_tables(p: &Page) -> Vec<Ruled> {
             }
         }
     }
-    let (hs, vs) = (joined(hs), joined(vs));
-    if hs.len() < 2 || vs.len() < 3 {
-        return Vec::new();
-    }
+    (hs, vs)
+}
+
+/// [`ruled_tables`] once the page's lines are read and joined.
+fn ruled_from(p: &Page, hs: Vec<[f64; 3]>, vs: Vec<[f64; 3]>) -> Vec<Ruled> {
     // lines that touch are one grid
     let n = hs.len() + vs.len();
     let mut parent: Vec<usize> = (0..n).collect();

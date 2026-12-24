@@ -2722,3 +2722,122 @@ fn a_run_after_a_paragraphs_last_line_stays_in_it() {
         "{xml}"
     );
 }
+
+/// WHIQ (point 126.5): a bill whose amounts are set right come in several widths (15,000.00 beside 7,800.00), and its rates in two
+/// (12.50 and 31.00 against 9.75 and 8.20): each is still one column, every figure in its row. Before, a figure whose start no other
+/// shared fell out of the table, and a column of two widths was two columns.
+#[test]
+fn figures_set_right_are_one_column_whatever_their_widths() {
+    let row = |y: f64, item: &str, desc: &str, rate: (&str, f64), amount: (&str, f64)| {
+        vec![
+            block(item, 68.0, y, 89.0, y + 11.0),
+            block(desc, 109.0, y, 250.0, y + 11.0),
+            block(rate.0, rate.1, y, 455.0, y + 11.0),
+            block(amount.0, amount.1, y, 528.0, y + 11.0),
+        ]
+    };
+    let blocks: Vec<Block> = [
+        row(723.0, "A.01", "Excavation to reduced level", ("12.50", 430.0), ("15,000.00", 483.5)),
+        row(707.0, "A.02", "Disposal of surplus material", ("9.75", 435.3), ("7,800.00", 489.1)),
+        row(691.0, "A.03", "Blinding concrete 50 mm", ("8.20", 435.3), ("3,690.00", 489.1)),
+        row(675.0, "A.04", "Formwork to sides", ("31.00", 430.0), ("9,610.00", 489.1)),
+        row(659.0, "A.05", "Hardcore bed", ("125.40", 424.5), ("112,860.00", 478.0)),
+    ]
+    .concat();
+    let (found, consumed) = tables(&blocks);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let t = &found[0];
+    let texts: Vec<Vec<&str>> = t.rows.iter().map(|r| r.iter().map(|c| c.text.as_str()).collect()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            vec!["A.01", "Excavation to reduced level", "12.50", "15,000.00"],
+            vec!["A.02", "Disposal of surplus material", "9.75", "7,800.00"],
+            vec!["A.03", "Blinding concrete 50 mm", "8.20", "3,690.00"],
+            vec!["A.04", "Formwork to sides", "31.00", "9,610.00"],
+            vec!["A.05", "Hardcore bed", "125.40", "112,860.00"],
+        ]
+    );
+    assert!(consumed.iter().all(|c| *c), "every block is in the table");
+}
+
+/// WHIQ (point 126.5): a header set across its column goes to that column when lines are drawn on its either side (a web page's
+/// table with only its columns ruled); without the lines, or with only a page's border, a block in a column's gap stays out (a
+/// running footer's piece is not a cell), and a block that shows nothing (Word's U+0007) is no cell.
+#[test]
+fn a_header_set_across_a_ruled_column_is_that_columns() {
+    let header = |y: f64| {
+        vec![
+            Block { bold: true, ..block("Item", 73.5, y, 94.1, y + 11.0) },
+            Block { bold: true, ..block("Description", 188.0, y, 243.0, y + 11.0) },
+            Block { bold: true, ..block("Amount", 477.0, y, 515.0, y + 11.0) },
+        ]
+    };
+    let body = [
+        [("A.01", 68.3, 88.8), ("Excavation to reduced level", 109.2, 231.4), ("15,000.00", 483.5, 528.0)],
+        [("A.02", 68.3, 88.8), ("Disposal of surplus material off site", 109.2, 264.0), ("7,800.00", 489.1, 528.0)],
+        [("A.03", 68.3, 88.8), ("Blinding concrete 50 mm", 109.2, 219.2), ("3,690.00", 489.1, 528.0)],
+    ];
+    let mut blocks = header(739.0);
+    for (k, r) in body.iter().enumerate() {
+        let y = 723.0 - 16.0 * k as f64;
+        blocks.extend(r.iter().map(|(t, x0, x1)| block(t, *x0, y, *x1, y + 11.0)));
+    }
+    blocks.push(Block { bold: true, ..block("\u{7}", 100.0, 659.0, 104.0, 670.0) });
+    // the columns' sides, drawn from the header's top to the table's foot
+    let plumb: Vec<[f64; 3]> = [63.0, 104.5, 326.5, 534.0].iter().map(|x| [*x, 650.0, 753.0]).collect();
+    let (ruled, _) = tables_in(&blocks, &plumb);
+    let texts: Vec<Vec<&str>> = ruled[0].rows.iter().map(|r| r.iter().map(|c| c.text.as_str()).collect()).collect();
+    assert_eq!(texts[0], vec!["Item", "Description", "Amount"], "{texts:?}");
+    assert_eq!(texts[1], vec!["A.01", "Excavation to reduced level", "15,000.00"]);
+    assert!(ruled[0].rows.iter().flatten().all(|c| !c.text.contains('\u{7}')));
+    // a page's border (lines at its edges, far from the table) is no column's side: the headers stay text
+    let border: Vec<[f64; 3]> = [20.0, 592.0].iter().map(|x| [*x, 20.0, 772.0]).collect();
+    let (framed, _) = tables_in(&blocks, &border);
+    assert_eq!(framed[0].rows[0].iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), vec!["A.01", "Excavation to reduced level", "15,000.00"]);
+    let (unruled, consumed) = tables_in(&blocks, &[]);
+    let texts: Vec<Vec<&str>> = unruled[0].rows.iter().map(|r| r.iter().map(|c| c.text.as_str()).collect()).collect();
+    assert_eq!(texts[0], vec!["A.01", "Excavation to reduced level", "15,000.00"], "no lines: the centred headers stay text, {texts:?}");
+    assert!(!consumed[0] && !consumed[1] && !consumed[2]);
+}
+
+/// WHIQ (point 126.5): a cell's pieces read left to right: a superscript stands taller than its word and came first ("® Microsoft").
+#[test]
+fn a_cells_superscript_follows_its_word() {
+    let blocks = vec![
+        block("MS", 72.0, 700.0, 90.0, 712.0),
+        block("Microsoft", 150.0, 700.0, 200.0, 712.0),
+        Block { size: 7.0, ..block("®", 200.5, 705.0, 204.0, 714.0) },
+        block("PDF", 72.0, 684.0, 92.0, 696.0),
+        block("Portable Document Format", 150.0, 684.0, 280.0, 696.0),
+        block("XLS", 72.0, 668.0, 92.0, 680.0),
+        block("Excel workbook", 150.0, 668.0, 230.0, 680.0),
+    ];
+    // a ruled table (lines on the columns' sides), where the superscript is taken into its word's cell
+    let plumb: Vec<[f64; 3]> = [66.0, 140.0, 300.0].iter().map(|x| [*x, 660.0, 720.0]).collect();
+    let (found, _) = tables_in(&blocks, &plumb);
+    assert_eq!(found[0].rows[0][1].text, "Microsoft ®", "{:?}", found[0].rows);
+}
+
+/// WHIQ (point 126.5): only figures are set right in a table's column: a running footer's word and a line of prose higher up that
+/// happen to end at one place are no column (an AACE practice's names page read a five-column table before this was so).
+#[test]
+fn prose_that_ends_together_is_no_column() {
+    let mut blocks = Vec::new();
+    for (k, (a, b)) in
+        [("Edward E. Douglas", "Joseph O. Kikiowo"), ("Rodney B. Adams", "Yingsheng Li"), ("Zia Akhtar", "Gregory N. McDowell")].iter().enumerate()
+    {
+        let y = 190.0 - 10.0 * k as f64;
+        blocks.push(block(a, 158.4, y, 250.0, y + 9.0));
+        blocks.push(block(b, 360.0, y, 440.0, y + 9.0));
+    }
+    // the footer: its left part in the first column, a piece far right; and a prose line higher up ending where that piece ends
+    blocks.push(block("Copyright AACE", 158.4, 81.0, 210.0, 90.0));
+    blocks.push(block("AACE", 426.5, 81.0, 441.8, 90.0));
+    blocks.push(block("Skills & Knowledge of Cost Engineering", 320.2, 368.0, 445.3, 377.0));
+    blocks.push(block("Framework", 265.3, 368.0, 302.3, 377.0));
+    let (found, consumed) = tables(&blocks);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].rows.iter().all(|r| r.len() == 2), "{:?}", found[0].rows);
+    assert!(!consumed[7] && !consumed[8], "the footer's piece and the prose line stay text");
+}
