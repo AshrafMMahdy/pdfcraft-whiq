@@ -930,7 +930,8 @@ fn worker_loop(auto: Automation, settings: Arc<Settings>, shared: &Shared, rx: &
                 // (continue_from is an integer of 0 or more by the schema check, and only a reading tool takes it — item 26, B25)
                 let from = args.get("continue_from").and_then(Value::as_u64).map_or(0, |n| usize::try_from(n).unwrap_or(0));
                 let max = answer_cap::MAX_ANSWER_CHARS;
-                let reads = defs::find(&name).is_some_and(|d| d["annotations"]["readOnlyHint"] == true);
+                // (open, a reader since point 144, is answered as before: its answer is not paged by size — calling it again reopens)
+                let reads = defs::find(&name).is_some_and(|d| d["annotations"]["readOnlyHint"] == true) && name != "open";
                 engine.begin_call();
                 engine.replaced_unreported.clear();
                 // (item 26 rule 5: what an earlier piece of work hit is not this call's)

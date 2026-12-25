@@ -30,8 +30,8 @@ fn obj(props: Value, required: &[&str]) -> Value {
 }
 
 /// Reading tools continued by their own arguments, not `continue_from`: the control tools, whose answers are short (item 26 blind
-/// review: they took continue_from and ignored it).
-pub const OWN_CONTINUATION: &[&str] = &["job_status", "cancel", "server_status"];
+/// review: they took continue_from and ignored it), and open (a reader since point 144, but called again it opens the file again).
+pub const OWN_CONTINUATION: &[&str] = &["job_status", "cancel", "server_status", "open"];
 
 fn tool(name: &str, title: &str, desc: &str, mut schema: Value, h: Hints, files: Option<Value>) -> Value {
     // WHIQ (item 26, rule 2): `continue_from` on a reading tool only — a tool that changes the document is never called again for the
@@ -171,7 +171,8 @@ pub fn definitions() -> Vec<Value> {
                 json!({"path": read_path("The PDF"), "password": {"type":"string","description":"User or owner password of an encrypted PDF."}}),
                 &["path"],
             ),
-            WRITE,
+            // WHIQ (point 144): opening a PDF to read it changes no file — a reader, as every engine's open
+            RO,
             opens(&["path"]),
         ),
         tool(
@@ -308,4 +309,20 @@ pub fn names() -> Vec<String> {
 /// One tool's definition.
 pub fn find(name: &str) -> Option<Value> {
     definitions().into_iter().find(|d| d.get("name").and_then(Value::as_str) == Some(name))
+}
+
+#[cfg(test)]
+mod tests {
+    /// WHIQ (point 144): opening a PDF is a reader (the platform reads the mark: a turn that only opens to read is not told to size up
+    /// a job of making), and it takes no continue_from (called again it opens the file again); new, save and close still write.
+    #[test]
+    fn open_is_a_reader_without_continue_from() {
+        let open = super::find("open").unwrap();
+        assert_eq!(open["annotations"]["readOnlyHint"], true, "{open}");
+        assert_eq!(open["annotations"]["destructiveHint"], false, "{open}");
+        assert!(open["inputSchema"]["properties"].get("continue_from").is_none(), "{open}");
+        for w in ["new", "save", "close"] {
+            assert_eq!(super::find(w).unwrap()["annotations"]["readOnlyHint"], false, "{w}");
+        }
+    }
 }

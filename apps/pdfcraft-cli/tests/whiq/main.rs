@@ -254,13 +254,15 @@ fn tools_are_listed_with_annotations_and_file_arguments() {
         }
         // WHIQ item 26: continue_from on a reading tool only (a tool that changes the document is never called again for the rest), and no
         // max_bytes anywhere (one answer size, the platform's)
-        // (the control tools' answers are short: they take no continue_from)
-        let own = ["job_status", "cancel", "server_status"].contains(&t["name"].as_str().unwrap_or(""));
+        // (the control tools' answers are short: they take no continue_from; nor does open, a reader since point 144 — called again it
+        // opens the file again)
+        let own = ["job_status", "cancel", "server_status", "open"].contains(&t["name"].as_str().unwrap_or(""));
         assert_eq!(t["inputSchema"]["properties"]["continue_from"].is_object(), t["annotations"]["readOnlyHint"] == true && !own, "{}", t["name"]);
         assert!(t["inputSchema"]["properties"].get("max_bytes").is_none(), "{} takes max_bytes", t["name"]);
     }
     let open = tools.iter().find(|t| t["name"] == "open").unwrap();
     assert_eq!(open["_meta"]["whiq/files"], json!({"read": ["path"], "opens": true}));
+    assert_eq!(open["annotations"]["readOnlyHint"], json!(true), "point 144: opening is reading");
     let batch = tools.iter().find(|t| t["name"] == "batch").unwrap();
     assert_eq!(batch["_meta"]["whiq/files"]["read"], json!(["commands[].params.file", "commands[].params.files[]"]));
     assert_eq!(ex["_meta"]["whiq/files"]["read"], json!(["params.file", "params.files[]"]));

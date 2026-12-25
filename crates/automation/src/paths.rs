@@ -140,6 +140,19 @@ pub(crate) fn read_input_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
     if file.metadata().is_ok_and(|m| m.is_file() && m.len() > MAX_INPUT) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "input exceeds 512 MiB"));
     }
+    // WHIQ (point 137): a file is read whole into memory (a picture, an attachment, a document to open or insert), so one past this
+    // process's memory budget is refused before it is read, nothing changed — taken, it pushed the process over the budget and every
+    // open document was released after the call
+    if let Ok(m) = file.metadata()
+        && m.is_file()
+    {
+        pdfcraft_cos::memory::fits(
+            m.len(),
+            "This file, read whole,",
+            "use a smaller file (a picture at a lower resolution, or as JPEG), or raise the memory budget",
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    }
     let mut bytes = Vec::new();
     file.take(MAX_INPUT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_INPUT {

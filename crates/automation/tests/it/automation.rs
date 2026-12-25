@@ -5427,6 +5427,41 @@ fn stamps_through_tools() {
     assert!(matches!(a.call("stamp_custom", &json!({ "doc": doc, "page": 1, "path": "nope.png", "at": [1, 1] })), Err(ToolError::Failed(_))));
 }
 
+/// WHIQ (point 137): a picture past the memory budget is refused in words before it is read — the size, the budget, what to do —
+/// and the document is unchanged (taken, it pushed the process over the budget and every open document was released). The budget
+/// is the process's, so the check runs in a child process of this test binary.
+#[test]
+fn a_stamp_past_the_memory_budget_is_refused_and_nothing_changes() {
+    if std::env::var_os("PDFCRAFT_BUDGET_CHILD").is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "automation::a_stamp_past_the_memory_budget_is_refused_and_nothing_changes", "--nocapture", "--test-threads", "1"])
+            .env("PDFCRAFT_BUDGET_CHILD", "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        return;
+    }
+    pdfcraft_cos::memory::set_budget(2 << 20);
+    let dir = workdir("stamp-budget");
+    // a picture of 3 MiB (its size is what is read; the bytes need not decode)
+    let mut big = b"\x89PNG\r\n\x1a\n".to_vec();
+    big.resize(3 << 20, 0);
+    std::fs::write(dir.join("big.png"), big).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let e = a.call("stamp_custom", &json!({ "doc": doc, "page": 1, "path": "big.png", "at": [100, 100] })).unwrap_err().to_string();
+    assert!(e.contains("3 MiB") && e.contains("2 MiB memory budget") && e.contains("Nothing was done") && e.contains("lower resolution"), "{e}");
+    assert_eq!(ok(&mut a, "comment_list", json!({ "doc": doc }))["count"], 0, "nothing was added");
+    assert!(a.call("edit_undo", &json!({ "doc": doc })).is_err(), "nothing to undo");
+    // the siblings read the same way: a picture on the page, an attachment
+    let e = a.call("page_add_image", &json!({ "doc": doc, "page": 1, "path": "big.png", "rect": [0, 0, 100, 100] })).unwrap_err().to_string();
+    assert!(e.contains("2 MiB memory budget"), "{e}");
+    let e = a.call("attachment_add", &json!({ "doc": doc, "path": "big.png" })).unwrap_err().to_string();
+    assert!(e.contains("2 MiB memory budget"), "{e}");
+    pdfcraft_cos::memory::set_budget(0);
+}
+
 /// #4077: a PDF page placed at a given width (a text column, 483 pt) through `rect`, fitted
 /// inside it keeping its shape and centred, and still vector (its text is text).
 #[test]
