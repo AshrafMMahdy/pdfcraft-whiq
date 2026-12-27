@@ -297,6 +297,11 @@ pub fn definitions() -> Vec<Value> {
         if name == "batch" {
             d["_meta"]["whiq/reads_when"] = json!({"commands[].command": reads, "save_to": [null]});
         }
+        // (point 162) a close without `discard` loses nothing (a PDF with unsaved changes is refused), as closing one in Acrobat that
+        // was only read; `discard: true` drops the unsaved changes
+        if name == "close" {
+            d["_meta"]["whiq/writes_when"] = json!(["discard"]);
+        }
     }
     defs
 }
@@ -323,6 +328,16 @@ mod tests {
         assert!(open["inputSchema"]["properties"].get("continue_from").is_none(), "{open}");
         for w in ["new", "save", "close"] {
             assert_eq!(super::find(w).unwrap()["annotations"]["readOnlyHint"], false, "{w}");
+        }
+    }
+
+    /// WHIQ (point 162): a close reads unless it discards — the platform lets a planning chat close a PDF it only read; the other
+    /// tools carry no such mark.
+    #[test]
+    fn a_close_writes_only_when_it_discards() {
+        assert_eq!(super::find("close").unwrap()["_meta"]["whiq/writes_when"], serde_json::json!(["discard"]));
+        for w in ["new", "save", "execute", "batch", "open"] {
+            assert!(super::find(w).unwrap().pointer("/_meta/whiq~1writes_when").is_none(), "{w}");
         }
     }
 }
